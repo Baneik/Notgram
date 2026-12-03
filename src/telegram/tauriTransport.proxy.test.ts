@@ -104,6 +104,33 @@ describe("native proxy recovery boundary", () => {
     await vi.waitFor(() => expect(internal.listener).toHaveBeenCalledWith({ type: "sync.error", message: "无法请求连接恢复，后台将继续重试" }));
   });
 
+  it("resumes the same download after verified recovery independent of presentation debounce", async () => {
+    vi.useFakeTimers();
+    const { transport, internal } = setup();
+    const request = vi.fn(async (input: TdObject) => ({
+      "@type": "file", id: input.file_id, local: { is_downloading_active: true },
+    }));
+    internal.request = request;
+    internal.handleUpdate(native("idle"));
+    const download = transport.cacheFile(77, 32);
+    await vi.advanceTimersByTimeAsync(0);
+    internal.handleUpdate(native("recovering"));
+    internal.handleUpdate({ "@type": "updateConnectionState", state: { "@type": "connectionStateReady" } });
+    await vi.advanceTimersByTimeAsync(70_000);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(transport.cacheFile(77, 32)).toBe(download);
+
+    internal.handleUpdate(native("idle"));
+    internal.handleUpdate(native("idle"));
+    expect(request.mock.calls).toEqual([
+      [expect.objectContaining({ "@type": "downloadFile", file_id: 77 })],
+      [expect.objectContaining({ "@type": "downloadFile", file_id: 77 })],
+    ]);
+    internal.handleUpdate({ "@type": "updateFile", file: { "@type": "file", id: 77,
+      local: { is_downloading_completed: true, path: "photo.jpg" } } });
+    await expect(download).resolves.toBeUndefined();
+  });
+
   it("refreshes data once after hidden recovery settles without changing the visible status", async () => {
     vi.useFakeTimers();
     const { internal } = setup();

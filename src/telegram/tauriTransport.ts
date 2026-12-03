@@ -436,6 +436,7 @@ export class TauriTelegramTransport implements TelegramTransport {
         only_if_pending: false,
       }).catch(() => undefined);
     },
+    () => this.requestImmediateConnectionRecovery(true),
   );
   private mentionService = new TauriMentionService({
     sessionGeneration: () => this.sessionGeneration,
@@ -2649,6 +2650,7 @@ export class TauriTelegramTransport implements TelegramTransport {
     const status = mapTdConnectionStatus(state);
     if (!status || this.nativeRecoveryPhase !== "idle") return;
     this.tdConnectionStatus = status;
+    this.fileDownloads.setPaused(status !== "online");
 
     this.emitConnectionStatus(
       status === "online" && (this.initialChatSyncPending || this.bootstrapFailed) ? "syncing" : status,
@@ -2709,6 +2711,7 @@ export class TauriTelegramTransport implements TelegramTransport {
     if (this.nativeRecoveryPhase !== "idle") {
       // A recovery command acknowledgement never upgrades cached READY to online.
       this.tdConnectionStatus = "connecting";
+      this.fileDownloads.setPaused(true);
       this.emitConnectionStatus(this.nativeRecoveryPhase === "configurationError" ? "proxyError"
         : this.nativeRecoveryPhase === "initializing" ? "connecting" : "recovering");
       return;

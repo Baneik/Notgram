@@ -1,3 +1,4 @@
+import { TdRequestError } from "./sendErrors";
 import { asTdObject, tdFileIsDownloading, type TdObject } from "./tdlibMapper";
 
 type QueuedDownload = {
@@ -7,6 +8,9 @@ type QueuedDownload = {
   reject: (reason: Error) => void;
   stallTimer?: ReturnType<typeof globalThis.setTimeout>;
   lastDownloadedSize: number;
+  requestVersion: number;
+  awaitingStart: boolean;
+  recoveredWithoutProgress: boolean;
 };
 
 type RequestFile = (request: TdObject) => Promise<TdObject>;
@@ -19,6 +23,8 @@ const MAX_BACKGROUND_DOWNLOADS = 3;
 export const FILE_PREVIEW_PRIORITY = 19;
 const INTERACTIVE_PRIORITY = 20;
 const DOWNLOAD_STALL_MS = 45_000;
+const MIN_RECOVERY_PRIORITY = 18;
+const RECOVERY_COOLDOWN_MS = 60_000;
 
 const clampPriority = (priority: number) => Math.max(1, Math.min(priority, 32));
 
@@ -27,11 +33,14 @@ export class FileDownloadQueue {
   private active = new Map<number, QueuedDownload>();
   private promises = new Map<number, Promise<void>>();
   private suppressed = new Set<number>();
+  private paused = false;
+  private nextRecoveryAt = 0;
 
   constructor(
     private readonly request: RequestFile,
     private readonly onFile: (file: TdObject) => void,
     private readonly onFailure?: (fileId: number) => void,
+    private readonly onConnectionStall?: () => void,
   ) {}
 
   cache(fileId: number, priority = 16) {
@@ -55,10 +64,29 @@ export class FileDownloadQueue {
       resolve: resolveDownload,
       reject: rejectDownload,
       lastDownloadedSize: 0,
+      requestVersion: 0,
+      awaitingStart: false,
+      recoveredWithoutProgress: false,
     });
     this.sortQueue();
     this.pump();
     return result;
+  }
+
+  setPaused(paused: boolean) {
+    if (this.paused === paused) return;
+    this.paused = paused;
+    for (const download of this.active.values()) {
+      if (paused) {
+        this.clearStallTimer(download);
+        // A response from the old route may arrive after the same file resumes.
+        download.requestVersion += 1;
+      } else {
+        this.armStallTimer(download);
+        void this.requestFile(download);
+      }
+    }
+    this.pump();
   }
 
   get(fileId: number) {
@@ -71,7 +99,7 @@ export class FileDownloadQueue {
     if (active) {
       if (nextPriority <= active.priority) return;
       active.priority = nextPriority;
-      void this.requestFile(active);
+      if (!this.paused) void this.requestFile(active);
       this.pump();
       return;
     }
@@ -96,7 +124,7 @@ export class FileDownloadQueue {
 
     const download = this.active.get(fileId);
     if (!download) return false;
-    if (download.stallTimer !== undefined) globalThis.clearTimeout(download.stallTimer);
+    this.clearStallTimer(download);
     this.active.delete(fileId);
     this.promises.delete(fileId);
     download.reject(new Error("TDLib download cancelled"));
@@ -118,34 +146,36 @@ export class FileDownloadQueue {
         }
       }
       this.pump();
+      return;
     }
-    else {
-      const download = this.active.get(fileId);
-      if (!download) return;
-      if (!active) {
-        this.finish(fileId, new Error("TDLib preview download stopped"));
-        return;
-      }
-      if (downloadedSize !== undefined && downloadedSize > download.lastDownloadedSize) {
-        download.lastDownloadedSize = downloadedSize;
-        this.armStallTimer(download);
-      }
+    const download = this.active.get(fileId);
+    if (!download) return;
+    if (active && downloadedSize !== undefined && downloadedSize > download.lastDownloadedSize) {
+      download.lastDownloadedSize = downloadedSize;
+      download.recoveredWithoutProgress = false;
+      if (!this.paused) this.armStallTimer(download);
+    }
+    if (!active && !this.paused && !download.awaitingStart) {
+      this.finish(fileId, new Error("TDLib preview download stopped"));
     }
   }
 
   reset(error = new Error("TDLib session was reset")) {
     for (const download of this.queue) download.reject(error);
     for (const download of this.active.values()) {
-      if (download.stallTimer !== undefined) globalThis.clearTimeout(download.stallTimer);
+      this.clearStallTimer(download);
       download.reject(error);
     }
     this.queue = [];
     this.active.clear();
     this.promises.clear();
     this.suppressed.clear();
+    this.paused = false;
+    this.nextRecoveryAt = 0;
   }
 
   private pump() {
+    if (this.paused) return;
     let backgroundActive = [...this.active.values()].filter(
       (download) => download.priority < FILE_PREVIEW_PRIORITY,
     ).length;
@@ -168,6 +198,9 @@ export class FileDownloadQueue {
   }
 
   private async requestFile(download: QueuedDownload) {
+    const version = ++download.requestVersion;
+    download.awaitingStart = true;
+    const isCurrent = () => this.active.get(download.fileId) === download && download.requestVersion === version;
     try {
       const file = await this.request({
         "@type": "downloadFile",
@@ -180,9 +213,10 @@ export class FileDownloadQueue {
       // A completion update or cancellation may have retired this request while
       // TDLib was processing it. Do not let its late response resurrect stale
       // media state or affect a newer retry for the same file.
-      if (this.active.get(download.fileId) !== download) return;
+      if (!isCurrent()) return;
       this.onFile(file);
-      if (this.active.get(download.fileId) !== download) return;
+      if (!isCurrent()) return;
+      download.awaitingStart = false;
       const local = asTdObject(file.local);
       if (local?.is_downloading_completed === true) {
         this.finish(download.fileId);
@@ -193,7 +227,11 @@ export class FileDownloadQueue {
         );
       }
     } catch (error) {
-      if (this.active.get(download.fileId) !== download) return;
+      if (!isCurrent()) return;
+      download.awaitingStart = false;
+      if (error instanceof TdRequestError &&
+          (error.outcome === "unknown" || (error.code ?? 0) >= 500 && (error.code ?? 0) < 600) &&
+          this.recoverStalled(download)) return;
       // A later playback range must not restore a full download whose native
       // request failed. Explicit cancellation clears the saved native intent.
       this.onFailure?.(download.fileId);
@@ -207,7 +245,7 @@ export class FileDownloadQueue {
   private finish(fileId: number, error?: Error) {
     const download = this.active.get(fileId);
     if (!download) return false;
-    if (download.stallTimer !== undefined) globalThis.clearTimeout(download.stallTimer);
+    this.clearStallTimer(download);
     this.active.delete(fileId);
     this.promises.delete(fileId);
     if (error) download.reject(error);
@@ -234,10 +272,29 @@ export class FileDownloadQueue {
     return false;
   }
 
-  private armStallTimer(download: QueuedDownload) {
+  private clearStallTimer(download: QueuedDownload) {
     if (download.stallTimer !== undefined) globalThis.clearTimeout(download.stallTimer);
+    download.stallTimer = undefined;
+  }
+
+  private recoverStalled(download: QueuedDownload) {
+    if (!this.onConnectionStall || download.priority < MIN_RECOVERY_PRIORITY || download.recoveredWithoutProgress) return false;
+    download.recoveredWithoutProgress = true;
+    this.armStallTimer(download);
+    // Many files can stall on the same route. Let one signal reach the native
+    // coordinator, which reopens TDLib and wakes the whole queue when ready.
+    const now = Date.now();
+    if (now >= this.nextRecoveryAt) {
+      this.nextRecoveryAt = now + RECOVERY_COOLDOWN_MS;
+      this.onConnectionStall();
+    }
+    return true;
+  }
+
+  private armStallTimer(download: QueuedDownload) {
+    this.clearStallTimer(download);
     download.stallTimer = globalThis.setTimeout(() => {
-      if (this.active.get(download.fileId) !== download) return;
+      if (this.active.get(download.fileId) !== download || this.recoverStalled(download)) return;
       this.onFailure?.(download.fileId);
       this.finish(download.fileId, new Error("TDLib preview download stalled without progress"));
     }, DOWNLOAD_STALL_MS);

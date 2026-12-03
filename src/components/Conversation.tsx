@@ -891,7 +891,6 @@ export function Conversation({
       message.id === messageId && (!chatId || message.chatId === chatId),
     );
     if (activeIndex < 0) return;
-    const activeContent = viewerPhotos[activeIndex].content;
     const restoreFocus = captureActiveComposerFocus(true);
     void openMediaViewerWindow({
       messages: viewerPhotos.filter(message => message.chatId === viewerPhotos[activeIndex].chatId),
@@ -899,10 +898,6 @@ export function Conversation({
       mode: windowed ? "window" : "fullscreen",
       colorTheme,
     }, onDownloadFile, onSaveFileToDownloads, restoreFocus, cacheFile, { stream: onStreamFile, suspend: onSuspendFileStream, recover: onRecoverFile });
-    if (activeContent.mediaType === "photo" && activeContent.fileId !== undefined && activeContent.canDownload !== false &&
-        !activeContent.isDownloading && !activeContent.isDownloaded) {
-      void onDownloadFile(activeContent.fileId, activeContent.fileName).catch(() => undefined);
-    }
   }, [cacheFile, colorTheme, onDownloadFile, onSaveFileToDownloads, onStreamFile, onSuspendFileStream, onRecoverFile, viewerPhotos]);
 
   useEffect(() => {

@@ -7,6 +7,8 @@ import { videoPlaybackController, type VideoSource, type VideoState, type VideoC
 import { listen } from "@tauri-apps/api/event";
 import { latestPhotoPreview, onPhotoPreviewCacheCleared } from "./photoPreview";
 import { localMediaSource } from "./localMediaSource";
+import { TdRequestError } from "../telegram/sendErrors";
+import { createVisibleResourceRequest } from "../utils/visibleResourceRequest";
 
 export interface MediaViewerWindowDescriptor {
   id: string;
@@ -54,6 +56,7 @@ interface MediaViewerSession {
   prefetchTimer?: ReturnType<typeof globalThis.setTimeout>;
   onCache?: (fileId: number, priority: number) => Promise<void>;
   requestedFiles: Map<number, number>;
+  activePhotoRequest?: { fileId: number; dispose: () => void };
   videoKey?: string;
   videoServices?: VideoServices;
   browser?: Window;
@@ -72,6 +75,32 @@ const INITIALIZATION_TIMEOUT_MS = 8_000;
 const IDLE_VIEWER_TIMEOUT_MS = 60_000;
 let activeSession: MediaViewerSession | undefined;
 
+const stopActivePhotoRequest = (session: MediaViewerSession) => {
+  session.activePhotoRequest?.dispose();
+  session.activePhotoRequest = undefined;
+};
+
+const cacheActivePhoto = (session: MediaViewerSession) => {
+  const { onCache, descriptor } = session;
+  const active = descriptor.messages.find(message => message.id === descriptor.activeMessageId);
+  const content = active?.content;
+  const fileId = active && content?.mediaType === "photo" && messageCanBeSaved(active) &&
+    content.canDownload !== false && !content.isDownloaded ? content.fileId : undefined;
+  if (!onCache || fileId === undefined) {
+    stopActivePhotoRequest(session);
+    return;
+  }
+  if (session.activePhotoRequest?.fileId === fileId) return;
+  stopActivePhotoRequest(session);
+  const request = createVisibleResourceRequest({
+    load: () => onCache(fileId, 32),
+    shouldRetry: (error) => !(error instanceof TdRequestError && error.outcome === "rejected" &&
+      error.code !== undefined && error.code >= 400 && error.code < 500),
+  });
+  session.activePhotoRequest = { fileId, dispose: request.dispose };
+  request.setVisible(true);
+};
+
 const cacheVisiblePhotos = (session: MediaViewerSession) => {
   if (!session.onCache || activeSession !== session) return;
   const { messages, activeMessageId } = session.descriptor;
@@ -80,11 +109,7 @@ const cacheVisiblePhotos = (session: MediaViewerSession) => {
     session.requestedFiles.set(fileId, priority);
     void session.onCache!(fileId, priority).catch(() => session.requestedFiles.delete(fileId));
   };
-  const active = messages.find(message => message.id === activeMessageId);
-  if (active?.content.mediaType === "photo" && messageCanBeSaved(active)) {
-    const content = active.content;
-    if (content.fileId !== undefined && content.canDownload !== false && !content.isDownloaded) request(content.fileId, 32);
-  }
+  cacheActivePhoto(session);
   for (const { content } of photoThumbnailWindow(messages, activeMessageId)) {
     if (content.thumbnailFileId !== undefined && content.thumbnailCanDownload && !content.thumbnailPath) request(content.thumbnailFileId, 8);
   }
@@ -96,7 +121,8 @@ const scheduleSync = (session: MediaViewerSession) => {
   // descriptor per batch instead of cloning the entire album for every update.
   session.syncTimer = globalThis.setTimeout(() => {
     session.syncTimer = undefined;
-    if (activeSession !== session) return;
+    if (activeSession !== session || session.parked) return;
+    if (!session.initialSelection && session.prefetchTimer === undefined) cacheActivePhoto(session);
     session.channel.postMessage({ type: "sync", id: session.id, messages: session.descriptor.messages, colorTheme: session.descriptor.colorTheme } satisfies MediaViewerWindowMessage);
   }, 32);
 };
@@ -160,6 +186,7 @@ const disposeSession = (session: MediaViewerSession, requestClose: boolean) => {
   videoPlaybackController.close();
   session.cleanup?.();
   session.cancelInitialization?.();
+  stopActivePhotoRequest(session);
   if (session.syncTimer !== undefined) globalThis.clearTimeout(session.syncTimer);
   if (session.prefetchTimer !== undefined) globalThis.clearTimeout(session.prefetchTimer);
   if (session.idleTimer !== undefined) globalThis.clearTimeout(session.idleTimer);
@@ -275,7 +302,9 @@ export const openMediaViewerWindow = async (
     if (message.type === "parked" && !session.parked && message.revision === session.descriptor.revision &&
         session.initialized && session.descriptor.reusable && !session.videoKey) {
       session.parked = true;
+      stopActivePhotoRequest(session);
       if (session.prefetchTimer !== undefined) globalThis.clearTimeout(session.prefetchTimer);
+      session.prefetchTimer = undefined;
       if (session.syncTimer !== undefined) globalThis.clearTimeout(session.syncTimer);
       session.syncTimer = undefined;
       session.descriptor = { ...session.descriptor, messages: [], preparedPreview: undefined };
@@ -297,6 +326,7 @@ export const openMediaViewerWindow = async (
       resolveInitialized = undefined;
     } else if (message.type === "active") {
       if (!session.descriptor.messages.some(photo => photo.id === message.messageId)) return;
+      if (session.descriptor.activeMessageId !== message.messageId) stopActivePhotoRequest(session);
       const openedAt = session.initialSelection ? session.openedAt : Date.now();
       session.initialSelection = false;
       session.descriptor = { ...session.descriptor, activeMessageId: message.messageId };
@@ -314,7 +344,10 @@ export const openMediaViewerWindow = async (
         );
       }
       if (session.prefetchTimer !== undefined) globalThis.clearTimeout(session.prefetchTimer);
-      session.prefetchTimer = globalThis.setTimeout(() => cacheVisiblePhotos(session), 100);
+      session.prefetchTimer = globalThis.setTimeout(() => {
+        session.prefetchTimer = undefined;
+        cacheVisiblePhotos(session);
+      }, 100);
     } else if (message.type === "video-state") {
       videoPlaybackController.state(message.key, message.revision, message.state);
     } else if (message.type === "video-action") {

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { FileDownloadQueue } from "./fileDownloadQueue";
+import { FILE_PREVIEW_PRIORITY, FileDownloadQueue } from "./fileDownloadQueue";
 import type { TdObject } from "./tdlibMapper";
 
 describe("FileDownloadQueue cancellation", () => {
@@ -213,6 +213,75 @@ describe("FileDownloadQueue cancellation", () => {
       file_id: 4,
       priority: 28,
     });
+  });
+
+  it("preserves active and queued downloads while disconnected and ignores responses from the old route", async () => {
+    vi.useFakeTimers();
+    try {
+      const onFile = vi.fn();
+      const cancelNative = vi.fn();
+      const activeFile = { "@type": "file", local: { is_downloading_active: true } };
+      let replyOnOldRoute!: (file: typeof activeFile) => void;
+      const request = vi.fn(async () => activeFile).mockImplementationOnce(() => new Promise(resolve => {
+        replyOnOldRoute = resolve;
+      }));
+      const queue = new FileDownloadQueue(request, onFile, cancelNative);
+      const original = queue.cache(77, 24);
+      queue.handleFile(77, false, true, 1_024);
+      queue.setPaused(true);
+      queue.handleFile(77, false, false);
+      const queued = queue.cache(78, FILE_PREVIEW_PRIORITY);
+      const cancelled = queue.cache(79, FILE_PREVIEW_PRIORITY).catch(error => error);
+      queue.suppress(79);
+      expect(await cancelled).toMatchObject({ message: "TDLib download cancelled" });
+      expect(queue.cache(77, 32)).toBe(original);
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(cancelNative).not.toHaveBeenCalled();
+
+      queue.setPaused(false);
+      expect(request.mock.calls).toEqual([
+        [expect.objectContaining({ file_id: 77, priority: 24 })],
+        [expect.objectContaining({ file_id: 77, priority: 32 })],
+        [expect.objectContaining({ file_id: 78 })],
+      ]);
+      replyOnOldRoute({ "@type": "file", local: { is_downloading_active: false } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(onFile.mock.calls).toEqual([[activeFile], [activeFile]]);
+      queue.handleFile(77, true, false);
+      queue.handleFile(78, true, false);
+      await expect(Promise.all([original, queued])).resolves.toEqual([undefined, undefined]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shares one recovery signal across stalled visible files and bounds the retry without byte progress", async () => {
+    vi.useFakeTimers();
+    try {
+      const request = vi.fn(async () => ({ "@type": "file", local: { is_downloading_active: true } }));
+      const cancelNative = vi.fn();
+      const signal = vi.fn();
+      const queue = new FileDownloadQueue(request, () => undefined, cancelNative, signal);
+      const first = queue.cache(10, 18);
+      const second = queue.cache(11, FILE_PREVIEW_PRIORITY).catch(error => error);
+
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(signal).toHaveBeenCalledOnce();
+      expect(cancelNative).not.toHaveBeenCalled();
+      queue.setPaused(true);
+      await vi.advanceTimersByTimeAsync(60_000);
+      queue.setPaused(false);
+      expect(request).toHaveBeenCalledTimes(4);
+      queue.handleFile(10, true, false);
+      await expect(first).resolves.toBeUndefined();
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(await second).toMatchObject({ message: "TDLib preview download stalled without progress" });
+      expect(signal).toHaveBeenCalledOnce();
+      expect(cancelNative).toHaveBeenCalledExactlyOnceWith(11);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("treats the stall limit as an idle timeout and refreshes it on byte progress", async () => {

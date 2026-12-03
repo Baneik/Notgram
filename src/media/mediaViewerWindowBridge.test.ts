@@ -176,6 +176,25 @@ describe("viewer session synchronization", () => {
     await vi.advanceTimersByTimeAsync(100);
     expect(cache).toHaveBeenCalledTimes(10);
   });
+  it("retries the selected photo after a transient failure without navigating", async () => {
+    const { pending, channel, cache } = await openSession();
+    let failed = false;
+    cache.mockImplementation(async (_fileId: number, priority: number) => {
+      if (priority !== 32 || failed) return;
+      failed = true;
+      throw new Error("temporary download failure");
+    });
+    channel.receive({ type: "ready", id: sessionId! });
+    await pending;
+    channel.receive({ type: "active", id: sessionId!, messageId: "6" });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(cache.mock.calls.filter(([, priority]) => priority === 32)).toEqual([[7, 32]]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(cache.mock.calls.filter(([, priority]) => priority === 32)).toEqual([[7, 32], [7, 32]]);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(cache.mock.calls.filter(([, priority]) => priority === 32)).toHaveLength(2);
+  });
+
   it("cancels queued work when the viewer closes", async () => {
     const { pending, channel, cache } = await openSession();
     channel.receive({ type: "ready", id: sessionId! }); await pending;

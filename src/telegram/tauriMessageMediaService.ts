@@ -859,7 +859,7 @@ export class TauriMessageMediaService {
     const download = cachedDownload ?? this.context.fileDownloads.cache(fileId, 24);
     void download.catch((error: unknown) => {
       const pending = this.context.pendingDownloads.get(fileId);
-      if (!pending) return;
+      if (pending?.promise !== promise) return;
       this.context.pendingDownloads.delete(fileId);
       pending.reject(error instanceof Error ? error : new Error(String(error)));
     });

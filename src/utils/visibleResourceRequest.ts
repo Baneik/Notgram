@@ -5,6 +5,7 @@ export const createVisibleResourceRequest = <T>(options: {
   load: () => Promise<T>;
   onLoaded?: (value: T) => void;
   onFailed?: () => void;
+  shouldRetry?: (error: unknown) => boolean;
   retryState?: ResourceRetryState;
 }) => {
   const retryState = options.retryState ?? { failures: 0, notBefore: 0 };
@@ -26,8 +27,13 @@ export const createVisibleResourceRequest = <T>(options: {
       retryState.failures = 0;
       retryState.notBefore = 0;
       options.onLoaded?.(value);
-    }).catch(() => {
+    }).catch((error: unknown) => {
       if (disposed) return;
+      if (options.shouldRetry?.(error) === false) {
+        completed = true;
+        options.onFailed?.();
+        return;
+      }
       retryState.failures += 1;
       retryState.notBefore = Date.now() + Math.min(60_000, 1_000 * 2 ** Math.min(retryState.failures - 1, 6));
       options.onFailed?.();
