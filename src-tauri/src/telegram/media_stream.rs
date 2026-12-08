@@ -56,6 +56,7 @@ struct RegisteredMedia {
     request_lock: Arc<Mutex<()>>,
     lease: u64,
     epoch: u64,
+    range_failure: Option<(StatusCode, Instant)>,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -78,6 +79,8 @@ pub struct MediaStreamStatus {
     downloaded_bytes: u64,
     active: bool,
     completed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    range_http_status: Option<u16>,
 }
 
 #[derive(Default)]
@@ -108,6 +111,9 @@ struct MediaChunk {
     mime_type: String,
     bytes: Vec<u8>,
 }
+
+#[derive(Debug)]
+struct RangeReadError(StatusCode, String);
 
 impl MediaStreamRegistry {
     pub fn annotate_download_intent(&self, value: &mut Value) {
@@ -331,6 +337,7 @@ impl MediaStreamRegistry {
                 media.playback.active = true;
                 media.lease = lease;
                 media.epoch += 1;
+                media.range_failure = None;
             })
             .or_insert(RegisteredMedia {
                 size,
@@ -340,6 +347,7 @@ impl MediaStreamRegistry {
                 request_lock: Arc::new(Mutex::new(())),
                 lease,
                 epoch: 0,
+                range_failure: None,
             });
         let owner = StreamLease {
             session: self.generation(),
@@ -399,9 +407,25 @@ impl MediaStreamRegistry {
         self.changed.notify_all();
     }
 
-    pub fn status(&self, file_id: i32) -> Option<MediaStreamStatus> {
+    fn record_range_failure(&self, file_id: i32, ticket: RequestTicket, status: StatusCode) {
+        let mut inner = self.inner.lock().expect("media stream registry poisoned");
+        if let Some(media) = inner.files.get_mut(&file_id)
+            && self.ticket_matches(media, ticket)
+        {
+            media.range_failure = Some((status, Instant::now()));
+        }
+    }
+
+    pub fn status(&self, file_id: i32, owner: Option<StreamLease>) -> Option<MediaStreamStatus> {
         let inner = self.inner.lock().expect("media stream registry poisoned");
         let media = inner.files.get(&file_id)?;
+        if let Some(owner) = owner
+            && (owner.session != self.generation()
+                || owner.lease != media.lease
+                || !media.playback.active)
+        {
+            return None;
+        }
         let progress = media.progress.as_ref();
         let completed = media_is_complete(media);
         Some(MediaStreamStatus {
@@ -410,6 +434,10 @@ impl MediaStreamRegistry {
                 .min(media.size),
             active: media.playback.active && progress.is_some_and(|value| value.active),
             completed,
+            range_http_status: owner
+                .and(media.range_failure)
+                .filter(|(_, at)| at.elapsed() <= RANGE_WAIT_TIMEOUT)
+                .map(|(status, _)| status.as_u16()),
         })
     }
 
@@ -585,8 +613,15 @@ impl MediaStreamRegistry {
     }
 
     #[cfg(test)]
-    fn read_range(&self, file_id: i32, start: u64, requested: u64) -> Result<MediaChunk, String> {
-        let ticket = self.ticket(file_id)?;
+    fn read_range(
+        &self,
+        file_id: i32,
+        start: u64,
+        requested: u64,
+    ) -> Result<MediaChunk, RangeReadError> {
+        let ticket = self
+            .ticket(file_id)
+            .map_err(|message| RangeReadError(StatusCode::NOT_FOUND, message))?;
         self.read_range_owned(file_id, start, requested, ticket)
     }
 
@@ -596,28 +631,42 @@ impl MediaStreamRegistry {
         start: u64,
         requested: u64,
         ticket: RequestTicket,
-    ) -> Result<MediaChunk, String> {
+    ) -> Result<MediaChunk, RangeReadError> {
         let deadline = Instant::now() + RANGE_WAIT_TIMEOUT;
         let mut inner = self.inner.lock().expect("media stream registry poisoned");
         loop {
-            let media = inner
-                .files
-                .get(&file_id)
-                .ok_or_else(|| "Media stream is not registered".to_string())?;
+            let media = inner.files.get(&file_id).ok_or_else(|| {
+                RangeReadError(
+                    StatusCode::NOT_FOUND,
+                    "Media stream is not registered".into(),
+                )
+            })?;
             if !self.ticket_matches(media, ticket) {
-                return Err("Media request superseded".into());
+                return Err(RangeReadError(
+                    StatusCode::FORBIDDEN,
+                    "Media request superseded".into(),
+                ));
             }
             if start >= media.size {
-                return Err("Requested media range is outside the file".to_string());
+                return Err(RangeReadError(
+                    StatusCode::RANGE_NOT_SATISFIABLE,
+                    "Requested media range is outside the file".into(),
+                ));
             }
             if !media.playback.active && !media_is_complete(media) {
-                return Err("Telegram media stream is suspended".to_string());
+                return Err(RangeReadError(
+                    StatusCode::FORBIDDEN,
+                    "Telegram media stream is suspended".into(),
+                ));
             }
             let requested_bytes = requested.min(media.size - start).min(MAX_RESPONSE_BYTES);
             let wanted = permitted_response_bytes(media, start, requested_bytes);
             if wanted == 0 {
                 if Instant::now() >= deadline {
-                    return Err("Timed out while waiting for the video buffer window".to_string());
+                    return Err(RangeReadError(
+                        StatusCode::GATEWAY_TIMEOUT,
+                        "Timed out while waiting for the video buffer window".into(),
+                    ));
                 }
                 let wait = deadline.saturating_duration_since(Instant::now());
                 let (next, _) = self
@@ -648,17 +697,34 @@ impl MediaStreamRegistry {
                 let mime_type = media.mime_type.clone();
                 drop(inner);
 
-                self.check_expiry(&progress.path)?;
-                let mut file = File::open(&progress.path)
-                    .map_err(|error| format!("Unable to open streamed media: {error}"))?;
-                file.seek(SeekFrom::Start(start))
-                    .map_err(|error| format!("Unable to seek streamed media: {error}"))?;
+                self.check_expiry(&progress.path)
+                    .map_err(|message| RangeReadError(StatusCode::FORBIDDEN, message))?;
+                let mut file = File::open(&progress.path).map_err(|error| {
+                    RangeReadError(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        format!("Unable to open streamed media: {error}"),
+                    )
+                })?;
+                file.seek(SeekFrom::Start(start)).map_err(|error| {
+                    RangeReadError(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        format!("Unable to seek streamed media: {error}"),
+                    )
+                })?;
                 let mut bytes = Vec::with_capacity(bytes_to_read as usize);
                 file.take(bytes_to_read)
                     .read_to_end(&mut bytes)
-                    .map_err(|error| format!("Unable to read streamed media: {error}"))?;
+                    .map_err(|error| {
+                        RangeReadError(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            format!("Unable to read streamed media: {error}"),
+                        )
+                    })?;
                 if bytes.is_empty() {
-                    return Err("Streamed media range is not available yet".to_string());
+                    return Err(RangeReadError(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Streamed media range is not available yet".into(),
+                    ));
                 }
                 return Ok(MediaChunk {
                     start,
@@ -669,7 +735,10 @@ impl MediaStreamRegistry {
                 });
             }
             if timed_out {
-                return Err("Timed out while buffering Telegram video".to_string());
+                return Err(RangeReadError(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    "Timed out while buffering Telegram video".into(),
+                ));
             }
             let wait = deadline.saturating_duration_since(Instant::now());
             let (next, _) = self
@@ -972,7 +1041,7 @@ fn media_response<R: Runtime>(
             .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
             .body(chunk.bytes)
             .expect("valid media stream response"),
-        Err(message) => error_response(StatusCode::GATEWAY_TIMEOUT, &message),
+        Err(RangeReadError(status, message)) => error_response(status, &message),
     }
 }
 
@@ -1008,6 +1077,13 @@ pub fn respond<R: Runtime>(
         } else {
             media_response(&app, request, ticket)
         };
+        if !response.status().is_success() {
+            app.state::<MediaStreamRegistry>().record_range_failure(
+                file_id,
+                ticket,
+                response.status(),
+            );
+        }
         responder.respond(response);
     });
 }
@@ -1511,4 +1587,24 @@ mod tests {
                 .contains(&PathBuf::from("cached.mp4"))
         );
     }
+}
+#[test]
+fn range_failure_belongs_only_to_the_current_lease() {
+    let registry = MediaStreamRegistry::default();
+    let first = registry.register(7, 100, "video/mp4", false).unwrap();
+    let old_ticket = registry.ticket(7).unwrap();
+    registry.record_range_failure(7, old_ticket, StatusCode::GATEWAY_TIMEOUT);
+    assert_eq!(
+        registry.status(7, Some(first)).unwrap().range_http_status,
+        Some(504)
+    );
+    assert_eq!(registry.status(7, None).unwrap().range_http_status, None);
+
+    let second = registry.register(7, 100, "video/mp4", false).unwrap();
+    registry.record_range_failure(7, old_ticket, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(registry.status(7, Some(first)).is_none());
+    assert_eq!(
+        registry.status(7, Some(second)).unwrap().range_http_status,
+        None
+    );
 }

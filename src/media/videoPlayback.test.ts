@@ -1,11 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { VideoPlaybackController, type VideoSource, type VideoState } from "./videoPlayback";
+import { VideoPlaybackController, videoFailureStage, type VideoSource, type VideoState } from "./videoPlayback";
 import { mediaPlaybackCoordinator } from "./mediaPlayback";
-import { updateMediaStreamPlayback } from "./mediaStream";
+import { readMediaStreamStatus, updateMediaStreamPlayback } from "./mediaStream";
 import type { ViewerMessage } from "../utils/mediaViewerModel";
 
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => false, convertFileSrc: (path: string) => path }));
-vi.mock("./mediaStream", () => ({ updateMediaStreamPlayback: vi.fn().mockResolvedValue(undefined) }));
+vi.mock("./mediaStream", () => ({
+  readMediaStreamStatus: vi.fn().mockResolvedValue(undefined),
+  updateMediaStreamPlayback: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock("../utils/performanceMonitor", () => ({ logPerformance: vi.fn() }));
 
 const message = (fileId = 42): ViewerMessage => ({
   id: `video${fileId}`, chatId: "chat", senderId: "sender", sentAt: "", outgoing: false, delivery: "read",
@@ -18,7 +22,13 @@ const deferred = <T>() => {
   return { promise, resolve, reject };
 };
 let controller: VideoPlaybackController;
-beforeEach(() => { vi.useFakeTimers(); vi.mocked(updateMediaStreamPlayback).mockReset().mockResolvedValue(undefined); controller = new VideoPlaybackController(); });
+beforeEach(() => {
+  vi.useFakeTimers();
+  mediaPlaybackCoordinator.clearResumePositions();
+  vi.mocked(readMediaStreamStatus).mockReset().mockResolvedValue(undefined);
+  vi.mocked(updateMediaStreamPlayback).mockReset().mockResolvedValue(undefined);
+  controller = new VideoPlaybackController();
+});
 afterEach(async () => { controller.close(); await vi.advanceTimersByTimeAsync(0); vi.useRealTimers(); });
 
 const setup = (value = message()) => {
@@ -133,11 +143,12 @@ describe("application video ownership", () => {
     expect(current.suspend).toHaveBeenCalledOnce();
   });
 
-  it("reports source failure and retries without replacing the window session", async () => {
+  it("automatically retries transient acquisition failures without replacing the viewer", async () => {
     const stream = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce("recovered"), publish = vi.fn();
     controller.open(() => message(), { stream }, publish, vi.fn()); await vi.advanceTimersByTimeAsync(0);
-    const failed = publish.mock.lastCall![0]; expect(failed).toMatchObject({ phase: "failed", failure: "source" });
-    controller.retry(failed.key, failed.revision); await vi.advanceTimersByTimeAsync(0);
+    expect(publish.mock.lastCall![0]).toMatchObject({ phase: "recovering", failure: undefined });
+    expect(stream).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(publish.mock.lastCall![0]).toMatchObject({ source: "recovered", failure: undefined });
   });
 
@@ -160,17 +171,70 @@ describe("application video ownership", () => {
     expect(publish.mock.lastCall![0]).toMatchObject({ source: "fresh-stream", streaming: true });
   });
 
-  it("makes a timed-out acquisition retryable and retires its eventual result", async () => {
+  it("retries timed-out acquisition and retires its late result before reacquiring", async () => {
     const late = deferred<string>();
     const stream = vi.fn().mockImplementationOnce(() => late.promise).mockResolvedValueOnce("retry");
     const suspend = vi.fn().mockResolvedValue(undefined), publish = vi.fn();
     controller.open(() => message(), { stream, suspend }, publish, vi.fn());
     await vi.advanceTimersByTimeAsync(15_000);
-    const failed = publish.mock.lastCall![0]; expect(failed.failure).toBe("network");
-    controller.retry(failed.key, failed.revision);
+    expect(publish.mock.lastCall![0]).toMatchObject({ phase: "recovering", failure: undefined });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(stream).toHaveBeenCalledOnce();
     late.resolve("late"); await vi.advanceTimersByTimeAsync(0);
     expect(suspend).toHaveBeenCalledExactlyOnceWith(42, "late");
     expect(publish.mock.lastCall![0]).toMatchObject({ source: "retry", failure: undefined });
     expect(publish.mock.calls.some(([value]) => value.source === "late")).toBe(false);
+  });
+
+  it("waits for Telegram reconnection, then retries at the current position without overriding pause", async () => {
+    const current = setup(); await vi.advanceTimersByTimeAsync(0);
+    const source = current.publish.mock.lastCall![0];
+    controller.setNetworkAvailable(false);
+    controller.state(source.key, source.revision, {
+      ...source, currentTime: 18, phase: "failed", paused: true,
+      problem: { reason: "network", stage: videoFailureStage.media, mediaErrorCode: 2 },
+    });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(current.stream).toHaveBeenCalledOnce();
+    expect(current.publish.mock.lastCall![0]).toMatchObject({ phase: "waitingForNetwork", failure: undefined });
+    controller.requestPause(source.key, source.revision);
+    controller.setNetworkAvailable(true);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(current.stream).toHaveBeenCalledTimes(2);
+    expect(current.publish.mock.lastCall![0]).toMatchObject({ source: "stream:42", currentTime: 18, autoplay: false });
+  });
+
+  it("distinguishes a transient Range 504 from a genuine unsupported format", async () => {
+    const current = setup(); await vi.advanceTimersByTimeAsync(0);
+    const source = current.publish.mock.lastCall![0];
+    vi.mocked(readMediaStreamStatus).mockResolvedValueOnce({ downloadedBytes: 0, active: false, completed: false, rangeHttpStatus: 504 });
+    controller.state(source.key, source.revision, {
+      ...source, phase: "failed", problem: { reason: "unsupported", stage: videoFailureStage.media, mediaErrorCode: 4 },
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(readMediaStreamStatus).toHaveBeenCalledWith(42, "stream:42");
+    const retried = current.publish.mock.lastCall![0];
+    expect(retried.revision).not.toBe(source.revision);
+    controller.state(retried.key, retried.revision, {
+      ...retried, phase: "failed", problem: { reason: "unsupported", stage: videoFailureStage.media, mediaErrorCode: 4 },
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(current.stream).toHaveBeenCalledTimes(2);
+    expect(current.publish.mock.lastCall![0]).toMatchObject({ phase: "failed", failure: "unsupported" });
+  });
+
+  it("stops after three automatic retries and cancels a scheduled retry on close", async () => {
+    const stream = vi.fn().mockRejectedValue(new Error("unavailable"));
+    const publish = vi.fn();
+    controller.open(() => message(), { stream }, publish, vi.fn());
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(stream).toHaveBeenCalledTimes(4);
+    expect(publish.mock.lastCall![0]).toMatchObject({ phase: "failed", failure: "network" });
+
+    controller.open(() => message(), { stream }, publish, vi.fn());
+    await vi.advanceTimersByTimeAsync(0);
+    controller.close();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(stream).toHaveBeenCalledTimes(5);
   });
 });

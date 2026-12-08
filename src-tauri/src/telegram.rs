@@ -137,6 +137,7 @@ const ALLOWED_PERFORMANCE_EVENTS: &[&str] = &[
     "media_buffering_started",
     "media_buffering_recovered",
     "media_playback_error",
+    "media_playback_recovery",
     "video_window_descriptor_received",
     "video_window_initialized",
     "video_window_open_failed",
@@ -233,6 +234,11 @@ const ALLOWED_PERFORMANCE_DETAIL_FIELDS: &[&str] = &[
     "mediaKind",
     "mediaNetworkState",
     "mediaReadyState",
+    "mediaAttempt",
+    "mediaFailureStage",
+    "mediaRangeStatus",
+    "mediaRecoveryId",
+    "mediaRecoveryState",
     "messageUpdateCount",
     "chatUpdateCount",
     "fileUpdateCount",
@@ -1869,9 +1875,10 @@ pub fn telegram_suspend_media_stream(
 #[tauri::command]
 pub fn telegram_media_stream_status(
     file_id: i32,
+    owner: Option<media_stream::StreamLease>,
     registry: State<'_, media_stream::MediaStreamRegistry>,
 ) -> Option<media_stream::MediaStreamStatus> {
-    registry.status(file_id)
+    registry.status(file_id, owner)
 }
 
 fn write_upload_payload(

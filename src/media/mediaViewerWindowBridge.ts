@@ -352,8 +352,9 @@ export const openMediaViewerWindow = async (
       videoPlaybackController.state(message.key, message.revision, message.state);
     } else if (message.type === "video-action") {
       if (message.action === "play") videoPlaybackController.requestPlay(message.key, message.revision);
+      else if (message.action === "pause") videoPlaybackController.requestPause(message.key, message.revision);
       else if (message.action === "seek" && message.value !== undefined) void videoPlaybackController.seek(message.key, message.revision, message.value);
-      else videoPlaybackController.retry(message.key, message.revision);
+      else if (message.action === "retry") videoPlaybackController.retry(message.key, message.revision);
     } else if (message.type === "download" || message.type === "save") {
       const reply = (failed: boolean) => {
         if (activeSession === session && message.requestId !== undefined) channel.postMessage({ type: "action-result", id, requestId: message.requestId, failed } satisfies MediaViewerWindowMessage);

@@ -25,7 +25,7 @@ conversation-state-model.md[SD9L]: F:定义会话选择、历史窗口、虚拟�
 development-pitfalls.md[SR8M]: F:记录缓存历史、会话切换、媒体生命周期、原生窗口、已读状态和性能回归的防复发规则 | R:code:docs/conversation-state-model.md,code:src/store/telegramStore.ts,code:src/media/mediaPlayback.ts | A:症状,错误模型,最终修复,防复发规则 | S:历史失败记录供回归定位，当前行为以源码和测试为准
 focus-management.md[SU7M]: F:规定导航、快捷键、编辑器、模态、多选和外部预览之间的焦点所有权与返回时机 | R:code:src/utils/focusPolicy.ts,code:src/hooks/useComposerFocus.ts,code:src/hooks/useModalFocus.ts,code:tests/e2e/focus.e2e.ts | A:request,capture,editor,modal,window-return | S:异步工作开始前必须 capture，窗口返回只恢复未被其他编辑器认领的焦点
 forum-topics.md[SB8S]: F:描述论坛话题从 TDLib 类型映射、传输安全、Store 隔离到响应式 UI 和自动化验证的完整方案 | R:code:src/store/telegramStore.forum.ts,code:src/telegram/tauriForumTopicService.ts,code:src/components/ForumTopicsView.tsx,code:tests/e2e/forum-topics.e2e.ts | A:ForumTopic,topicId,topic-order,permissions,all-topic | S:话题草稿、回复、输入状态、搜索和附件必须按 activeTopicId 隔离
-media-playback.md[SP8M]: F:定义共享媒体查看器、音频消息、视频播放、原生租约、Range 调度、剪贴板和性能验收的所有权 | R:code:src/media/mediaPlayback.ts,code:src/media/audioPlayback.ts,code:src/media/videoPlayback.ts,code:src/components/MediaViewer.tsx | A:audio-video-viewer,lease,range,download,recovery | S:媒体播放器、下载队列和原生流必须共享文件级所有权，避免并发 Range 互相覆盖
+media-playback.md[SP8L]: F:规定共享媒体查看器和音视频播放的所有权、缓冲恢复、Range 调度、保存与性能验收边界 | R:code:src/media/mediaPlayback.ts,code:src/media/videoPlayback.ts,code:src/components/VideoPlaybackView.tsx,code:src-tauri/src/telegram/media_stream.rs | A:lease,range,download,recovery,media_playback_recovery | S:同一文件只有一个 TDLib 下载游标，播放 Range 和完整下载必须协调。自动重取保留播放意图与位置，断网等待不消耗次数。
 motion-system.md[SP7M]: F:规定 Notgram 动效层级、时长 token、存在性、异步稳定、消息删除和视觉快照时序 | R:code:src/utils/motionTokens.ts,code:src/components/MotionPresence.tsx,code:tests/e2e/motion.e2e.ts | A:modal,drawer,toast,popover,status,reduced-motion | S:动效只能表达已确定的状态，不能承担业务状态或几何完成信号
 native-smoke.md[SH7T]: F:列出 Tauri 原生冒烟的 Clean 与 Existing 配置、启动路径、恢复验证和证据记录要求 | R:code:scripts/native-smoke.ps1,code:src-tauri/src/lib.rs | A:Clean,Existing,Prepare,Verify,checklist | S:冒烟记录不得包含凭据、账号标识、聊天标识、消息文本或本机敏感路径
 release-versioning.md[SV7T]: F:规定版本同步、干净提交、签名凭据、TDLib 运行时、渠道清单和前向回滚流程 | R:code:version.json,code:scripts/sync-version.mjs,code:scripts/release-preflight.ps1,code:release-policy.json | A:SemVer,version-sync,tag,signing,channels,rollback | S:version.json 是唯一手工编辑版本，凭据只从进程环境读取且发布标签不可移动
@@ -101,7 +101,7 @@ settings_backup.rs[PC8L]: F:实现 WebDAV 配置、设置备份下载上传、ET
 settings_window.rs[EU5T]: F:创建独立设置窗口并设置尺寸、主题和页面加载 | R:code:src/windows/settingsWindowEntry.tsx,code:src-tauri/src/lib.rs | A:open,width,height,theme | S:-
 shortcuts.rs[EU6S]: F:解析快捷键、检测保留组合和键盘布局可用性 | R:code:src/hooks/useAppShortcuts.ts,code:src/shortcuts/shortcuts.ts | A:shortcut,availability,key,reserved,probe | S:不可映射组合必须返回不可用
 storage.rs[PD9L]: F:编排账号存储、缓存清理、快照分块、上传文件和持久化设置 | R:code:src-tauri/src/storage/account.rs,code:src-tauri/src/storage/cache.rs,code:src-tauri/src/storage/persistence.rs,code:src-tauri/src/storage/file_actions.rs | A:settings,cache,snapshot,upload,cleanup | S:快照事务限制暂存数量与大小，提交前失败不覆盖旧快照
-telegram.rs[IN9L]: F:编排 TDLib runtime、请求命令、事件、媒体上传和性能日志 | R:code:src-tauri/src/telegram/tdlib_runtime.rs,code:src-tauri/src/telegram/security.rs,code:src-tauri/src/telegram/media_stream.rs,code:src/telegram/transport.ts | A:runtime,commands,events,uploads,performance,security | S:WebView 请求先经过 allowlist 和字段校验
+telegram.rs[IN9L]: F:编排 TDLib 运行时、请求命令、事件、媒体上传和性能日志 | R:code:src-tauri/src/telegram/tdlib_runtime.rs,code:src-tauri/src/telegram/security.rs,code:src-tauri/src/telegram/media_stream.rs,code:src/telegram/transport.ts | A:runtime,commands,events,uploads,performance,telegram_media_stream_status | S:WebView 请求经过允许列表和字段校验。媒体分段错误状态只随当前有效租约查询，恢复日志按允许的数字字段验收。
 telegram_links.rs[IN7M]: F:解析 Telegram 链接并路由聊天、消息、邀请和协议动作 | R:code:src/release/telegramProtocol.ts,code:src/release/telegramLinkReceiver.ts,code:src-tauri/src/lib.rs | A:chat,message,invite,route | S:外部链接先经过允许协议和目标校验
 video_window.rs[IS7S]: F:管理独立视频播放窗口的打开、显示、尺寸、主题和关闭 | R:code:src/components/VideoWindow.tsx,code:src/media/videoWindowBridge.ts,code:src-tauri/src/lib.rs | A:open,show,size,theme,close | S:窗口操作只接受受控视频窗口标识
 webview_security.rs[IS8S]: F:设置 WebView 安全策略、资源请求保护和外部内容边界 | R:code:src-tauri/src/lib.rs,code:src/utils/webviewGuards.ts,code:src-tauri/capabilities/default.json | A:security,origin,resource,headers,guard | S:外部来源和资源请求必须通过 allowlist
@@ -132,7 +132,7 @@ sticker_export.rs[PZ7L]: F:导出贴纸资源并处理格式转换和目标文�
 
 ===/<repository>/src-tauri/src/telegram/===
 assets.rs[IP6S]: F:提供 TDLib 原生资源的受信任根和访问判断 | R:code:src-tauri/src/telegram.rs,code:src-tauri/src/storage/assets.rs | A:trusted-roots,allow,asset | S:只允许预声明资源根
-media_stream.rs[IP9L]: F:管理 TDLib 媒体流、Range、播放租约、进度和 MIME 响应 | R:code:src-tauri/src/telegram.rs,code:src/media/mediaStream.ts,code:src/media/mediaPlayback.ts | A:registry,lease,range,progress,mime,response | S:响应字节和租约受上限约束
+media_stream.rs[IP9L]: F:管理 TDLib 媒体流的范围读取、播放租约、下载仲裁和分段响应 | R:code:src-tauri/src/telegram.rs,code:src-tauri/src/telegram/stream_scheduler.rs,code:src/media/mediaStream.ts | A:registry,lease,range,progress,mime,range_failure | S:同文件的范围工作共享单一 TDLib 游标，释放播放不取消完整下载。分段失败按当前租约和代际记录，更换租约清除失败且旧请求不得写回。
 runtime_log.rs[IO7L]: F:记录并导出脱敏 TDLib runtime 日志和运行事件 | R:code:src-tauri/src/telegram.rs,code:src-tauri/src/diagnostics.rs | A:logger,batch,redaction,records | S:日志字段受白名单与容量限制
 security.rs[IS9L]: F:校验 WebView 到 TDLib 的请求、身份、媒体、权限和上传参数 | R:code:src-tauri/src/telegram.rs,code:src-tauri/src/storage/file_actions.rs,code:src/telegram/transport.ts | A:allowlist,identifiers,permissions,uploads,captions | S:拒绝未知类型、越界 ID、超量文件和错误上下文目标
 stream_scheduler.rs[IW7S]: F:按文件键与世代调度 TDLib 媒体范围工作并约束并发和候选队列 | R:code:src-tauri/src/telegram/media_stream.rs | A:dispatch,WORKERS,MAX_QUEUED,MAX_QUEUED_PER_FILE | S:单文件存在独立队列上限，淘汰的工作收到取消结果
@@ -148,7 +148,7 @@ TDLib-LICENSE_1_0.txt[SZ3T]: F:随 TDLib 运行时分发 TDLib 许可证文本 |
 zlib.txt[SZ3T]: F:随 TDLib 运行时分发 zlib 许可证文本 | R:code:scripts/tdlib/version.json,code:scripts/publish-tdlib-runtime.ps1 | A:license,zlib | S:-
 
 ===/<repository>/src/app/===
-App.tsx[EG9L]: F:编排账号恢复、导航、会话选择、通知、窗口桥接和全局布局 | R:code:src/store/telegramStore.ts,code:src/components/Conversation.tsx,code:src/hooks/useConversationScroll.ts,code:src/telegram/createTransport.ts | A:accounts,navigation,conversation,notifications,windows,layout | S:Store 保有活动会话事实，App 协调入口和视口意图
+App.tsx[EG9L]: F:编排账号恢复、导航、会话选择、通知、窗口桥接和全局布局，并向视频控制器转达 Telegram 连接可用性 | R:code:src/store/telegramStore.ts,code:src/components/Conversation.tsx,code:src/hooks/useConversationScroll.ts,code:src/media/videoPlayback.ts | A:accounts,navigation,conversation,notifications,windows,layout | S:Store 保有活动会话事实，App 协调入口和视口意图。原生视频恢复使用 Telegram 连接状态，账号切换关闭查看器并清除跨会话续播位置。
 
 ===/<repository>/src/backup/===
 backupRuntime.ts[PC4T]: F:管理设置备份运行时的启停、状态和窗口事件桥 | R:code:src/backup/settingsBackup.ts,code:src/backup/settingsSync.ts,code:src/components/BackupSettings.tsx | A:runtime,state,events,start,stop | S:-
@@ -249,7 +249,7 @@ TelegramProtocolSettings.tsx[IN4T]: F:配置 tg 链接协议接收和路由偏�
 TgsSticker.tsx[EP6S]: F:加载和渲染 TGS 动画贴纸并处理资源回退 | R:code:src/media/tgsAnimationCache.ts,code:src/components/StickerPlaceholder.tsx | A:tgs,animation,cache,fallback | S:资源受缓存和动效偏好约束
 UnauthenticatedSettingsDialog.tsx[EI5S]: F:在未授权状态展示可用设置和登录入口 | R:code:src/components/SettingsDialog.tsx,code:src/components/AuthorizationScreen.tsx | A:settings,login,unauthenticated | S:未授权界面不读取私有数据
 UpdateSettings.tsx[OV6S]: F:展示更新渠道、检查状态、下载和重启安装操作 | R:code:src/release/appUpdater.ts,code:src-tauri/tauri.conf.json | A:update,channel,check,download,restart | S:更新结果须通过签名和渠道校验
-VideoPlaybackView.tsx[EP7M]: F:渲染视频播放、缓冲、控制、全屏和错误恢复 | R:code:src/media/videoPlayback.ts,code:src/components/VideoPreview.tsx | A:video,playback,buffer,fullscreen,recovery | S:播放和下载进度由共享媒体状态协调
+VideoPlaybackView.tsx[EP7M]: F:管理查看器的唯一视频元素，呈现缓冲、重连、错误反馈和播放控制 | R:code:src/media/videoPlayback.ts,code:src/media/mediaPlayback.ts,code:src/components/MediaViewer.tsx | A:video,playback,buffer,fullscreen,recovery | S:有当前范围缓冲或就绪进展时延长停滞等待，媒体失败交给主窗口控制器处理。恢复来源按修订加载并在续播前定位。
 VideoPreview.tsx[EP5T]: F:渲染视频和视频便笺的封面、时长及播放入口，并对接共享媒体查看器 | R:code:src/components/StableImage.tsx,code:src/media/mediaPlayback.ts,code:src/media/mediaViewerWindowBridge.ts | A:VideoPreview,playbackId,poster,onPosterReady,onPosterError | S:同一播放身份的封面替换在新图解码完成前保留旧图，身份变更会重置已解码图像。调用方管理封面回退及恢复
 VideoWindow.tsx[EP3T]: F:把旧视频子窗口入口映射到共享媒体查看器 | R:code:src/components/MediaViewerWindow.tsx,code:src/windows/videoWindowEntry.tsx | A:VideoWindow | S:保留独立入口以兼容升级时已存在的原生窗口
 ViewerImage.tsx[EP4T]: F:渲染查看器中的可缩放图片和加载回退 | R:code:src/components/MediaViewer.tsx,code:src/media/imageViewport.ts | A:image,zoom,viewport,loading | S:-
@@ -329,8 +329,8 @@ localAssetCache.ts[EP6S]: F:维护本地媒体资产缓存和租约 | R:code:src
 localMediaSource.ts[EP3T]: F:提供本地媒体来源适配 | R:code:src/media/mediaStream.ts | A:source,media | S:-
 mediaPlayback.ts[EP8M]: F:协调跨音频视频媒体播放所有权和状态 | R:code:src/media/audioPlayback.ts,code:src/media/videoPlayback.ts,code:src/components/MediaViewer.tsx | A:media,owner,playback,recovery | S:-
 mediaPreviewCache.ts[EP6S]: F:缓存媒体预览并处理过期 | R:code:src/media/localAssetCache.ts,code:src/components/CachedMediaPreview.tsx | A:preview,cache,evict | S:-
-mediaStream.ts[EP6T]: F:封装媒体流请求和 Range 响应 | R:code:src-tauri/src/telegram/media_stream.rs,code:src/media/mediaPlayback.ts | A:stream,range,media | S:-
-mediaViewerWindowBridge.ts[EP7L]: F:同步主窗口和媒体查看器会话，调度选中原图、邻近缩略图及原生文件操作 | R:code:src-tauri/src/media_viewer_window.rs,code:src/components/MediaViewerWindow.tsx,code:src/utils/visibleResourceRequest.ts | A:openMediaViewerWindow,syncMediaViewerWindow,syncMediaViewerWindowSession,closeActiveMediaViewerWindow | S:选中原图在同一查看会话内退避续试，切换选中项、停放或关闭释放重试。TDLib 明确拒绝的 4xx 不自动重试。
+mediaStream.ts[EP6T]: F:桥接原生播放租约、播放状态更新、流状态查询和释放 | R:code:src-tauri/src/telegram/media_stream.rs,code:src/media/videoPlayback.ts | A:mediaStreamOwner,readMediaStreamStatus,updateMediaStreamPlayback,suspendMediaStream | S:查询分段失败时从流来源提取租约身份，来源不含有效身份时不会退化成无租约查询。
+mediaViewerWindowBridge.ts[EP7L]: F:同步主窗口和媒体查看器会话，转发视频播放操作并调度选中原图和邻近缩略图 | R:code:src-tauri/src/media_viewer_window.rs,code:src/components/MediaViewerWindow.tsx,code:src/utils/visibleResourceRequest.ts,code:src/media/videoPlayback.ts | A:openMediaViewerWindow,syncMediaViewerWindow,syncMediaViewerWindowSession,closeActiveMediaViewerWindow | S:原图随查看会话退避续试，切换、停放或关闭时释放重试。视频操作按会话身份、媒体键和来源修订验证，显式暂停保留用户意图。
 memoryCacheBudget.ts[EP5T]: F:计算媒体内存缓存预算和淘汰 | R:code:src/media/memoryLifecycle.ts,code:src/media/localAssetCache.ts | A:memory,budget,evict | S:-
 memoryLifecycle.ts[EP4T]: F:管理媒体解码资源生命周期 | R:code:src/media/memoryCacheBudget.ts,code:src/media/decodedImages.ts | A:memory,lifecycle,release | S:-
 outgoingAttachments.ts[EB7M]: F:分组和整理待发送附件与相册 | R:code:src/store/telegramStore.outbox.ts,code:src/components/ConversationComposer.tsx | A:attachments,albums,caption | S:-
@@ -340,7 +340,7 @@ photoSources.ts[EP4T]: F:解析照片媒体来源和尺寸 | R:code:src/media/ph
 stickerOutline.ts[EP3T]: F:提供贴纸轮廓资源 | R:code:src/components/TgsSticker.tsx | A:sticker,outline | S:-
 stickerPickerPreview.ts[EP4S]: F:生成贴纸选择器预览 | R:code:src/components/StickerSetPreview.tsx | A:sticker,preview | S:-
 tgsAnimationCache.ts[EP5T]: F:缓存 TGS 动画资源 | R:code:src/components/TgsSticker.tsx,code:src/media/memoryLifecycle.ts | A:tgs,cache,animation | S:-
-videoPlayback.ts[EP7M]: F:协调视频播放、缓冲、Range 和全屏状态 | R:code:src/components/VideoPlaybackView.tsx,code:src/media/mediaPlayback.ts | A:video,playback,buffer,range | S:-
+videoPlayback.ts[EP7M]: F:在主窗口协调视频取源、播放意图、定位、文件租约和有界自动恢复 | R:code:src/components/VideoPlaybackView.tsx,code:src/media/mediaPlayback.ts,code:src/media/mediaStream.ts,code:src/app/App.tsx | A:VideoPlaybackController,VideoState,VideoSource,VideoAction | S:同文件的迟到租约必须释放后才允许下一次取源，旧修订不能驱动新播放。断网暂停退避，分段状态参与故障归类，实际播放进展重置重试预算。
 videoWindowBridge.ts[EP5T]: F:连接视频播放与原生窗口 | R:code:src-tauri/src/video_window.rs,code:src/components/VideoWindow.tsx | A:video,window,bridge | S:-
 viewerImages.ts[EP5S]: F:管理查看器图片列表和导航 | R:code:src/components/MediaViewer.tsx,code:src/media/imageViewport.ts | A:viewer,images,navigation | S:-
 voiceWaveform.ts[EP3T]: F:解析语音波形数据 | R:code:src/components/VoiceWaveform.tsx,code:src/media/audioPlayback.ts | A:voice,waveform | S:-
@@ -522,7 +522,7 @@ messageTextSelection.ts[EU6M]: F:将消息 DOM 选区映射回原文和格式实
 messageVirtualization.ts[KP8M]: F:把消息分组、媒体相册和服务行投影成保持身份稳定的虚拟列表区块 | R:code:src/utils/messageGrouping.ts,code:src/utils/mediaAlbums.ts,code:src/components/Conversation.tsx | A:MAX_MESSAGES_PER_VIRTUAL_BLOCK | S:限制普通分组大小，同时保持相册原子性和头像粘附边界
 motionPreference.ts[CU4T]: F:合并系统与用户减少动效设置并推导自动播放和滚动模式 | R:code:src/store/preferencesStore.ts,code:src/components/MotionPresence.tsx | A:effectiveReduceMotion,autoplayAllowed,motionScrollBehavior | S:-
 motionTokens.ts[FU5T]: F:集中声明动效时长、位移、缓动以及会话跳转时序 | R:code:src/utils/conversationJumpMotion.ts,code:docs/motion-system.md | A:motionDuration,conversationJumpTiming,motionLifecycleTiming | S:只作为呈现时序，业务请求和存储不依赖动效延时
-performanceMonitor.ts[CO8L]: F:采集主线程停顿、显示刷新率、交互及会话切换阶段并维护诊断记录 | R:code:src/components/PerformanceMonitor.tsx,code:src/utils/conversationTrace.ts,code:src-tauri/src/display_metrics.rs | A:logPerformance,installPerformanceMonitoring,markConversationSwitch,PerformanceRecord | S:异步等待和不完整链路诊断不应计为同等主线程冻结
+performanceMonitor.ts[CO8L]: F:采集主线程停顿、显示刷新率、交互和会话切换阶段，记录媒体恢复等诊断事件 | R:code:src/components/PerformanceMonitor.tsx,code:src/utils/conversationTrace.ts,code:src-tauri/src/display_metrics.rs,code:src-tauri/src/telegram.rs | A:logPerformance,installPerformanceMonitoring,markConversationSwitch,PerformanceRecord | S:异步等待和缺失链路证据不应计为同等主线程冻结。原生诊断批量落盘，事件和字段必须与 Rust 允许列表对齐。
 textHighlight.tsx[EU4T]: F:将查询字面量匹配范围转换为 React 高亮并保留嵌套节点结构 | R:code:src/components/GlobalSearchView.tsx,code:src/components/MessageRichText.tsx | A:textHighlightRanges | S:-
 visibleResourceRequest.ts[CP5T]: F:在资源可见时调度加载与退避重试，支持按错误终止重试并抑制释放后的回调 | R:code:src/hooks/useVisibleResource.ts,code:src/hooks/useVisibleFile.ts,code:src/media/mediaViewerWindowBridge.ts | A:createVisibleResourceRequest,ResourceRetryState,shouldRetry | S:调用方可跨可见周期复用失败计数与下次尝试时间。实际文件请求去重由下载队列负责。
 webviewGuards.ts[ES6T]: F:在 WebView 捕获键盘事件，阻止干扰应用的浏览器默认行为并保留自定义快捷键 | R:code:src/shortcuts/shortcuts.ts,code:src/utils/composerFormatting.ts,code:src/windows/mountWindow.tsx | A:installWebviewGuards | S:录制快捷键期间跳过拦截

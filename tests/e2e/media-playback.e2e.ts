@@ -203,6 +203,26 @@ test("closing during acquisition releases the late stream without reopening", as
   expect(context.pages()).toHaveLength(1);
 });
 
+test("a network error automatically resumes the same video near its last position", async ({ page }) => {
+  const viewer = await fixture(page);
+  await playable(viewer);
+  const video = viewer.locator("video");
+  await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.currentTime)).toBeGreaterThan(0.4);
+  const stoppedAt = await video.evaluate((element: HTMLVideoElement) => {
+    const time = element.currentTime;
+    Object.defineProperty(element, "error", { configurable: true, value: { code: 2 } });
+    element.addEventListener("loadstart", () => Reflect.deleteProperty(element, "error"), { once: true });
+    element.dispatchEvent(new Event("error"));
+    return time;
+  });
+  await expect(viewer.getByRole("status", { name: "连接中断，正在自动重试" })).toBeVisible();
+  await expect(viewer.getByRole("button", { name: "重试加载" })).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => window.playbackFixture.released)).toBe(1);
+  await expect(video).toHaveJSProperty("paused", false);
+  await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.currentTime)).toBeGreaterThan(stoppedAt);
+  await expect(viewer.locator(".media-video-status, .media-video-loading")).toHaveCount(0);
+});
+
 test("download completion preserves the active source and its lease until close", async ({ page }) => {
   const viewer = await fixture(page);
   await playable(viewer);

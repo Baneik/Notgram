@@ -262,15 +262,23 @@ from registration, so an old viewer cannot release a newer owner of the file.
 File identity, recovery and export checks remain in the existing transport and
 native storage services.
 
-Acquisition has a 15-second UI timeout. A late acquisition is still released;
-retry cannot bypass outstanding ownership work for that file. A media load or
-buffer stall has a 20-second timeout. Network, source, decode, unsupported format
-and rejected play requests have distinct feedback. Retry preserves observed
-time, volume, mute and rate. A failed local source goes through existing file
-recovery and then uses the fresh stream, even if descriptor synchronization still
-contains the old local path. `supportsStreaming` is preserved as TDLib metadata;
-it is not a browser codec-support guarantee or a reason to forbid tail metadata
-requests. Actual decoding failures determine format feedback.
+Acquisition times out after 15 seconds. A late acquisition releases its lease
+before another acquisition of the same file. The viewer waits up to 25 seconds
+without progress during initial loading, seeking or buffering. Advancing the
+buffer around the current position or increasing readiness extends that wait.
+Each native Range request still has its own 20-second limit and can return a
+partial response when bytes arrived during the wait.
+
+The controller retries transient failures after 1, 2 and 4 seconds. It waits for
+Telegram connectivity without spending a retry while disconnected. The current
+lease's recent HTTP failure distinguishes transient Range failures from genuine
+format errors reported by the media element. Permanent failures or an exhausted
+budget offer manual recovery. Retry preserves the playback position or pending
+seek, playback intent, volume, mute and rate. Actual playback progress renews the
+retry budget. A failed local source uses existing file recovery and a fresh
+stream even while the viewer descriptor still contains the old local path.
+`supportsStreaming` remains TDLib metadata. The media element determines codec
+support and which byte ranges to request, including tail metadata.
 
 ## Range and download scheduling
 
@@ -373,6 +381,12 @@ preparation time. `media_seek_completed` measures seeking to playback recovery
 seconds during visible playback. Payloads contain bounded numeric metrics rather
 than paths, captions or source URLs. The first-frame metric means compositor
 submission, not a guarantee about physical display presentation.
+
+`media_playback_recovery` links decisions by a temporary playback session
+identifier. It records attempt count, failure stage, browser error code and
+recent Range status when available. Recovery states 1 through 5 represent
+observed failure, scheduled retry, waiting for connection, resumed playback
+and a terminal failure, respectively.
 
 `ui_media_viewer_image` reports ready-node mounting (phase 1, including a cache-hit
 flag) and cold browser decoding (phase 2, including natural dimensions). It contains

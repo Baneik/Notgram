@@ -4,6 +4,7 @@ export interface MediaStreamStatus {
   downloadedBytes: number;
   active: boolean;
   completed: boolean;
+  rangeHttpStatus?: number;
 }
 
 export interface MediaStreamOwner { session: number; lease: number }
@@ -43,9 +44,12 @@ export const suspendMediaStream = async (fileId: number | undefined, source?: st
 
 export const readMediaStreamStatus = async (
   fileId: number | undefined,
+  source?: string,
 ): Promise<MediaStreamStatus | undefined> => {
   if (!isTauri() || fileId === undefined) return undefined;
-  return invoke<MediaStreamStatus | null>("telegram_media_stream_status", { fileId })
+  const owner = mediaStreamOwner(source);
+  if (source && !owner) return undefined;
+  return invoke<MediaStreamStatus | null>("telegram_media_stream_status", { fileId, ...(owner ? { owner } : {}) })
     .then((status) => status ?? undefined);
 };
 

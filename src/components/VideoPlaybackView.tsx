@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { translate } from "../i18n";
 import { bufferedMediaEnd, formatPlaybackTime, nextPlaybackRate } from "../media/mediaPlayback";
 import { localMediaSource } from "../media/localMediaSource";
-import type { VideoAction, VideoCommand, VideoFailure, VideoPhase, VideoSource, VideoState } from "../media/videoPlayback";
+import { videoFailureStage, type VideoAction, type VideoCommand, type VideoFailure, type VideoPhase, type VideoSource, type VideoState } from "../media/videoPlayback";
 import { videoWindowSize } from "../media/videoWindowBridge";
 import { logPerformance } from "../utils/performanceMonitor";
 import { MediaViewer, type MediaViewerProps } from "./MediaViewer";
@@ -40,8 +40,8 @@ export function VideoPlaybackView({ source, command, initiallyWindowed = false, 
   latest.current = { source: currentSource, onVideoState, onVideoAction };
   const phaseRef = useRef<VideoPhase>("preparing");
   const autoplayRef = useRef(true);
+  const failedRef = useRef(false);
   const [phase, setPhase] = useState<VideoPhase>("preparing");
-  const [failure, setFailure] = useState<VideoFailure>();
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [buffered, setBuffered] = useState(0);
@@ -75,25 +75,35 @@ export function VideoPlaybackView({ source, command, initiallyWindowed = false, 
   };
   const toggle = () => {
     const video = videoRef.current;
-    if (!video) return;
+    const next = latest.current.source;
+    if (!video || !next) return;
     interact();
-    if (video.paused) requestPlay(); else video.pause();
+    if (failedRef.current || next.phase === "recovering" || next.phase === "waitingForNetwork") {
+      latest.current.onVideoAction(next, next.autoplay ? "pause" : "play");
+    } else if (video.paused) requestPlay();
+    else latest.current.onVideoAction(next, "pause");
   };
-  const fail = (reason: VideoFailure) => {
+  const fail = (reason: VideoFailure, stage: NonNullable<VideoState["problem"]>["stage"] = videoFailureStage.media) => {
+    if (failedRef.current) return;
+    failedRef.current = true;
     phaseRef.current = "failed";
-    setPhase("failed"); setFailure(reason); setIdle(false);
+    setPhase("recovering"); setIdle(false);
     const video = videoRef.current;
     if (video) video.pause();
     logPerformance("media_playback_error", { mediaKind: 1, mediaErrorCode: video?.error?.code ?? 0,
       mediaNetworkState: video?.networkState, mediaReadyState: video?.readyState });
     const next = latest.current.source;
-    if (video && next) latest.current.onVideoState(next, capture(video, "failed"));
+    if (video && next) latest.current.onVideoState(next, {
+      ...capture(video, "failed"),
+      currentTime: video.readyState < HTMLMediaElement.HAVE_METADATA ? next.currentTime : video.currentTime,
+      problem: { reason, stage, mediaErrorCode: video.error?.code },
+    });
   };
 
   useEffect(() => {
     const video = videoRef.current;
     const next = latest.current.source;
-    setSize(undefined); setBuffered(0); setFailure(next?.failure);
+    setSize(undefined); setBuffered(0); failedRef.current = false;
     setCurrentTime(next?.currentTime ?? 0); setDuration(next?.duration ?? 0);
     setPhase(next?.phase ?? "preparing"); phaseRef.current = next?.phase ?? "preparing";
     if (!video || !next?.source) return;
@@ -103,14 +113,19 @@ export function VideoPlaybackView({ source, command, initiallyWindowed = false, 
     let stallTimer: ReturnType<typeof setTimeout> | undefined;
     let bufferingAt: number | undefined;
     let seekAt: number | undefined;
+    let restoringPosition = false;
+    let bufferEnd = 0;
+    let highestReadyState = video.readyState;
     let lastStateAt = 0;
     const publish = (force = false) => {
-      if (!alive || !force && performance.now() - lastStateAt < 500) return;
+      if (!alive || failedRef.current || !force && performance.now() - lastStateAt < 500) return;
       lastStateAt = performance.now();
-      latest.current.onVideoState(next, capture(video));
+      const state = capture(video);
+      if (restoringPosition || video.readyState < HTMLMediaElement.HAVE_METADATA) state.currentTime = next.currentTime;
+      latest.current.onVideoState(next, state);
     };
     const settle = (nextPhase: VideoPhase) => {
-      if (!alive || phaseRef.current === "failed" && nextPhase === "paused") return;
+      if (!alive || failedRef.current) return;
       phaseRef.current = nextPhase; setPhase(nextPhase); publish(true);
     };
     const clearStall = () => { clearTimeout(stallTimer); stallTimer = undefined; };
@@ -118,8 +133,10 @@ export function VideoPlaybackView({ source, command, initiallyWindowed = false, 
       if (stallTimer !== undefined) return;
       stallTimer = setTimeout(() => {
         stallTimer = undefined;
-        if (alive && (video.seeking || video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA)) fail("network");
-      }, 20_000);
+        if (alive && (video.seeking || restoringPosition || video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA)) {
+          fail("network", videoFailureStage.buffer);
+        }
+      }, 25_000);
     };
     const wait = () => {
       if (phaseRef.current === "failed" || video.paused && !video.seeking) return;
@@ -141,19 +158,39 @@ export function VideoPlaybackView({ source, command, initiallyWindowed = false, 
       if (seekAt !== undefined) {
         logPerformance("media_seek_completed", { mediaKind: 1, durationMs: performance.now() - seekAt }); seekAt = undefined;
       }
-      setFailure(undefined); settle("playing");
+      settle("playing");
     };
     const metadata = () => {
       setDuration(video.duration); setSize({ width: video.videoWidth, height: video.videoHeight });
-      if (next.currentTime > 0 && next.currentTime < video.duration) latest.current.onVideoAction(next, "seek", next.currentTime);
-      if (autoplayRef.current) requestPlay(); else { clearStall(); settle("paused"); }
+      if (next.currentTime > 0.05 && next.currentTime < video.duration && Math.abs(video.currentTime - next.currentTime) >= 0.05) {
+        restoringPosition = true;
+        latest.current.onVideoAction(next, "seek", next.currentTime);
+      } else if (autoplayRef.current) requestPlay();
+      else { clearStall(); settle("paused"); }
+      progress();
     };
-    const progress = () => { setBuffered(bufferedMediaEnd(video)); };
-    const time = () => { setCurrentTime(video.currentTime); progress(); publish(); };
+    const progress = () => {
+      const end = bufferedMediaEnd(video);
+      setBuffered(end);
+      // A progress event can belong to a different range. Extend the wait only
+      // when the usable buffer or readiness actually advances.
+      const advanced = end > bufferEnd || video.readyState > highestReadyState;
+      bufferEnd = Math.max(bufferEnd, end);
+      highestReadyState = Math.max(highestReadyState, video.readyState);
+      if (advanced && stallTimer !== undefined) { clearStall(); armStall(); }
+    };
+    const time = () => { if (!restoringPosition) setCurrentTime(video.currentTime); progress(); publish(); };
     const pause = () => { clearStall(); settle(video.ended ? "ended" : "paused"); };
-    const seek = () => { seekAt = performance.now(); settle("seeking"); wait(); };
+    const seek = () => {
+      seekAt = performance.now(); bufferEnd = bufferedMediaEnd(video); highestReadyState = video.readyState;
+      clearStall(); settle("seeking"); wait();
+    };
     const seeked = () => {
       clearStall();
+      if (restoringPosition) {
+        restoringPosition = false;
+        if (autoplayRef.current && !failedRef.current) requestPlay();
+      }
       if (video.paused && seekAt !== undefined) {
         logPerformance("media_seek_completed", { mediaKind: 1, durationMs: performance.now() - seekAt });
         seekAt = undefined;
@@ -163,14 +200,14 @@ export function VideoPlaybackView({ source, command, initiallyWindowed = false, 
       else wait();
     };
     const canplay = () => {
-      if (video.seeking) return;
+      if (video.seeking || restoringPosition) return;
       clearStall();
       if (video.paused) settle("paused"); else playing();
     };
     const output = () => { setVolume(video.volume); setMuted(video.muted); setRate(video.playbackRate); publish(true); };
     const error = () => fail(video.error?.code === 2 ? "network" : video.error?.code === 3 ? "decode" : video.error?.code === 4 ? "unsupported" : "source");
     const events: Record<string, EventListener> = {
-      loadedmetadata: metadata, playing, pause, ended: pause, waiting: wait, stalled: wait,
+      loadedmetadata: metadata, loadeddata: progress, playing, pause, ended: pause, waiting: wait, stalled: wait,
       timeupdate: time, progress, seeking: seek, seeked, canplay, volumechange: output, ratechange: output, error,
     };
     Object.entries(events).forEach(([name, handler]) => video.addEventListener(name, handler));
@@ -191,7 +228,7 @@ export function VideoPlaybackView({ source, command, initiallyWindowed = false, 
       alive = false; clearStall(); clearInterval(qualityTimer);
       if (firstFrame !== undefined) video.cancelVideoFrameCallback(firstFrame);
       Object.entries(events).forEach(([name, handler]) => video.removeEventListener(name, handler));
-      latest.current.onVideoState(next, capture(video));
+      if (!failedRef.current) latest.current.onVideoState(next, capture(video));
       video.pause(); video.removeAttribute("src"); video.load();
     };
   }, [currentSource?.revision, currentSource?.source, isVideo]);
@@ -203,7 +240,15 @@ export function VideoPlaybackView({ source, command, initiallyWindowed = false, 
     if (command.command === "pause") { autoplayRef.current = false; video.pause(); }
     else if (command.command === "toggle") toggle();
     else if (command.command === "seek" && command.value !== undefined && Number.isFinite(video.duration)) video.currentTime = Math.max(0, Math.min(video.duration, command.value));
-    else if (command.command === "play") void video.play().catch(error => { if (error?.name !== "AbortError" && video === videoRef.current) fail("play"); });
+    else if (command.command === "play") {
+      if (currentSource?.failure) return;
+      failedRef.current = false;
+      autoplayRef.current = true;
+      const revision = command.revision;
+      void video.play().catch(error => {
+        if (error?.name !== "AbortError" && video === videoRef.current && latest.current.source?.revision === revision && !video.error) fail("play");
+      });
+    }
   }, [command]);
 
   const seekTo = (value: number) => {
@@ -254,10 +299,12 @@ export function VideoPlaybackView({ source, command, initiallyWindowed = false, 
   const retry = () => {
     const next = latest.current.source;
     if (!next) return;
-    if (failure === "play") { setFailure(undefined); requestPlay(); }
-    else latest.current.onVideoAction(next, "retry");
+    latest.current.onVideoAction(next, "retry");
   };
-  const displayedFailure = failure ?? currentSource?.failure;
+  const displayedFailure = currentSource?.failure;
+  const recoveryPhase = currentSource?.phase === "waitingForNetwork" || currentSource?.phase === "recovering"
+    ? currentSource.phase : undefined;
+  const showPause = recoveryPhase ? currentSource?.autoplay : phase === "playing" || phase === "buffering";
   const controls = <div className="media-video-controls" onPointerDown={() => setControlFocus(false)}
     onFocus={event => setControlFocus(event.target.matches(":focus-visible"))}
     onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setControlFocus(false); }}>
@@ -272,8 +319,8 @@ export function VideoPlaybackView({ source, command, initiallyWindowed = false, 
       <span>{formatPlaybackTime(duration || active?.content.duration || 0)}</span>
     </div>
     <div className="media-video-buttons">
-      <button type="button" onClick={toggle} disabled={!currentSource?.source} aria-label={phase === "playing" || phase === "buffering" ? translate("暂停") : translate("播放")}>
-        {phase === "playing" || phase === "buffering" ? <Pause size={21} /> : <Play size={21} />}
+      <button type="button" onClick={toggle} disabled={!currentSource?.source && !recoveryPhase} aria-label={showPause ? translate("暂停") : translate("播放")}>
+        {showPause ? <Pause size={21} /> : <Play size={21} />}
       </button>
       <button type="button" aria-label={muted ? translate("取消静音") : translate("静音")} onClick={() => { if (videoRef.current) videoRef.current.muted = !videoRef.current.muted; }}>
         {muted || volume === 0 ? <VolumeX size={18} /> : <Volume2 size={18} />}
@@ -310,8 +357,12 @@ export function VideoPlaybackView({ source, command, initiallyWindowed = false, 
         onDoubleClick={() => { if (!windowed) { interact(); setImmersive(value => !value); } }} />
       {displayedFailure ? <div className="media-video-status" role="alert"><span>{failureText(displayedFailure)}</span>
         <button type="button" onClick={retry}><RotateCcw size={17} />{translate("重试加载")}</button></div> :
-        (phase === "preparing" || phase === "buffering" || phase === "seeking") && <div className="media-video-loading" role="status"
-          aria-label={phase === "preparing" ? translate("正在准备视频") : translate("视频正在缓冲")}>
+        recoveryPhase === "waitingForNetwork" ? <div className="media-video-status" role="status">
+          <LoaderCircle className="spin" size={28} strokeWidth={2} aria-hidden="true" />
+          <span>{translate("等待网络")}</span>
+        </div> :
+        (recoveryPhase || phase === "preparing" || phase === "buffering" || phase === "seeking" || phase === "recovering") && <div className="media-video-loading" role="status"
+          aria-label={recoveryPhase || phase === "recovering" ? translate("连接中断，正在自动重试") : phase === "preparing" ? translate("正在准备视频") : translate("视频正在缓冲")}>
           <LoaderCircle className="spin" size={36} strokeWidth={2} aria-hidden="true" />
         </div>}
     </>,

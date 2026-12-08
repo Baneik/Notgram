@@ -206,6 +206,7 @@ const eventMetadata: Record<string, EventMetadata> = {
   media_buffering_started: { get label() { return translate("媒体开始缓冲"); }, category: "media", warningMs: 250, criticalMs: 1_000 },
   media_buffering_recovered: { get label() { return translate("媒体恢复播放"); }, category: "media", warningMs: 250, criticalMs: 1_000 },
   media_playback_error: { get label() { return translate("媒体播放失败"); }, category: "media", warningMs: 0, criticalMs: 0 },
+  media_playback_recovery: { get label() { return translate("媒体恢复播放"); }, category: "media", warningMs: 0, criticalMs: 0 },
 };
 
 let monitoringInstalled = false;

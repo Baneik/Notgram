@@ -72,6 +72,7 @@ import {
   savePendingNotificationRoute,
 } from "../notifications/notificationRouting";
 import { mediaPlaybackCoordinator } from "../media/mediaPlayback";
+import { videoPlaybackController } from "../media/videoPlayback";
 import { audioPlaybackController } from "../media/audioPlayback";
 import {
   captureActiveConversationScrollState,
@@ -234,6 +235,9 @@ export function App() {
   const groupManagementError = useTelegramStore((state) => state.groupManagementError);
   const blockedSenders = useTelegramStore((state) => state.blockedSenders);
   const connectionStatus = useTelegramStore((state) => state.connectionStatus);
+  useEffect(() => {
+    if (isTauri()) videoPlaybackController.setNetworkAvailable(connectionPresentation(connectionStatus).operational);
+  }, [connectionStatus]);
   const authorization = useTelegramStore((state) => state.authorization);
   const authorizationPending = useTelegramStore((state) => state.authorizationPending);
   const authorizationError = useTelegramStore((state) => state.authorizationError);
