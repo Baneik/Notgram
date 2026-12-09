@@ -4,10 +4,11 @@ use std::{
         Mutex,
         atomic::{AtomicU64, Ordering},
     },
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder,
@@ -21,6 +22,8 @@ const NOTIFICATION_WINDOW_MIN_HEIGHT: f64 = 88.0;
 const NOTIFICATION_WINDOW_MAX_HEIGHT: f64 = 560.0;
 const NOTIFICATION_WINDOW_MARGIN: f64 = 16.0;
 const MAX_VISIBLE_NOTIFICATIONS: usize = 4;
+const MAX_SOUND_PERMISSIONS: usize = 512;
+const SOUND_PERMISSION_LIFETIME: Duration = Duration::from_secs(60);
 const MAX_TITLE_CHARS: usize = 200;
 const MAX_BODY_CHARS: usize = 1_000;
 const MAX_AVATAR_LABEL_CHARS: usize = 8;
@@ -41,6 +44,12 @@ pub struct NotificationRoute {
     chat_id: String,
     message_id: String,
     topic_id: Option<String>,
+}
+
+impl NotificationRoute {
+    fn message_key(&self) -> Option<(i64, i64)> {
+        Some((self.chat_id.parse().ok()?, self.message_id.parse().ok()?))
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -74,6 +83,8 @@ pub struct DesktopNotificationItem {
     reduce_motion: bool,
     updated_at_ms: u64,
     route: NotificationRoute,
+    #[serde(skip)]
+    sound_client: Option<i32>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -101,12 +112,150 @@ struct NotificationQueue {
     visible: VecDeque<DesktopNotificationItem>,
     waiting: VecDeque<DesktopNotificationItem>,
     revision: u64,
+    sound_session: Option<NotificationSoundSession>,
+}
+
+struct NotificationSoundSession {
+    client_id: i32,
+    account_id: String,
+    permissions: VecDeque<NotificationSoundPermission>,
+}
+
+struct NotificationSoundPermission {
+    message_key: (i64, i64),
+    received_at: Instant,
+    played: bool,
 }
 
 impl DesktopNotificationWindowState {
+    pub(crate) fn begin_sound_session(&self, client_id: i32, account_id: String) {
+        if let Ok(mut queue) = self.queue.lock() {
+            queue.sound_session = Some(NotificationSoundSession {
+                client_id,
+                account_id,
+                permissions: VecDeque::new(),
+            });
+        }
+    }
+
+    pub(crate) fn end_sound_session(&self, client_id: i32) {
+        if let Ok(mut queue) = self.queue.lock()
+            && queue
+                .sound_session
+                .as_ref()
+                .is_some_and(|session| session.client_id == client_id)
+        {
+            queue.sound_session = None;
+        }
+    }
+
+    fn observe_sound_permissions(&self, client_id: i32, update: &Value) -> bool {
+        let sound_id = &update["notification_sound_id"];
+        // TDLib encodes int64 values as strings in JSON. A group's sound also
+        // needs an explicitly non-silent message when it contains mixed additions.
+        let sound_id = sound_id
+            .as_i64()
+            .or_else(|| sound_id.as_str()?.parse().ok());
+        let (Some(chat_id), Some(added), Some(sound_id)) = (
+            update["chat_id"].as_i64(),
+            update["added_notifications"].as_array(),
+            sound_id,
+        ) else {
+            return false;
+        };
+        if sound_id == 0 {
+            return false;
+        }
+        let Ok(mut queue) = self.queue.lock() else {
+            return false;
+        };
+        let NotificationQueue {
+            visible,
+            waiting,
+            sound_session,
+            ..
+        } = &mut *queue;
+        let Some(session) = sound_session
+            .as_mut()
+            .filter(|session| session.client_id == client_id)
+        else {
+            return false;
+        };
+        let now = Instant::now();
+        session
+            .permissions
+            .retain(|entry| now.duration_since(entry.received_at) < SOUND_PERMISSION_LIFETIME);
+        let mut play_sound = false;
+        for notification in added {
+            let kind = &notification["type"];
+            let message = &kind["message"];
+            if notification["is_silent"].as_bool() != Some(false)
+                || kind["@type"].as_str() != Some("notificationTypeNewMessage")
+                || message["chat_id"].as_i64() != Some(chat_id)
+            {
+                continue;
+            }
+            let Some(message_id) = message["id"].as_i64() else {
+                continue;
+            };
+            let message_key = (chat_id, message_id);
+            if session
+                .permissions
+                .iter()
+                .any(|entry| entry.message_key == message_key)
+            {
+                continue;
+            }
+            let played = visible.iter().chain(waiting.iter()).any(|item| {
+                item.sound_client == Some(client_id)
+                    && item.route.message_key() == Some(message_key)
+            });
+            session.permissions.push_back(NotificationSoundPermission {
+                message_key,
+                received_at: now,
+                played,
+            });
+            if session.permissions.len() > MAX_SOUND_PERMISSIONS {
+                session.permissions.pop_front();
+            }
+            play_sound |= played;
+        }
+        play_sound
+    }
+
+    fn claim_sound(&self, item: &DesktopNotificationItem) -> bool {
+        let Some(message_key) = item.route.message_key() else {
+            return false;
+        };
+        let Ok(mut queue) = self.queue.lock() else {
+            return false;
+        };
+        let Some(session) = queue
+            .sound_session
+            .as_mut()
+            .filter(|session| item.sound_client == Some(session.client_id))
+        else {
+            return false;
+        };
+        let Some(permission) = session.permissions.iter_mut().find(|entry| {
+            entry.message_key == message_key
+                && !entry.played
+                && entry.received_at.elapsed() < SOUND_PERMISSION_LIFETIME
+        }) else {
+            return false;
+        };
+        permission.played = true;
+        true
+    }
+
     fn push(&self, request: DesktopNotificationRequest) -> Result<DesktopNotificationItem, String> {
         let mut queue = self.queue.lock().map_err(|error| error.to_string())?;
         let timestamp = notification_timestamp();
+        let sound_client = queue
+            .sound_session
+            .as_ref()
+            .filter(|session| request.sound && session.account_id == request.route.account_id)
+            .map(|session| session.client_id);
         let visible_index = queue.visible.iter().position(|item| {
             item.route.account_id == request.route.account_id
                 && item.route.chat_id == request.route.chat_id
@@ -137,6 +286,7 @@ impl DesktopNotificationWindowState {
             item.reduce_motion = request.reduce_motion;
             item.updated_at_ms = timestamp.max(item.updated_at_ms.saturating_add(1));
             item.route = request.route;
+            item.sound_client = sound_client;
             let item = item.clone();
             queue.revision = queue.revision.saturating_add(1);
             return Ok(item);
@@ -152,6 +302,7 @@ impl DesktopNotificationWindowState {
             reduce_motion: request.reduce_motion,
             updated_at_ms: timestamp,
             route: request.route,
+            sound_client,
         };
         if queue.visible.len() < MAX_VISIBLE_NOTIFICATIONS {
             queue.visible.push_back(item.clone());
@@ -437,6 +588,23 @@ fn play_notification_sound(app: &AppHandle) {
 #[cfg(not(windows))]
 fn play_notification_sound(_app: &AppHandle) {}
 
+pub(crate) fn handle_tdlib_notification(app: &AppHandle, client_id: i32, update: &Value) -> bool {
+    match update["@type"].as_str() {
+        Some("updateNotificationGroup") => {
+            if app
+                .state::<DesktopNotificationWindowState>()
+                .observe_sound_permissions(client_id, update)
+            {
+                let app = app.clone();
+                tauri::async_runtime::spawn_blocking(move || play_notification_sound(&app));
+            }
+            true
+        }
+        Some("updateActiveNotifications" | "updateNotification") => true,
+        _ => false,
+    }
+}
+
 #[tauri::command]
 pub async fn notgram_show_notification(
     app: AppHandle,
@@ -448,17 +616,16 @@ pub async fn notgram_show_notification(
     // Concurrent incoming messages must not build two windows with the same label or
     // let a late dismiss hide the window after a newer notification has been queued.
     let _delivery = state.delivery.lock().await;
-    let sound = notification.sound;
     if let Err(error) = notification_window(&app) {
         runtime.log_notification_delivery(0, false, 0, 0);
         return Err(error);
     }
-    state.push(notification)?;
+    let item = state.push(notification)?;
     let snapshot = state.snapshot()?;
     // Keep the authoritative queue on event failure; the child also polls its snapshot.
     let emitted = emit_snapshot(&app, &snapshot).is_ok();
     runtime.log_notification_delivery(1, emitted, snapshot.revision, snapshot.items.len());
-    if sound {
+    if state.claim_sound(&item) {
         play_notification_sound(&app);
     }
     Ok(())
@@ -542,6 +709,81 @@ mod tests {
                 topic_id: None,
             },
         }
+    }
+
+    fn sound_update(sound_id: &str, messages: &[(i64, bool)]) -> Value {
+        serde_json::json!({
+            "@type": "updateNotificationGroup",
+            "chat_id": 123,
+            "notification_sound_id": sound_id,
+            "added_notifications": messages.iter().map(|&(id, is_silent)| serde_json::json!({
+                "is_silent": is_silent,
+                "type": {
+                    "@type": "notificationTypeNewMessage",
+                    "message": { "chat_id": 123, "id": id },
+                },
+            })).collect::<Vec<_>>(),
+        })
+    }
+
+    #[test]
+    fn keeps_silent_message_cards_quiet_even_in_an_audible_group() {
+        let state = DesktopNotificationWindowState::default();
+        state.begin_sound_session(1, "default".to_string());
+        let mixed = sound_update("-1", &[(456, true), (457, false)]);
+        let silent = state.push(request()).unwrap();
+        assert!(!state.claim_sound(&silent));
+        assert!(!state.observe_sound_permissions(1, &mixed));
+        assert!(!state.claim_sound(&silent));
+        assert_eq!(state.snapshot().unwrap().items.len(), 1);
+
+        let mut ordinary = request();
+        ordinary.route.message_id = "457".to_string();
+        let ordinary = state.push(ordinary).unwrap();
+        assert!(state.claim_sound(&ordinary));
+        assert!(!state.claim_sound(&ordinary));
+        assert!(!state.observe_sound_permissions(1, &mixed));
+    }
+
+    #[test]
+    fn plays_a_late_sound_only_for_a_current_matching_card() {
+        let state = DesktopNotificationWindowState::default();
+        state.begin_sound_session(1, "default".to_string());
+        let card = state.push(request()).unwrap();
+        assert!(!state.claim_sound(&card));
+        assert!(!state.observe_sound_permissions(1, &sound_update("0", &[(456, false)])));
+        let audible = sound_update("-1", &[(456, false)]);
+        assert!(!state.observe_sound_permissions(2, &audible));
+        assert!(state.observe_sound_permissions(1, &audible));
+        assert!(!state.observe_sound_permissions(1, &audible));
+        assert!(!state.claim_sound(&card));
+
+        let mut next = request();
+        next.route.message_id = "457".to_string();
+        let next = state.push(next).unwrap();
+        state.remove(&next.id, next.updated_at_ms).unwrap();
+        assert!(!state.observe_sound_permissions(1, &sound_update("-1", &[(457, false)])));
+    }
+
+    #[test]
+    fn requires_local_sound_opt_in_and_current_account() {
+        let state = DesktopNotificationWindowState::default();
+        state.begin_sound_session(1, "default".to_string());
+        let audible = sound_update("-1", &[(456, false)]);
+        let mut muted = request();
+        muted.sound = false;
+        let muted = state.push(muted).unwrap();
+        assert!(!state.observe_sound_permissions(1, &audible));
+        assert!(!state.claim_sound(&muted));
+
+        state.end_sound_session(1);
+        state.begin_sound_session(2, "second".to_string());
+        let previous_account = state.push(request()).unwrap();
+        assert!(!state.observe_sound_permissions(2, &audible));
+        assert!(!state.claim_sound(&previous_account));
+        let mut current_account = request();
+        current_account.route.account_id = "second".to_string();
+        assert!(state.claim_sound(&state.push(current_account).unwrap()));
     }
 
     #[test]

@@ -601,6 +601,16 @@ impl TelegramRuntime {
         for request in configuration.logging_requests() {
             engine.send_value(client_id, &request)?;
         }
+        // TDLib disables notification delivery by default. Enable its live sound decisions.
+        engine.send_value(
+            client_id,
+            &json!({
+                "@type": "setOption",
+                "name": "notification_group_count_max",
+                "value": { "@type": "optionValueInteger", "value": "25" },
+                "@extra": "native:enableNotificationUpdates"
+            }),
+        )?;
         proxy_runtime.attach(app, client_id)?;
         engine.send_value(
             client_id,
@@ -901,6 +911,7 @@ struct ApiCredentials {
 
 struct TdlibConfiguration {
     credentials: ApiCredentials,
+    account_id: String,
     database_directory: PathBuf,
     files_directory: PathBuf,
     database_encryption_key: String,
@@ -908,6 +919,7 @@ struct TdlibConfiguration {
 
 impl TdlibConfiguration {
     fn new(app: &AppHandle, credentials: ApiCredentials) -> Result<Self, String> {
+        let account_id = crate::storage::account::active_account_id(app)?;
         let database_directory = crate::storage::tdlib_database_directory(app)?;
         std::fs::create_dir_all(&database_directory)
             .map_err(|error| format!("无法创建 TDLib 数据库目录: {error}"))?;
@@ -916,6 +928,7 @@ impl TdlibConfiguration {
             .map_err(|error| format!("无法创建 TDLib 文件目录: {error}"))?;
         Ok(Self {
             credentials,
+            account_id,
             database_directory,
             files_directory,
             database_encryption_key: crate::storage::database_encryption_key(app)?,
@@ -983,6 +996,8 @@ fn receive_loop(
     let mut tdlib_parameters_sent = false;
     let mut authorization_closing = false;
     let mut delayed_authorization_update: Option<Value> = None;
+    app.state::<crate::desktop_notification::DesktopNotificationWindowState>()
+        .begin_sound_session(client_id, configuration.account_id.clone());
     let trusted_asset_roots = trusted_asset_roots(
         &configuration.database_directory,
         &configuration.files_directory,
@@ -1023,7 +1038,11 @@ fn receive_loop(
                     let owned_proxy_update = app
                         .state::<crate::proxy::recovery::ProxyRuntime>()
                         .observe(client_id, &update);
-                    let mut emit_update = !owned_proxy_update;
+                    let owned_notification_update = !authorization_closing
+                        && crate::desktop_notification::handle_tdlib_notification(
+                            &app, client_id, &update,
+                        );
+                    let mut emit_update = !owned_proxy_update && !owned_notification_update;
                     let request = update.get("@extra").and_then(Value::as_str);
                     let request_type = request.and_then(|correlation| {
                         request_type_from_extra(correlation)
@@ -1263,6 +1282,8 @@ fn receive_loop(
     if let Some(logger) = &logger {
         logger.write("info", "receive_loop_stopped", json!({}));
     }
+    app.state::<crate::desktop_notification::DesktopNotificationWindowState>()
+        .end_sound_session(client_id);
     app.state::<crate::proxy::recovery::ProxyRuntime>()
         .detach(client_id);
     app.state::<TelegramRuntime>().mark_closed(client_id);

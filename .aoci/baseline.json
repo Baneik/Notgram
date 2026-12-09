@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-20T00:33:55Z",
-  "updated_at": "2026-12-09T07:27:37Z",
+  "updated_at": "2026-12-09T12:28:07Z",
   "files": {
     ".env.example": {
       "role": "index",
@@ -47,9 +47,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "5169253a79b712329d9d5afacaf84725aef3ec9d3ff003f9e9c075e49fadf7e3",
-      "size": 134099,
-      "normalized_sha256": "5169253a79b712329d9d5afacaf84725aef3ec9d3ff003f9e9c075e49fadf7e3"
+      "sha256": "c933f9779b0bd326d1b1df623b8767c8ebfb7f328fe4ed24cd6664d742b97bb3",
+      "size": 134448,
+      "normalized_sha256": "c933f9779b0bd326d1b1df623b8767c8ebfb7f328fe4ed24cd6664d742b97bb3"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -492,9 +492,9 @@
     },
     "src-tauri/src/desktop_notification.rs": {
       "role": "index",
-      "sha256": "a73c477c01bc65fa9f5049716d1cd979ed9b921f3a509405d363a3508976a704",
-      "size": 25842,
-      "normalized_sha256": "a73c477c01bc65fa9f5049716d1cd979ed9b921f3a509405d363a3508976a704"
+      "sha256": "81acabaaa8705198af4e6321acef06416aa460ff0fea4a35a15419f25b5a347e",
+      "size": 34882,
+      "normalized_sha256": "81acabaaa8705198af4e6321acef06416aa460ff0fea4a35a15419f25b5a347e"
     },
     "src-tauri/src/development.rs": {
       "role": "index",
@@ -684,9 +684,9 @@
     },
     "src-tauri/src/telegram.rs": {
       "role": "index",
-      "sha256": "f3e388b20018bb172813f230aecc9b690a56ee2df41bc6b191d6be41accfa99a",
-      "size": 77454,
-      "normalized_sha256": "f3e388b20018bb172813f230aecc9b690a56ee2df41bc6b191d6be41accfa99a"
+      "sha256": "545d4217f6a18b066ec9a3b488a1ada4b772595000c1f17449c69f10ae230579",
+      "size": 78540,
+      "normalized_sha256": "545d4217f6a18b066ec9a3b488a1ada4b772595000c1f17449c69f10ae230579"
     },
     "src-tauri/src/telegram/assets.rs": {
       "role": "index",
