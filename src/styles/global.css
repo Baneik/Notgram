@@ -1688,6 +1688,8 @@ button.message-forward-label:focus-visible { outline: 2px solid var(--color-bord
 .message-rich-text hr { height: 1px; background: var(--color-border-default); border: 0; }
 .message-rich-text input[type="checkbox"] { margin: 0 5px 0 0; accent-color: var(--accent); }
 .rich-message-content { min-width: min(240px, 100%); }
+/* The photo frame supplies the intrinsic width. Caption blocks still size to their wrapped content vertically. */
+.rich-message-content.has-photo-caption > :is(p, blockquote, table, footer) { contain: inline-size; }
 .rich-message-content[dir="rtl"] { text-align: right; }
 .rich-message-content .rich-list-item-content { min-width: 0; }
 .rich-message-content .rich-list-item-content > :last-child { margin-bottom: 0; }

@@ -506,6 +506,10 @@ export function RichMessageContent({
   onCollapseQuote,
   onExpandQuote,
 }: RichMessageContentProps) {
+  const leadingBlock = blocks[0];
+  const hasPhotoCaption = blocks.length > 1 && leadingBlock?.kind === "media" && leadingBlock.media.mediaType === "photo" &&
+    blocks.slice(1).every(block => block.kind === "paragraph" || block.kind === "table" ||
+      block.kind === "footer" || (block.kind === "quote" && block.blocks.every(child => child.kind === "paragraph")));
   const context: RenderContext = {
     messageId,
     highlightQuery,
@@ -522,7 +526,7 @@ export function RichMessageContent({
   return (
     <TextSpoilerGroup
       id={scopedAnchor(context, "anchor", "")}
-      className="message-rich-text rich-message-content"
+      className={`message-rich-text rich-message-content${hasPhotoCaption ? " has-photo-caption" : ""}`}
       data-rich-text="rich-message"
       data-rich-message-full={isFull ? "true" : "false"}
       dir={isRtl ? "rtl" : "auto"}

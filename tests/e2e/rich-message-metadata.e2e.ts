@@ -10,6 +10,62 @@ async function openProductChat(page: Page) {
   await expect(page.locator(".message-list")).toHaveAttribute("aria-busy", "false");
 }
 
+for (const captionKind of ["credited quote", "linked quote", "table", "paragraph"] as const) {
+  for (const width of [1366, 390]) test(`a rich photo sets the width for a ${captionKind} (${width}px)`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await openProductChat(page);
+    await page.evaluate(async captionKind => {
+      const { telegramStore } = await import("/src/store/telegramStore.ts" as string) as typeof import("../../src/store/telegramStore");
+      const { mapTdMessageContent } = await import("/src/telegram/tdlibMapper.ts" as string) as typeof import("../../src/telegram/tdlibMapper");
+      const plain = (text: string) => ({ "@type": "richTextPlain", text });
+      const paragraph = (text: Record<string, unknown>) => ({ "@type": "pageBlockParagraph", text });
+      const text = plain("本次更新改进了消息浏览体验。".repeat(8));
+      const credit = plain("编辑部");
+      const cell = (text: Record<string, unknown>, alignment: "Left" | "Right") => ({
+        "@type": "pageBlockTableCell", text, colspan: 1, rowspan: 1,
+        align: { "@type": `pageBlockHorizontalAlignment${alignment}` },
+        valign: { "@type": "pageBlockVerticalAlignmentMiddle" },
+      });
+      const caption = {
+        "credited quote": { "@type": "pageBlockBlockQuote", credit, blocks: [paragraph(text)] },
+        "linked quote": { "@type": "pageBlockBlockQuote", blocks: [paragraph({
+          "@type": "richTexts", texts: [plain("编辑部\n"), { "@type": "richTextUrl", url: "https://example.com/", text }],
+        })] },
+        table: { "@type": "pageBlockTable", cells: [[cell({ "@type": "richTextBold", text }, "Left"), cell(credit, "Right")]] },
+        paragraph: paragraph(text),
+      }[captionKind];
+      const state = telegramStore.getState();
+      const source = state.messages.get("chat-product")!.find(message => message.id === "p-video")!;
+      const size = captionKind === "paragraph" ? { width: 480, height: 1000 } : { width: 1280, height: 720 };
+      const content = mapTdMessageContent({ "@type": "messageRichMessage", message: {
+        "@type": "richMessage", is_full: true, is_rtl: false, blocks: [
+          { "@type": "pageBlockPhoto", photo: { sizes: [size] } },
+          caption,
+        ],
+      } });
+      telegramStore.setState({ messages: new Map(state.messages).set(source.chatId, [{
+        ...source, id: "rich-photo-caption", outgoing: false, replyTo: undefined, editedAt: undefined,
+        interaction: undefined, content,
+      }]) });
+    }, captionKind);
+    const row = page.locator('[data-message-id="rich-photo-caption"]');
+    const caption = row.locator(".rich-message-content > figure + *");
+    await expect(caption).toContainText("本次更新改进了消息浏览体验。");
+    if (captionKind === "credited quote") await expect(caption.locator("cite")).toHaveText("编辑部");
+    if (captionKind === "linked quote") await expect(caption.locator("a")).toHaveAttribute("href", "https://example.com/");
+    if (captionKind === "table") await expect(caption.locator("td").last()).toHaveText("编辑部");
+    await expect(row.locator(".message-meta")).toBeVisible();
+    await expect.poll(() => row.evaluate(element => {
+      const bubble = element.querySelector(".message-bubble")!.getBoundingClientRect();
+      const photo = element.querySelector(".rich-media-visual")!.getBoundingClientRect();
+      const caption = element.querySelector<HTMLElement>(".rich-message-content > figure + *")!;
+      const bounds = caption.getBoundingClientRect();
+      return Math.max(Math.abs(bounds.left - photo.left), Math.abs(bounds.right - photo.right),
+        Math.abs((bubble.right - photo.right) - (photo.left - bubble.left)), caption.scrollWidth - caption.clientWidth);
+    })).toBeLessThanOrEqual(1);
+  });
+}
+
 async function showRichMessage(page: Page, tail = metrics) {
   await openProductChat(page);
   await page.evaluate(async tail => {
