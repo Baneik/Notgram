@@ -749,6 +749,14 @@ function MessageBubbleComponent({
       inert={message.isRemoving || undefined}
       aria-hidden={message.isRemoving || undefined}
       data-local-block-group={localBlockGroupId}
+      onContextMenuCapture={(event) => {
+        if (!developerMode || selectionMode || (event.ctrlKey && event.button === 2) ||
+          !(event.target instanceof Element) || event.target.closest(".message-bubble-shell")) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const shell = event.currentTarget.querySelector<HTMLElement>(".message-bubble-shell");
+        void onOpenActions(message, event.clientX, event.clientY, shell ?? undefined);
+      }}
       onClickCapture={(event) => {
         // Album tiles keep their media controls mounted during selection. Claim
         // the click before a video, spoiler or download button can activate.
@@ -795,7 +803,7 @@ function MessageBubbleComponent({
         onContextMenu={(event) => {
           if (developerMode && event.ctrlKey && event.button === 2) return;
           event.preventDefault();
-          if (isService) return;
+          if (isService && !developerMode) return;
           if (selectionMode) void onToggleSelection(message);
           else {
             const replyQuote = contextReplyQuoteRef.current ?? selectedReplyQuoteFor(event.currentTarget);

@@ -659,6 +659,7 @@ export function Conversation({
     state,
   ));
   const colorTheme = usePreferencesStore((state) => colorThemeForThemeId(state.themeId));
+  const developerMode = usePreferencesStore((state) => state.developerMode);
   const autoDownloadImages = usePreferencesStore((state) => state.autoDownloadImages);
   const autoDownloadVideos = usePreferencesStore((state) => state.autoDownloadVideos);
   const autoDownloadAudio = usePreferencesStore((state) => state.autoDownloadAudio);
@@ -2796,7 +2797,10 @@ export function Conversation({
                     };
                     if (segment.kind === "message") return renderBubble(segment.message);
 
-                    const albumReply = segment.messages.map(replyPreviewForMessage).find(Boolean);
+                    const albumReply = segment.messages.map((message) => {
+                      const preview = replyPreviewForMessage(message);
+                      return preview && { ...preview, owner: message };
+                    }).find(Boolean);
                     const albumRows = layoutMediaAlbum(segment.messages);
                     const captionMessage = mediaAlbumCaptionMessage(segment.messages);
                     const albumMetadataMessage = mediaAlbumMetadataMessage(segment.messages)!;
@@ -2862,7 +2866,21 @@ export function Conversation({
                         aria-label={translate("{{value0}} 项媒体相册", { value0: segment.messages.length })}
                         tabIndex={selectionMode ? 0 : undefined}
                         onClickCapture={toggleAlbumSelection}
-                        onContextMenuCapture={toggleAlbumSelection}
+                        onContextMenuCapture={(event) => {
+                          if (selectionMode) {
+                            toggleAlbumSelection(event);
+                            return;
+                          }
+                          if (!developerMode || (event.ctrlKey && event.button === 2) ||
+                            !(event.target instanceof Element) ||
+                            event.target.closest(".message-row, .media-album-caption")) return;
+                          event.preventDefault();
+                          event.stopPropagation();
+                          const message = event.target.closest(".media-album-reply") ? albumReply?.owner
+                            : event.target.closest(".media-album-footer") ? albumMetadataMessage
+                            : captionMessage;
+                          void openActionMenu(message ?? firstMessage, event.clientX, event.clientY, event.currentTarget);
+                        }}
                         onKeyDownCapture={(event) => {
                           if (event.key === "Enter" || event.key === " ") toggleAlbumSelection(event);
                         }}
@@ -3105,6 +3123,7 @@ export function Conversation({
             : undefined}
           copyText={actionCopyText}
           onCopy={kind => void copyMessage(actionMessageForMenu, kind)}
+          onLoadRawMessage={onLoadRawMessage}
           onReport={!actionMessageForMenu.isLocallyDeleted
             ? () => { setReportTarget(actionMessageForMenu); setActionMenu(undefined); }
             : undefined}

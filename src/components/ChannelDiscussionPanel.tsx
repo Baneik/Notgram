@@ -852,6 +852,7 @@ export function ChannelDiscussionPanel({
             setActionMenu(undefined);
           }}
           copyText={actionCopyText}
+          onLoadRawMessage={messagePreviewOptions?.onLoadRawMessage}
           onCopy={kind => {
             void copyMessageContent(actionMessage, kind, kind === "text" ? actionCopyText : undefined).then(closeActionMenu).catch(() => undefined);
           }}

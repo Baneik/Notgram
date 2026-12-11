@@ -1,7 +1,9 @@
 import { translate } from "../i18n";
 import { isEditableMessageContent } from "../telegram/messageContent";
 import { messageCanBeSaved } from "../telegram/messageLifecycle";
-import { isClipboardImageMessage, messageClipboardImageSource, type MessageCopyKind } from "../utils/clipboard";
+import { isClipboardImageMessage, messageClipboardImageSource, writeClipboardText, type MessageCopyKind } from "../utils/clipboard";
+import { usePreferencesStore } from "../store/preferencesStore";
+import { telegramStore } from "../store/telegramStore";
 import {
   AlertCircle,
   BellOff,
@@ -115,6 +117,7 @@ interface MessageActionMenuProps {
   onPlayInWindow?: () => void;
   onDownload?: () => void;
   onCopy: (kind: MessageCopyKind) => void;
+  onLoadRawMessage?: TelegramState["loadRawMessage"];
   copyText?: string;
   onDismiss: () => void;
   onClose: () => void;
@@ -138,6 +141,7 @@ export function MessageActionMenu({
   onPlayInWindow,
   onDownload,
   onCopy,
+  onLoadRawMessage,
   copyText = message.content.kind === "media" ? message.content.caption : undefined,
   onDismiss,
   onClose,
@@ -148,9 +152,23 @@ export function MessageActionMenu({
   const copyLabel = copyImage ? translate("复制图片") : translate("复制");
   const copyDisabled = !messageCanBeSaved(message) || (copyImage && !messageClipboardImageSource(message));
   const hasCopyText = copyImage && Boolean(copyText?.trim());
+  const developerMode = usePreferencesStore(state => state.developerMode);
+  const canCopyRaw = developerMode && Boolean(onLoadRawMessage);
+  const copyRaw = async () => {
+    if (!canCopyRaw || !onLoadRawMessage) return;
+    onClose();
+    const raw = await onLoadRawMessage(message.chatId, message.id);
+    if (!raw) return;
+    try {
+      await writeClipboardText(raw);
+    } catch {
+      telegramStore.setState({ operationError: translate("复制失败，请重试") });
+    }
+  };
   const copyItems: NativeContextMenuItem[] = [
     { id: "copy", label: copyLabel, icon: "copy", disabled: copyDisabled },
     ...(hasCopyText ? [{ id: "copy-text", label: translate("复制文本"), icon: "copy" as const, disabled: !messageCanBeSaved(message) }] : []),
+    ...(canCopyRaw ? [{ id: "copy-raw", label: "COPY", icon: "copy" as const }] : []),
   ];
   const copyButtons = <>
     <button key="copy" type="button" role="menuitem" disabled={copyDisabled} onClick={() => onCopy("content")}>
@@ -158,6 +176,9 @@ export function MessageActionMenu({
     </button>
     {hasCopyText && <button key="copy-text" type="button" role="menuitem" disabled={!messageCanBeSaved(message)} onClick={() => onCopy("text")}>
       <ClipboardCopy size={17} strokeWidth={2.1} /><span>{translate("复制文本")}</span>
+    </button>}
+    {canCopyRaw && <button key="copy-raw" type="button" role="menuitem" onClick={() => void copyRaw()}>
+      <ClipboardCopy size={17} strokeWidth={2.1} /><span>COPY</span>
     </button>}
   </>;
   const { status: permissionStatus, loading, retry: retryPermissions } = useMessageActionPermissions(message, onLoadPermissions);
@@ -238,6 +259,7 @@ export function MessageActionMenu({
     }
     else if (actionId === "copy") onCopy("content");
     else if (actionId === "copy-text") onCopy("text");
+    else if (actionId === "copy-raw") void copyRaw();
     else if (actionId === "edit") onEdit();
     else if (actionId === "delete") onDelete();
     else if (actionId === "pin-message") onPin?.();

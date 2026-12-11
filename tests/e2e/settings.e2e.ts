@@ -617,6 +617,12 @@ test("developer mode enables raw message copy and the browser context menu", asy
   await expect.poll(() => page.evaluate(() => (
     globalThis as typeof globalThis & { __notgramDeveloperClipboardState: { text: string } }
   ).__notgramDeveloperClipboardState.text)).toBe("unchanged");
+  const messageMenu = page.getByRole("menu", { name: "消息操作" });
+  const copyRaw = messageMenu.getByRole("menuitem", { name: "COPY", exact: true });
+  await shellBeforeSettings.click({ button: "right" });
+  await expect(messageMenu).toBeVisible();
+  await expect(copyRaw).toHaveCount(0);
+  await messageMenu.press("Escape");
 
   await page.getByRole("button", { name: "设置", exact: true }).click();
   await page.getByRole("button", { name: /高级设置/ }).click();
@@ -654,6 +660,52 @@ test("developer mode enables raw message copy and the browser context menu", asy
   });
   expect(developerContextMenu).toEqual({ defaultPrevented: false, dispatched: true });
 
+  const clipboardMessage = () => page.evaluate(() => JSON.parse(
+    (globalThis as typeof globalThis & { __notgramDeveloperClipboardState: { text: string } })
+      .__notgramDeveloperClipboardState.text,
+  ));
+  const resetClipboard = () => page.evaluate(() => {
+    (globalThis as typeof globalThis & { __notgramDeveloperClipboardState: { text: string } })
+      .__notgramDeveloperClipboardState.text = "{}";
+  });
+  await resetClipboard();
   await shell.click({ button: "right" });
-  await expect(page.getByRole("menu", { name: "消息操作" })).toBeVisible();
+  await copyRaw.click();
+  await expect.poll(clipboardMessage).toMatchObject({ "@type": "message", id: "p-2" });
+  await expect(messageMenu).toBeHidden();
+
+  await revealVirtualMessage(page, "p-tall");
+  await page.evaluate(async () => {
+    const { telegramStore } = await (0, eval)('import("/src/store/telegramStore.ts")') as typeof import("../../src/store/telegramStore");
+    const messages = new Map(telegramStore.getState().messages);
+    messages.set("chat-product", messages.get("chat-product")!.map(message =>
+      message.id === "p-tall" && message.content.kind === "media"
+        ? { ...message, content: { ...message.content, caption: undefined } }
+        : message));
+    telegramStore.setState({ messages });
+  });
+  const album = page.locator('[data-media-album-id="mock-album-product"]');
+  const caption = album.locator(".media-album-caption");
+  await expect(caption).toHaveAttribute("data-caption-message-id", "p-5");
+  for (const id of ["p-5", "p-tall"]) {
+    const picture = album.locator(`[data-message-id="${id}"] .photo-preview`);
+    await picture.click({ button: "right" });
+    await copyRaw.click();
+    await expect.poll(clipboardMessage).toMatchObject({ "@type": "message", id, chat_id: "chat-product" });
+  }
+  await caption.click({ button: "right" });
+  await copyRaw.click();
+  await expect.poll(clipboardMessage).toMatchObject({ id: "p-5" });
+
+  const row = album.locator(".media-album-row").first();
+  const tiles = row.locator(".media-album-tile");
+  await expect(tiles).toHaveCount(2);
+  const firstTile = await tiles.first().boundingBox();
+  const secondTile = await tiles.last().boundingBox();
+  expect(firstTile && secondTile).toBeTruthy();
+  await resetClipboard();
+  await page.mouse.click((firstTile!.x + firstTile!.width + secondTile!.x) / 2,
+    firstTile!.y + firstTile!.height / 2, { button: "right" });
+  await copyRaw.click();
+  await expect.poll(clipboardMessage).toMatchObject({ id: "p-5" });
 });
