@@ -730,6 +730,8 @@ function MessageBubbleComponent({
       onExpandQuote={onExpandQuote}
       messageId={message.id}
       highlightQuery={searchQuery}
+      autoDownloadPolicy={autoDownloadPolicy}
+      canSavePhoto={messageCanBeSaved(message)}
       onDownload={onDownload}
       onCancelDownload={onCancelDownload}
       onRecoverFile={onRecoverFile}

@@ -31,6 +31,10 @@ import { MediaSpoiler, TextSpoiler, TextSpoilerGroup } from "./Spoiler";
 import { CollapsibleBlockQuote, type CollapseQuoteHandler, type ExpandQuoteHandler } from "./CollapsibleBlockQuote";
 import { MessagePreformatted } from "./MessagePreformatted";
 import { fitMediaLayout } from "../utils/mediaLayout";
+import { shouldAutoDownload, type AutoDownloadPolicy } from "../media/autoDownload";
+import { useVisibleFile } from "../hooks/useVisibleFile";
+import { FILE_PREVIEW_PRIORITY } from "../telegram/fileDownloadQueue";
+import { MEDIA_PREFETCH_ROOT_MARGIN, MESSAGE_SCROLL_ROOT_SELECTOR } from "../utils/mediaPrefetch";
 
 interface RichMessageContentProps {
   blocks: MessageRichBlock[];
@@ -38,6 +42,8 @@ interface RichMessageContentProps {
   isFull: boolean;
   messageId: string;
   highlightQuery?: string;
+  autoDownloadPolicy: AutoDownloadPolicy;
+  canSavePhoto: boolean;
   onDownload: (fileId: number, fileName: string) => Promise<void>;
   onCancelDownload: (fileId: number) => Promise<void>;
   onRecoverFile: (fileId: number, priority?: number) => Promise<boolean>;
@@ -195,6 +201,22 @@ function RichMediaBlock({ media, context, blockKey }: {
 }) {
   const [failedSource, setFailedSource] = useState<string>();
   const attemptedRecoveryRef = useRef(new Set<string>());
+  const isPhoto = media.mediaType === "photo";
+  const automaticPhotoId = isPhoto && shouldAutoDownload({ ...media, kind: "media", caption: undefined }, context.autoDownloadPolicy, true)
+    ? media.fileId
+    : undefined;
+  const photoThumbnailId = isPhoto && !media.localPath && !media.thumbnailPath && media.thumbnailCanDownload === true
+    ? media.thumbnailFileId
+    : undefined;
+  const visiblePhotoId = automaticPhotoId ?? photoThumbnailId;
+  const visualRef = useVisibleFile<HTMLDivElement>(
+    visiblePhotoId,
+    visiblePhotoId !== undefined,
+    automaticPhotoId === undefined ? FILE_PREVIEW_PRIORITY : 18,
+    MEDIA_PREFETCH_ROOT_MARGIN,
+    false,
+    MESSAGE_SCROLL_ROOT_SELECTOR,
+  );
   const autoplay = usePreferencesStore((state) => autoplayAllowed(
     media.autoplay,
     state,
@@ -228,14 +250,15 @@ function RichMediaBlock({ media, context, blockKey }: {
   const style = visualLayout
     ? { "--rich-media-ratio": visualLayout.aspectRatio, "--rich-media-width": `${visualLayout.width}px` } as CSSProperties
     : undefined;
-  const requestDownload = canDownload && media.fileId !== undefined
+  const requestDownload = canDownload && (!isPhoto || context.canSavePhoto)
     ? () => void context.onDownload(media.fileId!, media.fileName)
     : undefined;
-  const concealedTransferProgress = media.isDownloading ? (
+  const downloadLabel = translate("下载 {{value0}}", { value0: media.fileName });
+  const transferProgress = media.isDownloading ? (
     <span
       className="media-progress"
       role="progressbar"
-      aria-label={translate("下载 {{value0}}", { value0: media.fileName })}
+      aria-label={downloadLabel}
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={Math.round((media.progress ?? 0) * 100)}
@@ -334,7 +357,7 @@ function RichMediaBlock({ media, context, blockKey }: {
         type="button"
         onClick={requestDownload}
         disabled={!requestDownload || media.isDownloading}
-        aria-label={requestDownload ? translate("下载 {{value0}}", { value0: media.fileName }) : media.fileName}
+        aria-label={requestDownload ? downloadLabel : media.fileName}
       >
         {media.isDownloading
           ? <MediaProgressRing progress={media.progress} size={28} />
@@ -346,18 +369,28 @@ function RichMediaBlock({ media, context, blockKey }: {
   }
 
   const mediaHref = safeHref(media.url);
-  const mediaNode = mediaHref
+  const hasPhotoPreview = isPhoto && !usableSource && Boolean(usablePoster);
+  const mediaNode = mediaHref && (!isPhoto || usableSource || usablePoster)
     ? <a className="rich-media-link" href={mediaHref} target="_blank" rel="noreferrer" onClick={handleExternalLinkClick}>{content}</a>
     : content;
   return (
     <figure className={`rich-media-block rich-media-${media.mediaType} ${visualLayout ? "has-media-frame" : ""}`} style={style}>
-      <div className="rich-media-visual">
+      <div className="rich-media-visual" ref={visualRef}>
         <MediaSpoiler
           active={media.hasSpoiler}
           resetKey={`${context.messageId}:${blockKey}`}
-          concealedOverlay={concealedTransferProgress}
+          concealedOverlay={transferProgress}
         >
-          {visualLayout ? <div className="rich-media-content">{mediaNode}</div> : mediaNode}
+          {visualLayout ? (
+            <div className="rich-media-content">
+              {mediaNode}
+              {hasPhotoPreview && (transferProgress ?? (requestDownload && (
+                <button className="media-download" type="button" aria-label={downloadLabel} title={downloadLabel} onClick={requestDownload}>
+                  <Download size={24} />
+                </button>
+              )))}
+            </div>
+          ) : mediaNode}
         </MediaSpoiler>
       </div>
       <Caption caption={media.caption} context={context} captionKey={`${blockKey}:caption`} />
@@ -497,6 +530,8 @@ export function RichMessageContent({
   isFull,
   messageId,
   highlightQuery,
+  autoDownloadPolicy,
+  canSavePhoto,
   onDownload,
   onCancelDownload,
   onRecoverFile,
@@ -513,6 +548,8 @@ export function RichMessageContent({
   const context: RenderContext = {
     messageId,
     highlightQuery,
+    autoDownloadPolicy,
+    canSavePhoto,
     scope: `rich-message-${encodeURIComponent(messageId)}`,
     onDownload,
     onCancelDownload,

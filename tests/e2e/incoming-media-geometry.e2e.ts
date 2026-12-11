@@ -2,6 +2,93 @@ import { expect, test } from "@playwright/test";
 import { revealVirtualMessage, scrollAwayFromBottom } from "./helpers";
 import type { Message, MessageRichMedia } from "../../src/telegram/types";
 
+for (const autoDownloadImages of [true, false]) {
+  test(`a rich photo upgrades its embedded preview (automatic: ${autoDownloadImages})`, async ({ page }) => {
+    await page.goto("/");
+    await page.locator('.chat-list[data-active=true] [data-chat-id="chat-product"]').click();
+    await expect(page.locator('[data-message-id="p-video"]')).toBeVisible();
+    await expect(page.getByRole("log", { name: "消息列表" })).toHaveAttribute("aria-busy", "false");
+
+    const fixture = { autoDownloadImages, original: 901003, thumbnail: 901001, requestsKey: "rich-photo-requests" };
+    await page.evaluate(async ({ autoDownloadImages, original, thumbnail, requestsKey }) => {
+      const { telegramStore } = await import("/src/store/telegramStore.ts" as string) as typeof import("../../src/store/telegramStore");
+      const { preferencesStore } = await import("/src/store/preferencesStore.ts" as string) as typeof import("../../src/store/preferencesStore");
+      const { mapTdMessageContent } = await import("/src/telegram/tdlibMapper.ts" as string) as typeof import("../../src/telegram/tdlibMapper");
+      preferencesStore.setState({ autoDownloadImages, autoDownloadLimitMb: 10 });
+      const canvas = document.createElement("canvas");
+      canvas.width = 40;
+      canvas.height = 26;
+      const size = (id: number, width: number, height: number) => ({
+        "@type": "photoSize", width, height,
+        photo: { "@type": "file", id, size: width * height, local: { can_be_downloaded: true } },
+      });
+      const content = mapTdMessageContent({
+        "@type": "messageRichMessage",
+        message: { "@type": "richMessage", is_full: true, blocks: [{
+          "@type": "pageBlockPhoto",
+          photo: {
+            minithumbnail: { data: canvas.toDataURL("image/jpeg").split(",")[1], width: 40, height: 26 },
+            sizes: [size(thumbnail, 320, 208), size(original - 1, 800, 520), size(original, 1080, 702)],
+          },
+        }] },
+      });
+      const requests: string[] = [];
+      const record = (action: string, fileId: number) => {
+        requests.push(`${action}:${fileId}`);
+        sessionStorage.setItem(requestsKey, JSON.stringify(requests));
+      };
+      const state = telegramStore.getState();
+      const source = state.messages.get("chat-product")!.find(message => message.id === "p-video")!;
+      telegramStore.setState({
+        cacheFile: async (fileId, priority) => {
+          if (fileId >= thumbnail && fileId <= original) record("cache", fileId);
+          else await state.cacheFile(fileId, priority);
+        },
+        downloadFile: async (fileId, fileName) => {
+          if (fileId !== original) return state.downloadFile(fileId, fileName);
+          record("download", fileId);
+          return "photo.jpg";
+        },
+        messages: new Map(state.messages).set(source.chatId, [{
+          ...source, id: "rich-photo-download", outgoing: false, canSave: true,
+          replyTo: undefined, permissions: undefined, content,
+        }]),
+      });
+    }, fixture);
+
+    const photo = page.locator('[data-message-id="rich-photo-download"] .rich-media-photo');
+    const image = photo.locator('img[data-image-state="ready"]');
+    await expect(image).toHaveJSProperty("naturalWidth", 40);
+    const expectedCalls = [`cache:${autoDownloadImages ? fixture.original : fixture.thumbnail}`];
+    const requests = () => page.evaluate(key => JSON.parse(sessionStorage.getItem(key) ?? "[]"), fixture.requestsKey);
+    await expect.poll(requests).toEqual(expectedCalls);
+
+    const download = photo.getByRole("button", { name: "下载 图片" });
+    if (!autoDownloadImages) {
+      await download.click();
+      expectedCalls.push(`download:${fixture.original}`);
+      await expect.poll(requests).toEqual(expectedCalls);
+    }
+
+    await page.evaluate(async fileId => {
+      const { telegramStore } = await import("/src/store/telegramStore.ts" as string) as typeof import("../../src/store/telegramStore");
+      const { updateMessageFile } = await import("/src/telegram/messageFileState.ts" as string) as typeof import("../../src/telegram/messageFileState");
+      const canvas = document.createElement("canvas");
+      canvas.width = 1080;
+      canvas.height = 702;
+      const state = telegramStore.getState();
+      const messages = state.messages.get("chat-product")!;
+      telegramStore.setState({ messages: new Map(state.messages).set("chat-product", messages.map(message =>
+        message.id === "rich-photo-download" ? updateMessageFile(message, {
+          fileId, localPath: canvas.toDataURL("image/jpeg"), isDownloaded: true, sizeLabel: "740 KB",
+        }) : message,
+      )) });
+    }, fixture.original);
+    await expect(image).toHaveJSProperty("naturalWidth", 1080);
+    await expect(download).toHaveCount(0);
+  });
+}
+
 interface Scenario {
   mediaType: "video" | "photo" | "animation";
   width: number;
