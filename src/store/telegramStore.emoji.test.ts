@@ -1,11 +1,12 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { createEmojiPickerController } from "./telegramStore.emoji";
+import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
+import { createEmojiPickerController, type EmojiPickerControllerOptions } from "./telegramStore.emoji";
 import { createTelegramStore } from "./telegramStore";
 import { MockTelegramTransport } from "../telegram/mockTransport";
-import type { TelegramTransport } from "../telegram/transport";
 import type { EmojiPickerAsset, EmojiPickerCatalog, StickerSet } from "../telegram/types";
 import { migrateEmojiPickerCache } from "./telegramStore.emojiCache";
 import { setMemoryBackground } from "../media/memoryCacheBudget";
+
+type PickerTransport = EmojiPickerControllerOptions["transport"];
 
 const asset: EmojiPickerAsset = {
   id: "sticker:1",
@@ -30,19 +31,19 @@ const stickerSet: StickerSet = {
 };
 
 const createHarness = () => {
-  const get = vi.fn(() => ({ authorization: { kind: "ready" as const }, activeAccountId: "account-1" }));
-  const set = vi.fn();
+  const get = vi.fn<EmojiPickerControllerOptions["get"]>(() => ({ authorization: { kind: "ready" }, activeAccountId: "account-1" }));
+  const set = vi.fn<EmojiPickerControllerOptions["set"]>();
   const transport = {
-    getEmojiPickerCatalog: vi.fn(async () => catalog),
-    getStickerSet: vi.fn(async (_id: string) => stickerSet),
-    addStickerSet: vi.fn(async () => undefined),
-    removeStickerSet: vi.fn(async () => undefined),
-    exportStickers: vi.fn(async (_assets: EmojiPickerAsset[], _name: string) => true),
-    getStickerOutline: vi.fn(async () => "M0 0L512 512Z"),
-    loadEmojiAsset: vi.fn(async () => "C:/cache/sticker.webp"),
+    getEmojiPickerCatalog: vi.fn<PickerTransport["getEmojiPickerCatalog"]>(async () => catalog),
+    getStickerSet: vi.fn<PickerTransport["getStickerSet"]>(async () => stickerSet),
+    addStickerSet: vi.fn<PickerTransport["addStickerSet"]>(async () => undefined),
+    removeStickerSet: vi.fn<PickerTransport["removeStickerSet"]>(async () => undefined),
+    exportStickers: vi.fn<PickerTransport["exportStickers"]>(async () => true),
+    getStickerOutline: vi.fn<PickerTransport["getStickerOutline"]>(async () => "M0 0L512 512Z"),
+    loadEmojiAsset: vi.fn<PickerTransport["loadEmojiAsset"]>(async () => "C:/cache/sticker.webp"),
   };
   const controller = createEmojiPickerController({
-    transport: transport as unknown as TelegramTransport,
+    transport,
     get,
     set,
     onError: (_error, fallback) => fallback,
@@ -57,6 +58,13 @@ const deferred = <T>() => {
 };
 
 afterEach(() => { setMemoryBackground(false); vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+it("only reads the account and authorization and publishes picker state and errors", () => {
+  type ReadState = ReturnType<EmojiPickerControllerOptions["get"]>;
+  type Patch = Parameters<EmojiPickerControllerOptions["set"]>[0];
+  expectTypeOf<keyof ReadState>().toEqualTypeOf<"authorization" | "activeAccountId">();
+  expectTypeOf<keyof Patch>().toEqualTypeOf<"emojiRevision" | "stickerExportPending" | "operationError">();
+});
 
 describe("sticker exports", () => {
   it("loads the complete pack rather than exporting its cover", async () => {

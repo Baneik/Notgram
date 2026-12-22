@@ -27,10 +27,21 @@ interface CachedValue<T> {
   loadedAt: number;
 }
 
-interface EmojiPickerControllerOptions {
-  transport: TelegramTransport;
-  get: () => Pick<TelegramState, "authorization" | "activeAccountId">;
-  set: (patch: Partial<TelegramState>) => void;
+type EmojiPickerTransport = Pick<
+  TelegramTransport,
+  | "getEmojiPickerCatalog"
+  | "getStickerSet"
+  | "addStickerSet"
+  | "removeStickerSet"
+  | "exportStickers"
+  | "getStickerOutline"
+  | "loadEmojiAsset"
+>;
+
+export interface EmojiPickerControllerOptions {
+  transport: EmojiPickerTransport;
+  get: () => Readonly<Pick<TelegramState, "authorization" | "activeAccountId">>;
+  set: (patch: Partial<Pick<TelegramState, "emojiRevision" | "stickerExportPending" | "operationError">>) => void;
   onError: (error: unknown, fallback: string) => string;
   onCacheChanged?: () => void;
   preparePreview?: typeof prepareStickerPickerPreview;

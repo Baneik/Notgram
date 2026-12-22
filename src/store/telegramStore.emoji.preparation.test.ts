@@ -1,9 +1,33 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { createEmojiPickerController } from "./telegramStore.emoji";
+import { createEmojiPickerController, type EmojiPickerControllerOptions } from "./telegramStore.emoji";
 import { FileDownloadQueue } from "../telegram/fileDownloadQueue";
 import { registerMemoryCache, setMemoryBackground } from "../media/memoryCacheBudget";
-import type { TelegramTransport } from "../telegram/transport";
 import type { EmojiPickerAsset, EmojiPickerCatalog } from "../telegram/types";
+
+type PickerTransport = EmojiPickerControllerOptions["transport"];
+
+const createPicker = (
+  getEmojiPickerCatalog: PickerTransport["getEmojiPickerCatalog"],
+  options: {
+    loadEmojiAsset?: PickerTransport["loadEmojiAsset"];
+    preparePreview?: EmojiPickerControllerOptions["preparePreview"];
+    set?: EmojiPickerControllerOptions["set"];
+  } = {},
+) => createEmojiPickerController({
+  transport: {
+    getEmojiPickerCatalog,
+    loadEmojiAsset: options.loadEmojiAsset ?? vi.fn(),
+    getStickerSet: vi.fn(),
+    addStickerSet: vi.fn(),
+    removeStickerSet: vi.fn(),
+    exportStickers: vi.fn(),
+    getStickerOutline: vi.fn(),
+  },
+  get: () => ({ authorization: { kind: "ready" }, activeAccountId: "audit" }),
+  set: options.set ?? vi.fn(),
+  onError: (_error, fallback) => fallback,
+  preparePreview: options.preparePreview,
+});
 
 const pixels = "data:image/webp;base64,AAAA";
 const sticker = (id: number): EmojiPickerAsset => ({ id: String(id), fileId: id, kind: "sticker", fileName: "sticker.webp" });
@@ -16,10 +40,8 @@ it("cancels hidden preparation and resumes without accepting stale pixels", asyn
   const finish: Array<(value: string) => void> = [];
   const prepare = vi.fn(() => new Promise<string>(resolve => finish.push(resolve)));
   const assets = [1, 2, 3, 4, 5, 6].map(id => ({ ...sticker(id), localPath: `C:/${id}.webp` }));
-  const controller = createEmojiPickerController({
-    transport: { getEmojiPickerCatalog: async () => catalog(assets) } as unknown as TelegramTransport,
-    get: () => ({ authorization: { kind: "ready" }, activeAccountId: "audit" }),
-    set: () => undefined, onError: (_error, fallback) => fallback, preparePreview: prepare,
+  const controller = createPicker(async () => catalog(assets), {
+    preparePreview: prepare,
   });
   const unregister = registerMemoryCache("stickerPreviews", controller.memoryCache);
   try {
@@ -47,12 +69,12 @@ it("prepares local pixels and starts small sticker downloads while archive prefe
   }, () => undefined);
   for (let id = 1; id <= 9; id++) void queue.cache(id, 16).catch(() => undefined);
   const assets = [sticker(1001), sticker(1002), { ...sticker(1003), localPath: "C:/local.webp" }];
-  const controller = createEmojiPickerController({
-    transport: { getEmojiPickerCatalog: async () => catalog(assets), loadEmojiAsset: async (asset: EmojiPickerAsset, priority?: number) => {
-      await queue.cache(asset.fileId, priority); return "C:/downloaded.webp";
-    } } as unknown as TelegramTransport,
-    get: () => ({ authorization: { kind: "ready" }, activeAccountId: "audit" }),
-    set: () => undefined, onError: (_error, fallback) => fallback, preparePreview: async () => pixels,
+  const controller = createPicker(async () => catalog(assets), {
+    loadEmojiAsset: async (asset, priority) => {
+      await queue.cache(asset.fileId, priority);
+      return "C:/downloaded.webp";
+    },
+    preparePreview: async () => pixels,
   });
   try {
     await controller.loadEmojiPicker(); await flush();
@@ -67,10 +89,8 @@ it("bounds raster work independently of network waits and batches pixel publicat
   const finish: Array<(value: string) => void> = [];
   const prepare = vi.fn(() => new Promise<string>(resolve => finish.push(resolve)));
   const set = vi.fn();
-  const controller = createEmojiPickerController({
-    transport: { getEmojiPickerCatalog: async () => catalog(assets) } as unknown as TelegramTransport,
-    get: () => ({ authorization: { kind: "ready" }, activeAccountId: "audit" }),
-    set, onError: (_error, fallback) => fallback, preparePreview: prepare,
+  const controller = createPicker(async () => catalog(assets), {
+    set, preparePreview: prepare,
   });
   try {
     await controller.loadEmojiPicker(); await flush();
@@ -87,11 +107,9 @@ it("bounds raster work independently of network waits and batches pixel publicat
 it("retries failed previews with backoff, preserves the backoff during warming, and cancels reset work", async () => {
   vi.useFakeTimers(); vi.stubGlobal("document", {});
   const asset = sticker(1001);
-  const load = vi.fn().mockRejectedValue(new Error("temporary failure"));
-  const controller = createEmojiPickerController({
-    transport: { getEmojiPickerCatalog: async () => catalog([asset]), loadEmojiAsset: load } as unknown as TelegramTransport,
-    get: () => ({ authorization: { kind: "ready" }, activeAccountId: "audit" }),
-    set: () => undefined, onError: (_error, fallback) => fallback, preparePreview: async () => pixels,
+  const load = vi.fn<PickerTransport["loadEmojiAsset"]>().mockRejectedValue(new Error("temporary failure"));
+  const controller = createPicker(async () => catalog([asset]), {
+    loadEmojiAsset: load, preparePreview: async () => pixels,
   });
   try {
     await controller.loadEmojiPicker(); await flush();
@@ -112,11 +130,9 @@ it("retries failed previews with backoff, preserves the backoff during warming, 
 it("cancels scheduled retry when the account cache resets", async () => {
   vi.useFakeTimers(); vi.stubGlobal("document", {});
   const prepare = vi.fn(async () => pixels);
-  const load = vi.fn().mockRejectedValue(new Error("offline"));
-  const controller = createEmojiPickerController({
-    transport: { getEmojiPickerCatalog: async () => catalog([sticker(1)]), loadEmojiAsset: load } as unknown as TelegramTransport,
-    get: () => ({ authorization: { kind: "ready" }, activeAccountId: "audit" }),
-    set: () => undefined, onError: (_error, fallback) => fallback, preparePreview: prepare,
+  const load = vi.fn<PickerTransport["loadEmojiAsset"]>().mockRejectedValue(new Error("offline"));
+  const controller = createPicker(async () => catalog([sticker(1)]), {
+    loadEmojiAsset: load, preparePreview: prepare,
   });
   await controller.loadEmojiPicker(); await flush(); controller.reset();
   await vi.advanceTimersByTimeAsync(60_000);
@@ -129,10 +145,8 @@ it("reserves a network slot for small previews when a full animation is stalled"
   vi.useFakeTimers(); vi.stubGlobal("document", {});
   const animation = (id: number) => ({ ...sticker(id), mimeType: "application/x-tgsticker" });
   const load = vi.fn(() => new Promise<string>(() => undefined));
-  const controller = createEmojiPickerController({
-    transport: { getEmojiPickerCatalog: async () => catalog([animation(1), animation(2), sticker(3)]), loadEmojiAsset: load } as unknown as TelegramTransport,
-    get: () => ({ authorization: { kind: "ready" }, activeAccountId: "audit" }),
-    set: () => undefined, onError: (_error, fallback) => fallback,
+  const controller = createPicker(async () => catalog([animation(1), animation(2), sticker(3)]), {
+    loadEmojiAsset: load,
   });
   try {
     await controller.loadEmojiPicker(); await flush();
@@ -144,10 +158,9 @@ it("discards queued and in-flight raster results after an account reset", async 
   vi.useFakeTimers(); vi.stubGlobal("document", {});
   const finish: Array<(value: string) => void> = [];
   const prepare = vi.fn(() => new Promise<string>(resolve => finish.push(resolve)));
-  const controller = createEmojiPickerController({
-    transport: { getEmojiPickerCatalog: async () => catalog([1, 2, 3].map(id => ({ ...sticker(id), localPath: `C:/${id}.webp` }))) } as unknown as TelegramTransport,
-    get: () => ({ authorization: { kind: "ready" }, activeAccountId: "audit" }),
-    set: () => undefined, onError: (_error, fallback) => fallback, preparePreview: prepare,
+  const assets = [1, 2, 3].map(id => ({ ...sticker(id), localPath: `C:/${id}.webp` }));
+  const controller = createPicker(async () => catalog(assets), {
+    preparePreview: prepare,
   });
   await controller.loadEmojiPicker(); await flush();
   expect(prepare).toHaveBeenCalledTimes(2);
@@ -161,13 +174,12 @@ it("discards queued and in-flight raster results after an account reset", async 
 it("publishes stickers before GIFs, keeps saved GIFs during refresh, and ignores late catalog results after reset", async () => {
   let ready!: (value: EmojiPickerCatalog) => void;
   let finish!: (value: EmojiPickerCatalog) => void;
-  const transport = { getEmojiPickerCatalog: vi.fn((partial: typeof ready) => {
-    ready = partial; return new Promise<EmojiPickerCatalog>(resolve => { finish = resolve; });
-  }) };
   const old = { ...sticker(99), kind: "animation" as const };
-  const controller = createEmojiPickerController({ transport: transport as unknown as TelegramTransport,
-    get: () => ({ authorization: { kind: "ready" }, activeAccountId: "audit" }), set: () => undefined,
-    onError: (_error, fallback) => fallback });
+  const controller = createPicker(partial => {
+    if (!partial) throw new Error("Expected a sticker callback");
+    ready = partial;
+    return new Promise<EmojiPickerCatalog>(resolve => { finish = resolve; });
+  });
   controller.hydrate({ emojiPickerCatalog: { ...catalog([]), savedAnimations: [old] } });
   const loading = controller.loadEmojiPicker(); ready(catalog([sticker(1)]));
   expect((await loading)?.recentStickers).toHaveLength(1);
@@ -178,13 +190,11 @@ it("publishes stickers before GIFs, keeps saved GIFs during refresh, and ignores
 
 it.each(["sent sticker", "pack update", "saved GIF update", "newer request"])("merges a delayed GIF section safely after %s", async change => {
   const finishes: Array<(value: EmojiPickerCatalog) => void> = [];
-  const transport = { getEmojiPickerCatalog: (partial: (value: EmojiPickerCatalog) => void) => {
+  const controller = createPicker(partial => {
+    if (!partial) throw new Error("Expected a sticker callback");
     partial(catalog([sticker(1)]));
     return new Promise<EmojiPickerCatalog>(resolve => finishes.push(resolve));
-  } };
-  const controller = createEmojiPickerController({ transport: transport as unknown as TelegramTransport,
-    get: () => ({ authorization: { kind: "ready" }, activeAccountId: "audit" }), set: () => undefined,
-    onError: (_error, fallback) => fallback });
+  });
   await controller.loadEmojiPicker();
   const sent = sticker(2);
   if (change === "sent sticker") controller.rememberSentSticker(sent);
