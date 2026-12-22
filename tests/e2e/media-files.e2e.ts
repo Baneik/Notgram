@@ -272,7 +272,8 @@ test("attachment entry points share classification, previews, spoilers, and loca
       dataTransfer: data,
     }));
   });
-  await expect(page.getByText("添加到待发送附件", { exact: true })).toBeVisible();
+  await expect(composerWrap).toHaveClass(/is-file-drop-target/);
+  await expect(preview).toHaveCount(0);
   await composerWrap.evaluate((element) => {
     const data = new DataTransfer();
     const bytes = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="), (character) => character.charCodeAt(0));

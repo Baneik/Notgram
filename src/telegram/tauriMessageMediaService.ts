@@ -1,5 +1,11 @@
 import { mediaStreamOwner, type MediaStreamOwner } from "../media/mediaStream";
-import { activeNativeAccount, nativeAttachmentsAvailable, persistNativeBlob, MAX_ATTACHMENT_BATCH_BYTES } from "../store/nativeBlobs";
+import {
+  activeNativeAccount,
+  encodeBytes,
+  MAX_ATTACHMENT_BATCH_BYTES,
+  nativeAttachmentsAvailable,
+  persistNativeBlob,
+} from "../media/nativeBlobs";
 import { inputTextEntityType } from "./tdlibTextEntities";
 import { translate } from "../i18n";
 import { inputMediaCopy } from "./mediaCopy";
@@ -1069,15 +1075,10 @@ export class TauriMessageMediaService {
       const blob = await persistNativeBlob(file, await activeNativeAccount());
       return { name: file.name, mimeType: file.type || "application/octet-stream", blobToken: blob.token };
     }
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    const chunks: string[] = [];
-    for (let offset = 0; offset < bytes.length; offset += 0x8000) {
-      chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + 0x8000)));
-    }
     return {
       name: file.name,
       mimeType: file.type || "application/octet-stream",
-      dataBase64: btoa(chunks.join("")),
+      dataBase64: encodeBytes(new Uint8Array(await file.arrayBuffer())),
     };
   };
 

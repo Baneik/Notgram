@@ -11,10 +11,6 @@ const exceptions = new Map([
     "B3: inject the read receipt preference and its change subscription."],
   ["telegram/readReceiptPolicy.ts -> ../store/preferencesStore",
     "B3: inject a live preference check immediately before sending a read receipt."],
-  ["telegram/tauriMessageMediaService.ts -> ../store/nativeBlobs",
-    "B3: move account-scoped upload staging and size limits to attachment infrastructure."],
-  ["telegram/tdRequestBroker.ts -> ../store/nativeBlobs",
-    "B3: share the native attachment availability and active account lookup outside the store."],
 ]);
 
 function targetPath(file, specifier) {

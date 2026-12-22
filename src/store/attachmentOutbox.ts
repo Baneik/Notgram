@@ -1,12 +1,18 @@
 import { invoke } from "@tauri-apps/api/core";
-import { activeNativeAccount, nativeAttachmentsAvailable, persistNativeBlob, restoreNativeBlob, type NativeBlob } from "./nativeBlobs";
+import {
+  activeNativeAccount,
+  MAX_ATTACHMENT_BATCH_BYTES,
+  nativeAttachmentsAvailable,
+  persistNativeBlob,
+  restoreNativeBlob,
+  type NativeBlob,
+} from "../media/nativeBlobs";
 import { translate } from "../i18n";
 import type { OutgoingAttachment, QueuedOutgoingAttachment } from "../telegram/types";
 
 const DATABASE_NAME = "notgram-attachment-outbox";
 const DATABASE_VERSION = 2;
 const STORE_NAME = "batches";
-const MAX_BATCH_BYTES = 512 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 2 * 1024 * 1024 * 1024;
 const MAX_BATCHES = 50;
 const EXPIRED_AFTER_MS = 30 * 24 * 60 * 60 * 1000;
@@ -194,7 +200,7 @@ export class AttachmentOutboxStore {
       files,
     };
     const bytes = totalBytes(batch);
-    if (bytes > MAX_BATCH_BYTES) throw new Error(translate("附件总大小超过离线发件箱单批次上限 512 MB"));
+    if (bytes > MAX_ATTACHMENT_BATCH_BYTES) throw new Error(translate("附件总大小超过离线发件箱单批次上限 512 MB"));
 
     if (nativeAttachmentsAvailable()) {
       const accountId = batch.accountId!;

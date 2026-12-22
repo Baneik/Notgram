@@ -8,6 +8,8 @@ export interface NativeBlob {
   chunks: string[];
   fingerprint: string;
 }
+
+// Draft persistence and upload can share staged bytes only within the same account.
 const cached = new WeakMap<Blob, { accountId: string; value: Promise<NativeBlob> }>();
 
 export const encodeBytes = (bytes: Uint8Array) => {

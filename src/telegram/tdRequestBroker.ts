@@ -1,4 +1,4 @@
-import { activeNativeAccount, nativeAttachmentsAvailable } from "../store/nativeBlobs";
+import { activeNativeAccount, nativeAttachmentsAvailable } from "../media/nativeBlobs";
 import { translate } from "../i18n";
 import { invoke } from "@tauri-apps/api/core";
 import { tdNumber, type TdObject } from "./tdlibMapper";
