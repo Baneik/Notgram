@@ -1,10 +1,10 @@
 # Notgram 重构与优化计划
 
-**状态**　阶段 B 进行中，B1–B3 已完成，B4 已迁移首批已读请求测试 · **审查基线**　`main@d4ff186`（`0.5.0-rc.5`）· **适用范围**　Windows 桌面客户端
+**状态**　阶段 A、B 已完成，下一步 C1 · **审查基线**　`main@d4ff186`（`0.5.0-rc.5`）· **适用范围**　Windows 桌面客户端
 
 优先降低一次业务变更需要理解和修改的模块数量。保留 React、Zustand、Tauri、TDLib 和现有多窗口架构，逐个划清业务规则、状态写入和资源释放的责任。以行为回归、依赖范围和真实交互成本衡量收益。
 
-**下一步继续 B4，验证已读请求与传输事件的先后顺序。** 优先让迟到回执与[未读计数分页](../src/telegram/localReadHistory.test.ts)通过公开行为验证。保留新会话状态、历史游标和消息发布的断言，等价覆盖后再删除私有字段访问。滚动协调器和耐久数据迁移分别验收。
+**下一步执行 C1，先区分账号切换与同账号重连。** 对照 [Store 恢复测试](../src/store/telegramStore.recovery.test.ts)和[原生传输恢复测试](../src/telegram/tauriTransport.recovery.test.ts)，梳理请求、订阅、定时器和缓存的归属。先验证切换失败、重连和旧请求迟到，再调整清理职责。滚动协调器和耐久数据迁移分别验收。
 
 ## 1. 起点与成果指标
 
@@ -94,9 +94,9 @@ A2 登记的 7 条例外已在 B3 全部移除，包括发送者名称 1 条、�
   - [x] [发送者名称](../src/telegram/messageSender.ts)供会话、回复预览、通知和本地保留消息转发共用。已知姓名优先于本人的本地化称呼，频道发送者按聊天身份解析。
   - [x] [原生附件暂存](../src/media/nativeBlobs.ts)供附件发件箱、媒体服务和请求代理共用。同一文件的暂存结果按账号隔离，批次上限仍为 512 MiB，包含缩略图。保留原生命令、旧批次认领和存储格式。
   - [x] [Store](../src/store/localReadDependencies.ts)为[本地已读状态](../src/telegram/localReadState.ts)和[传输包装器](../src/telegram/localReadTransport.ts)提供专用元数据读写、刷盘和偏好订阅。[回执策略](../src/telegram/readReceiptPolicy.ts)在发送前用同一函数读取最新偏好。连接被替换、失败或断开时退订，设置窗口不订阅。账号切换前等待写入，启动补清理前先校验已有记录。
-- [ ] **B4　减少测试对内部字段的依赖。** 参考 [TdUpdateStream](../src/telegram/tdUpdateStream.ts) 的可注入桥接，为本轮触及的请求、时钟或事件源提供窄接口。先确认等价行为断言，再淘汰对应的私有字段访问。
+- [x] **B4　减少测试对内部字段的依赖。** 本轮覆盖已读请求、回执与计数分页。用请求代理和 Tauri 模拟事件驱动公开接口，新旧断言并跑通过后移除对应的私有字段访问。
   - [x] [已读桥接测试](../src/telegram/localReadBridge.test.ts)通过构造函数注入现有请求代理，在模拟 IPC 层控制响应。通过公开方法准备群组和提及上下文，验证普通已读、提及、回应、讨论线程以及等待聊天资料时开启回执拦截的行为。
-  - [ ] 对照[本地已读模型](conversation-state-model.md)，验证旧回执不能覆盖更新的聊天状态，未读计数分页不发布消息、不污染会话历史和游标。
+  - [x] [回执与分页测试](../src/telegram/localReadHistory.test.ts)经 `connect` 和 [TdUpdateStream](../src/telegram/tdUpdateStream.ts) 依序接收更新与响应。旧回执不能覆盖新消息、标题和未读数，下一次显式已读应指向新消息。按[本地已读模型](conversation-state-model.md)核对事件、原始消息查询和下一页请求，确认计数分页不发布消息、不写展示缓存、不移动普通聊天或话题游标。
 
 **阶段验收**　搜索测试仅提供两个查询方法即可构造控制器。覆盖快速切换条件、迟到结果、取消和分页去重。每个迁移后的控制器均可独立测试，Mock 与 Tauri 保持相同的对外契约。
 
@@ -162,6 +162,8 @@ npm test -- src/telegram/historyWindows.transport.test.ts src/telegram/tauriForu
 | B3 发送者 | `npm test -- src/components/conversationMessages.test.ts src/components/replyPreview.test.ts src/store/telegramStore.retained.test.ts src/telegram/retainedMessages.test.ts`，`npm run test:e2e -- conversation-navigation.e2e.ts:120 message-actions.e2e.ts:91 composer-context.e2e.ts:237 retained-history.e2e.ts` | 缓存内外的回复身份、跨聊天同 ID、转发引用和用户提及 |
 | B3 附件 | `npm test -- src/telegram/attachmentStaging.test.ts src/store/attachmentOutbox.test.ts src/telegram/tdRequestBroker.test.ts src/telegram/tauriTransport.test.ts src/media/outgoingAttachments.test.ts src/store/telegramStore.outboxController.test.ts`，`npm run test:e2e -- attachment-staging.e2e.ts media-files.e2e.ts:21 media-files.e2e.ts:54 media-files.e2e.ts:137 media-files.e2e.ts:204 media-files.e2e.ts:233 stickers.e2e.ts:105 stickers.e2e.ts:136 stickers.e2e.ts:165 sticker-export.e2e.ts:83` | 暂存复用、账号隔离、缩略图限额、离线重启、回复发送与贴纸点击 |
 | B3 本地已读与 B4 回执请求 | `npm test -- src/telegram/localReadTransport.test.ts src/telegram/localReadBridge.test.ts src/telegram/localReadHistory.test.ts src/telegram/createTransport.test.ts src/telegram/tauriTransport.test.ts src/telegram/tdRequestBroker.test.ts src/store/telegramStore.forumRead.test.ts src/store/accountMetadata.test.ts src/store/preferencesStore.test.ts`，`npm run test:e2e -- local-read-state.e2e.ts accounts.e2e.ts` | 账号隔离、退订、持久化顺序、偏好切换、离线新增与话题计数收敛 |
+| B4 回执与计数分页 | `npm test -- src/telegram/localReadHistory.test.ts src/telegram/localReadBridge.test.ts src/telegram/localReadTransport.test.ts src/telegram/tauriTransport.test.ts src/telegram/tdRequestBroker.test.ts src/telegram/tdUpdateStream.test.ts src/telegram/historyPager.test.ts src/telegram/historyWindows.transport.test.ts src/telegram/tauriForumTopicService.test.ts src/store/telegramStore.forumRead.test.ts`，`npm run test:e2e -- local-read-state.e2e.ts forum-topics.e2e.ts` | 消息到达与回执顺序、提及与回应、计数分页失效、缓存与游标隔离 |
+| B 阶段控制器验收 | `npm test -- src/store/telegramStore.search.test.ts src/store/telegramStore.profile.test.ts src/store/telegramStore.forum.test.ts src/store/telegramStore.emoji.test.ts src/store/telegramStore.session.test.ts src/store/telegramStore.outboxController.test.ts` | 用有限的读写和传输接口独立构造六个控制器，复验搜索取消、迟到响应与分页去重 |
 | C 账号、历史、发送 | `npm test`，`npm run test:e2e -- accounts.e2e.ts recovery.e2e.ts history-gap.e2e.ts history-retention.e2e.ts forum-topics.e2e.ts` | 对照第 2 节检查身份、顺序与持久化 |
 | D 消息与样式 | `npm run test:e2e -- message-actions.e2e.ts channel-discussion.e2e.ts focus.e2e.ts`，`npm run theme:check`，`npm run motion:check`，`npm run test:e2e:visual` | 检查不同主题、窗口尺寸、讨论组目标和焦点 |
 | D4 视口 | `npm run test:e2e -- history-reading-stability.e2e.ts history-scroll.e2e.ts conversation-navigation.e2e.ts`，`npm run test:e2e:performance`，`npm run test:performance:switch` | 比较锚点偏移、输入延迟和切换耗时。生产构建的[冷会话测试](../tests/e2e/session-switch-performance.e2e.ts)需额外设置 `NOTGRAM_SWITCH_COLD_TEST=1` |
@@ -181,6 +183,7 @@ npm test -- src/telegram/historyWindows.transport.test.ts src/telegram/tauriForu
 | B2 论坛、表情、设备会话与发件箱 | `4045096` → `4951811`、`9baa8a1`、`3195e84`、`fe15884` | 上表对应的 11 个单测文件由 139 项增至 149 项，全数通过。Mock E2E 64 项通过。TypeScript 拒绝 17 个越界样例。导入统计与 A1 一致。`npm run check` 通过，脚本 6 项、前端 2,020 项、Rust 194 项通过 | 原生恢复测试按 A1 配置忽略 1 项，仍有大分块及链接器提示。未跑全量 E2E、真实账号及升级验收。下一步执行 B3 |
 | B3 发送者与附件 | `bdd0187` → `87688d4`、`2cde4e0` | 例外从 7 条降至 4 条，重新注入已移除的 3 条导入均被拦截。按 A1 口径共 351 个文件，静态运行时 1,477、纯类型 335、动态 13。上表两组单测 91 和 200 项通过，Mock E2E 25 项通过。`npm run check` 通过，脚本 6 项、前端 2,028 项、Rust 194 项通过 | 原生恢复测试仍忽略 1 项，仍有大分块及链接器提示。附件的原生调用使用模拟桥接，未跑真实账号、升级及全量 E2E。下一步迁移本地已读与回执策略 |
 | B3 本地已读与 B4 首批回执请求 | `5b4f75e` → `a1549e8`、`8657703`、`a14362f` | 7 处旧导入均被拦截。两次扫描一致，共 352 个文件，静态运行时 1,478、纯类型 336、动态 13。上表单测从 240 项增至 249 项，Mock E2E 前后均 11/11 通过。4 项请求测试与旧断言并跑通过后迁移，`tauriTransport.test.ts` 中 `as unknown as TestableTransport` 从 133 处降至 129 处。`npm run check` 通过，脚本 6 项、前端 2,037 项、Rust 194 项通过 | 原生恢复测试仍忽略 1 项，保留大分块和链接器提示。IPC 使用模拟响应，未跑真实账号、升级及全量 E2E。下一步继续 B4 |
+| B4 回执与计数分页 | `3bf9f03` → `15ceba8` | 相关单测基线 267 项，新旧并跑 282 项，移除 10 个旧用例后 272 项通过。模拟旧回执覆盖、误发消息、缓存污染及两种游标误推进，5 种故障均触发新断言。六个控制器独立测试 85 项通过，Mock E2E 前后均 38/38 通过。`npm run check` 通过，脚本 6 项、前端 2,042 项、Rust 194 项通过 | `localReadHistory.test.ts` 已移除私有访问，`tauriTransport.test.ts` 中同口径转换从 129 处降至 121 处，剩余用例随对应业务迁移。未改生产代码。原生恢复测试仍忽略 1 项，保留大分块和链接器提示。未跑全量 E2E、真实账号及升级验收 |
 
 B3 本地已读验证时在 `5b4f75e` 复现了 3 项失败。`a1549e8` 修复了启动补清理误删其他账号记录、覆盖损坏数据，以及旧账号回执被拦截后在新账号执行本地已读的问题。沿用原有元数据键和存储格式。
 
