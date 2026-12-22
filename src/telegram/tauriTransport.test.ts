@@ -1976,43 +1976,6 @@ describe("TauriTelegramTransport startup", () => {
     expect(requests.filter((request) => request["@type"] === "getChat")).toHaveLength(3);
   });
 
-  it("leaves chats and persists message read state without clearing mentions", async () => {
-    const transport = new TauriTelegramTransport();
-    const internal = transport as unknown as TestableTransport;
-    const requests: TdObject[] = [];
-    const managedChat = {
-      ...rawChat(7, 1_700_000_007),
-      type: { "@type": "chatTypeBasicGroup", basic_group_id: 17 },
-      unread_count: 4,
-      unread_mention_count: 2,
-    };
-    internal.finishInitialChatSync();
-    internal.upsertBasicGroup({ "@type": "basicGroup", id: 17, status: { "@type": "chatMemberStatusMember" } });
-    internal.upsertChat(managedChat);
-    internal.request = async (request) => {
-      requests.push(request);
-      if (request["@type"] === "getChat") return managedChat;
-      if (request["@type"] === "getBasicGroup") return { "@type": "basicGroup", id: 17, status: { "@type": "chatMemberStatusLeft" } };
-      return { "@type": "ok" };
-    };
-
-    await transport.leaveChat("7");
-    await transport.markChatRead("7");
-
-    expect(requests.filter((request) => request["@type"] !== "getChat")).toEqual([
-      { "@type": "leaveChat", chat_id: 7 },
-      { "@type": "getBasicGroup", basic_group_id: 17 },
-      {
-        "@type": "viewMessages",
-        chat_id: 7,
-        message_ids: [7],
-        source: { "@type": "messageSourceChatHistory" },
-        force_read: true,
-      },
-    ]);
-    expect(requests.filter((request) => request["@type"] === "getChat")).toHaveLength(1);
-  });
-
   it("treats successfully saved messages as read without an outbox read receipt", () => {
     const transport = new TauriTelegramTransport();
     const internal = transport as unknown as TestableTransport & { currentUserId: string };
@@ -2029,53 +1992,6 @@ describe("TauriTelegramTransport startup", () => {
     internal.upsertChat(rawChat(8, 1_700_000_008));
     expect(internal.mapMessage({ ...rawMessage(10), chat_id: 8, is_outgoing: true }))
       .toMatchObject({ delivery: "sent" });
-  });
-
-  it("keeps mention-only chats unread until the mentioned message is viewed", async () => {
-    const transport = new TauriTelegramTransport();
-    const internal = transport as unknown as TestableTransport;
-    const requests: TdObject[] = [];
-    internal.finishInitialChatSync();
-    internal.upsertChat({
-      ...rawChat(7, 1_700_000_007),
-      unread_count: 0,
-      unread_mention_count: 1,
-    });
-    internal.request = async (request) => {
-      requests.push(request);
-      return { "@type": "ok" };
-    };
-
-    await transport.markChatRead("7");
-
-    expect(requests).toEqual([]);
-  });
-
-  it("keeps message views separate from clearing unread chat reactions", async () => {
-    const transport = new TauriTelegramTransport();
-    const internal = transport as unknown as TestableTransport;
-    const requests: TdObject[] = [];
-    internal.request = async (request) => {
-      requests.push(request);
-      return { "@type": "ok" };
-    };
-
-    await transport.markMessageAttentionRead("7", ["12", "11", "12"]);
-    await transport.markAllChatReactionsRead("7");
-
-    expect(requests).toEqual([
-      {
-        "@type": "viewMessages",
-        chat_id: 7,
-        message_ids: [12, 11],
-        source: { "@type": "messageSourceChatHistory" },
-        force_read: true,
-      },
-      {
-        "@type": "readAllChatReactions",
-        chat_id: 7,
-      },
-    ]);
   });
 
   it("does not overwrite newer chat updates after a read request", async () => {
@@ -4073,18 +3989,6 @@ describe("TauriTelegramTransport message operations", () => {
       "@type": "getMessageThread",
       chat_id: 7,
       message_id: 42,
-    }]);
-  });
-
-  it("acknowledges discussion views using thread history without reading the whole chat", async () => {
-    const transport = new TauriTelegramTransport();
-    const internal = transport as unknown as TestableTransport;
-    const requests: TdObject[] = [];
-    internal.request = async request => { requests.push(request); return { "@type": "ok" }; };
-    await transport.markMessageThreadRead("7", ["45", "46", "45"]);
-    expect(requests).toEqual([{
-      "@type": "viewMessages", chat_id: 7, message_ids: [45, 46],
-      source: { "@type": "messageSourceMessageThreadHistory" }, force_read: true,
     }]);
   });
 

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import policy from "../../src-tauri/src/telegram/security.rs?raw";
 import { localReadDependencies } from "../store/localReadDependencies";
 import { preferencesStore } from "../store/preferencesStore";
+import { LocalReadState } from "./localReadState";
 import { withLocalReadState } from "./localReadTransport";
 import { TauriTelegramTransport } from "./tauriTransport";
 import { TdRequestBroker } from "./tdRequestBroker";
@@ -17,19 +18,22 @@ const message = (id = 31, topic = false): TdObject => ({
   ...(topic ? { topic_id: { "@type": "messageTopicForum", forum_topic_id: 12 } } : {}),
   content: { "@type": "messageText", text: { "@type": "formattedText", text: "Hello", entities: [] } },
 });
-const setup = (respond: (request: TdObject) => TdObject = () => message()) => {
-  const base = new TauriTelegramTransport(localReadDependencies.isBlocked);
+const chat = (overrides: TdObject = {}): TdObject => ({
+  "@type": "chat", id: 7, title: "Chat", type: { "@type": "chatTypePrivate", user_id: 11 },
+  unread_count: 1, last_message: message(), ...overrides,
+});
+const setup = (respond: (request: TdObject) => TdObject | Promise<TdObject> = () => message()) => {
   const requests: TdObject[] = [];
   let broker: TdRequestBroker;
   broker = new TdRequestBroker(async (command, args) => {
     expect(command).toBe("telegram_send");
-    const request = args!.request as TdObject;
+    const { "@extra": extra, ...request } = args!.request as TdObject;
     requests.push(request);
     if (!allowed.has(String(request["@type"]))) throw new Error(`TDLib request type is not allowed: ${request["@type"]}`);
-    broker.settle({ ...respond(request), "@extra": request["@extra"] });
+    broker.settle({ ...await respond(request), "@extra": extra });
   });
-  (base as unknown as { requestBroker: TdRequestBroker }).requestBroker = broker;
-  return { base, transport: withLocalReadState(base, localReadDependencies, () => undefined), requests };
+  const base = new TauriTelegramTransport(localReadDependencies.isBlocked, broker);
+  return { transport: withLocalReadState(base, localReadDependencies, () => undefined), requests };
 };
 beforeEach(() => {
   const values = new Map<string, string>();
@@ -80,12 +84,97 @@ it("acknowledges discussion mentions through the native contract", async () => {
 
 it("restores an authored user reference when sending a name mention through the native contract", async () => {
   let restored = false;
-  const { base, transport, requests } = setup(request => {
+  const { transport, requests } = setup(request => {
+    if (request["@type"] === "getChatHistory") return { "@type": "messages", messages: [message()] };
     if (request["@type"] === "getUser") return { "@type": "user", id: 11, have_access: restored };
     if (request["@type"] === "getMessage") { restored = true; return message(); }
     return { ...message(32), is_outgoing: true };
   });
-  (base as unknown as { rawMessages: Map<string, Map<string, TdObject>> }).rawMessages.set("7", new Map([["31", message()]]));
+  await transport.getMessageContext("7", "31");
   await transport.sendMessage({ chatId: "7", text: "Alice", entities: [{ kind: "mentionName", offset: 0, length: 5, userId: "11" }] });
-  expect(requests.map(request => request["@type"])).toEqual(["getUser", "getMessage", "getUser", "sendMessage"]);
+  expect(requests.map(request => request["@type"])).toEqual(["getChatHistory", "getUser", "getMessage", "getUser", "sendMessage"]);
+});
+
+it("rechecks blocking after getChat and keeps the retired receipt local until the next explicit read", async () => {
+  preferencesStore.setState({ blockReadReceipts: false });
+  let resolveChat!: (chat: TdObject) => void;
+  const { transport, requests } = setup(request => {
+    if (request["@type"] === "getChat") return new Promise<TdObject>(resolve => { resolveChat = resolve; });
+    if (request["@type"] === "getChatHistory") {
+      return { "@type": "messages", messages: request.from_message_id === 0 ? [message()] : [] };
+    }
+    return { "@type": "ok" };
+  });
+  const reading = transport.markChatRead("7");
+  expect(requests.map(request => request["@type"])).toEqual(["getChat"]);
+  preferencesStore.setState({ blockReadReceipts: true });
+  resolveChat(chat({ is_marked_as_unread: true }));
+  await reading;
+  const state = new LocalReadState(localReadDependencies.metadata);
+  state.load("default");
+  expect(state.get("7")?.through?.id).toBe("31");
+  preferencesStore.setState({ blockReadReceipts: false });
+  expect(new Set(requests.map(request => request["@type"]))).toEqual(new Set(["getChat", "getChatHistory"]));
+  requests.length = 0;
+  await transport.markChatRead("7");
+  expect(requests).toEqual([
+    { "@type": "viewMessages", chat_id: 7, message_ids: [31], source: { "@type": "messageSourceChatHistory" }, force_read: true },
+    { "@type": "toggleChatIsMarkedAsUnread", chat_id: 7, is_marked_as_unread: false },
+  ]);
+});
+
+it("leaves a group and reads its last message without clearing mentions", async () => {
+  preferencesStore.setState({ blockReadReceipts: false });
+  let left = false;
+  const { transport, requests } = setup(request => {
+    if (request["@type"] === "getChat") return chat({
+      type: { "@type": "chatTypeBasicGroup", basic_group_id: 17 },
+      unread_count: 4, unread_mention_count: 2, last_message: message(7),
+    });
+    if (request["@type"] === "getBasicGroup") return {
+      "@type": "basicGroup", id: 17, status: { "@type": left ? "chatMemberStatusLeft" : "chatMemberStatusMember" },
+    };
+    if (request["@type"] === "leaveChat") left = true;
+    return { "@type": "ok" };
+  });
+  await transport.refreshChatMembership("7");
+  requests.length = 0;
+  await transport.leaveChat("7");
+  await transport.markChatRead("7");
+  expect(requests).toEqual([
+    { "@type": "leaveChat", chat_id: 7 },
+    { "@type": "getChat", chat_id: 7 },
+    { "@type": "getBasicGroup", basic_group_id: 17 },
+    { "@type": "viewMessages", chat_id: 7, message_ids: [7], source: { "@type": "messageSourceChatHistory" }, force_read: true },
+  ]);
+});
+
+it("keeps mention-only chats unread until the mentioned message is viewed", async () => {
+  preferencesStore.setState({ blockReadReceipts: false });
+  const { transport, requests } = setup(() => chat({ unread_count: 0, unread_mention_count: 1 }));
+  await transport.refreshChatMembership("7");
+  requests.length = 0;
+  await transport.markChatRead("7");
+  expect(requests).toEqual([]);
+});
+
+it("keeps message views separate from clearing unread chat reactions", async () => {
+  preferencesStore.setState({ blockReadReceipts: false });
+  const { transport, requests } = setup(() => ({ "@type": "ok" }));
+  await transport.markMessageAttentionRead("7", ["12", "11", "12"]);
+  await transport.markAllChatReactionsRead("7");
+  expect(requests).toEqual([
+    { "@type": "viewMessages", chat_id: 7, message_ids: [12, 11], source: { "@type": "messageSourceChatHistory" }, force_read: true },
+    { "@type": "readAllChatReactions", chat_id: 7 },
+  ]);
+});
+
+it("acknowledges discussion views using thread history without reading the whole chat", async () => {
+  preferencesStore.setState({ blockReadReceipts: false });
+  const { transport, requests } = setup(() => ({ "@type": "ok" }));
+  await transport.markMessageThreadRead("7", ["45", "46", "45"]);
+  expect(requests).toEqual([{
+    "@type": "viewMessages", chat_id: 7, message_ids: [45, 46],
+    source: { "@type": "messageSourceMessageThreadHistory" }, force_read: true,
+  }]);
 });

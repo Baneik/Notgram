@@ -335,14 +335,16 @@ export class TauriTelegramTransport implements TelegramTransport {
   readonly kind = "tauri" as const;
   readonly label = "TDLib";
 
-  constructor(private readonly isReadReceiptBlocked: () => boolean = () => false) {}
+  constructor(
+    private readonly isReadReceiptBlocked: () => boolean = () => false,
+    private readonly requestBroker = new TdRequestBroker(undefined, () => this.requestImmediateConnectionRecovery(true)),
+  ) {}
 
   private listener?: TelegramEventListener;
   private accountStorage = new TauriAccountStorage();
   private updateStream?: TdUpdateStream;
   private unlistenError?: UnlistenFn;
   private unlistenProxySettings?: UnlistenFn;
-  private requestBroker = new TdRequestBroker(undefined, () => this.requestImmediateConnectionRecovery(true));
   private rawChats = new Map<string, TdObject>();
   private refreshedChats = new Set<string>();
   private chatRefreshes = new Map<string, Promise<TdObject>>();
