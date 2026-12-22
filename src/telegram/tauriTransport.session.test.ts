@@ -193,6 +193,109 @@ const pollMessage: TdObject = {
 const interactionTarget = { chatId: "7", messageId: "12" };
 const emojiType = { kind: "emoji", emoji: "👍" } as const;
 
+it("keeps text edits and deletions on the same connection across sync resets", async () => {
+  const { transport, broker } = setup();
+  const listener = vi.fn();
+  await transport.connect(listener);
+  const request = vi.spyOn(broker, "request").mockResolvedValueOnce(pinnedMessage(12))
+    .mockResolvedValueOnce({ "@type": "ok" });
+  const edit = transport.editMessage({ ...interactionTarget, text: "edited" });
+  transport.resetSyncState();
+  await edit;
+  expect(listener).toHaveBeenCalledWith(expect.objectContaining({
+    type: "message.upsert", message: expect.objectContaining({ id: "12", chatId: "7" }),
+  }));
+  const deletion = transport.deleteMessage({ ...interactionTarget, revoke: true });
+  transport.resetSyncState();
+  await deletion;
+  expect(request.mock.calls.map(([value]) => value)).toEqual([
+    {
+      "@type": "editMessageText", chat_id: 7, message_id: 12, reply_markup: null,
+      input_message_content: {
+        "@type": "inputMessageText",
+        text: { "@type": "formattedText", text: "edited", entities: [] },
+        link_preview_options: null, clear_draft: false,
+      },
+    },
+    { "@type": "deleteMessages", chat_id: 7, message_ids: [12], revoke: true },
+  ]);
+});
+
+it("edits and clears captions without losing placement or formatting", async () => {
+  const { transport, broker } = setup();
+  await transport.connect(vi.fn());
+  const request = vi.spyOn(broker, "request").mockResolvedValue({ "@type": "ok" });
+  for (const text of ["caption", ""]) {
+    const entities = text ? [{ kind: "bold" as const, offset: 0, length: text.length }] : [];
+    await transport.editMessage({
+      chatId: "7", messageId: "13", text, entities, contentType: "caption", showCaptionAboveMedia: true,
+    });
+    expect(request.mock.calls.at(-1)![0]).toEqual({
+      "@type": "editMessageCaption", chat_id: 7, message_id: 13, reply_markup: null,
+      caption: { "@type": "formattedText", text, entities: text
+        ? [{ offset: 0, length: 7, type: { "@type": "textEntityTypeBold" } }] : [] },
+      show_caption_above_media: true,
+    });
+  }
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("never sends edit Markdown to a replacement connection after preparing mentions", async () => {
+  const { transport, broker } = setup();
+  await transport.connect(vi.fn());
+  const request = vi.spyOn(broker, "request");
+  const old = transport.editMessage({ ...interactionTarget, text: "**draft**" });
+  await Promise.resolve();
+  const [result] = await Promise.all([old.catch(error => error), transport.connect(vi.fn())]);
+  expect(request.mock.calls.map(([value]) => value["@type"])).toEqual(["getAuthorizationState"]);
+  expect(result).toBeInstanceOf(TdSessionSupersededError);
+});
+
+it.each(["parseMarkdown", "editMessageText"])("retires an edit during %s even if the connection survives", async stage => {
+  const { transport, broker } = setup();
+  const listener = vi.fn();
+  await transport.connect(listener);
+  const workspace = new AbortController();
+  const request = vi.spyOn(broker, "request").mockImplementationOnce(async () => {
+    workspace.abort();
+    return pinnedMessage(12);
+  });
+  const text = stage === "parseMarkdown" ? "**draft**" : "draft";
+  await expect(transport.editMessage({ ...interactionTarget, text }, workspace.signal)).rejects.toBeDefined();
+  expect(request.mock.calls.map(([value]) => value["@type"])).toEqual([stage]);
+  expect(listener).not.toHaveBeenCalledWith(expect.objectContaining({ type: "message.upsert" }));
+});
+
+it.each([{ chat_id: 8 }, { id: 13 }])("rejects an edit reply for another target %o", async other => {
+  const { transport, broker } = setup();
+  const listener = vi.fn();
+  await transport.connect(listener);
+  vi.spyOn(broker, "request").mockResolvedValueOnce({ ...pinnedMessage(12), ...other });
+  await expect(transport.editMessage({ ...interactionTarget, text: "draft" })).rejects.toThrow();
+  expect(listener).not.toHaveBeenCalledWith(expect.objectContaining({ type: "message.upsert" }));
+});
+
+it.each(["edit", "delete", "failed delete"])("discards a late %s after the broker settles", async action => {
+  const { transport, broker } = setup();
+  await transport.connect(vi.fn());
+  let reply!: () => void;
+  const request = vi.spyOn(broker, "request").mockImplementationOnce(() => new Promise((resolve, reject) => {
+    reply = () => action === "failed delete" ? reject(new Error("old failure"))
+      : resolve(action === "edit" ? pinnedMessage(12) : { "@type": "ok" });
+  }));
+  const old = action === "edit" ? transport.editMessage({ ...interactionTarget, text: "draft" })
+    : transport.deleteMessage({ ...interactionTarget, revoke: false });
+  await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+  reply();
+  await Promise.resolve();
+  const current = vi.fn();
+  const [result] = await Promise.all([old.catch(error => error), transport.connect(current)]);
+  expect(current).not.toHaveBeenCalledWith(expect.objectContaining({ type: "message.upsert" }));
+  request.mockResolvedValueOnce(pinnedMessage(12));
+  expect(await transport.getRawMessage("7", "12")).toBeDefined();
+  expect(result).toBeInstanceOf(TdSessionSupersededError);
+});
+
 it("does not seed the replacement session's raw cache after a broker reply", async () => {
   const { transport, broker } = setup();
   await transport.connect(vi.fn());

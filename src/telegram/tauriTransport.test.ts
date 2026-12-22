@@ -3354,40 +3354,6 @@ describe("TauriTelegramTransport message operations", () => {
     });
   });
 
-  it("edits and deletes messages through TDLib", async () => {
-    const transport = new TauriTelegramTransport();
-    const internal = transport as unknown as TestableTransport;
-    const requests: TdObject[] = [];
-    internal.request = async (request) => {
-      requests.push(request);
-      return request["@type"] === "editMessageText" ? rawMessage(12) : { "@type": "ok" };
-    };
-
-    await transport.editMessage({ chatId: "7", messageId: "12", text: "edited" });
-    await transport.deleteMessage({ chatId: "7", messageId: "12", revoke: true });
-
-    expect(requests).toEqual([
-      {
-        "@type": "editMessageText",
-        chat_id: 7,
-        message_id: 12,
-        reply_markup: null,
-        input_message_content: {
-          "@type": "inputMessageText",
-          text: { "@type": "formattedText", text: "edited", entities: [] },
-          link_preview_options: null,
-          clear_draft: false,
-        },
-      },
-      {
-        "@type": "deleteMessages",
-        chat_id: 7,
-        message_ids: [12],
-        revoke: true,
-      },
-    ]);
-  });
-
   it("forwards a sorted message batch and reports partial TDLib failures", async () => {
     const transport = new TauriTelegramTransport();
     const internal = transport as unknown as TestableTransport;
@@ -3498,30 +3464,6 @@ describe("TauriTelegramTransport message operations", () => {
       attachments: [{ kind: "document", file: new File(["document"], "one.txt") }] });
     order.push("complete");
     expect(order).toEqual(["pending", "complete"]);
-  });
-
-  it("edits and clears captions through TDLib without losing placement", async () => {
-    const transport = new TauriTelegramTransport();
-    const internal = transport as unknown as TestableTransport;
-    const requests: TdObject[] = [];
-    internal.request = async (request) => {
-      requests.push(request);
-      return { "@type": "ok" };
-    };
-    for (const text of ["caption", ""]) {
-      const entities = text ? [{ kind: "bold" as const, offset: 0, length: text.length }] : [];
-      await transport.editMessage({
-        chatId: "7", messageId: "13", text, entities,
-        contentType: "caption", showCaptionAboveMedia: true,
-      });
-      expect(requests.at(-1)).toEqual({
-        "@type": "editMessageCaption", chat_id: 7, message_id: 13, reply_markup: null,
-        caption: { "@type": "formattedText", text, entities: text
-          ? [{ offset: 0, length: 7, type: { "@type": "textEntityTypeBold" } }] : [] },
-        show_caption_above_media: true,
-      });
-    }
-    expect(requests.some((request) => request["@type"] === "editMessageText")).toBe(false);
   });
 
   it("carries the reply target and quote into every pasted upload group", async () => {

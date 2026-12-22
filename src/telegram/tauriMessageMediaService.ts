@@ -738,11 +738,18 @@ export class TauriMessageMediaService {
     return typeof response.text === "string" ? response.text : "";
   }
 
-  async editMessage(input: EditMessageInput) {
+  async editMessage(input: EditMessageInput, signal?: AbortSignal) {
     const generation = this.context.sessionGeneration();
+    // The workspace can retire while its native session is still connected.
+    const assertCurrent = () => {
+      this.assertSessionGeneration(generation);
+      signal?.throwIfAborted();
+    };
+    assertCurrent();
     await this.context.prepareMentions(input.chatId, input.text, input.entities);
+    assertCurrent();
     const text = await this.formattedTextInput(input.text, input.entities);
-    if (generation !== this.context.sessionGeneration()) throw new Error(translate("账号已切换，发送已取消"));
+    assertCurrent();
     const response = await this.context.request(input.contentType === "caption" ? {
       "@type": "editMessageCaption",
       chat_id: numericId(input.chatId),
@@ -757,7 +764,13 @@ export class TauriMessageMediaService {
       reply_markup: null,
       input_message_content: inputMessageText(text, false),
     });
-    if (generation === this.context.sessionGeneration() && response["@type"] === "message") this.context.emitMessage(response);
+    assertCurrent();
+    if (response["@type"] === "message") {
+      if (tdId(response.chat_id) !== input.chatId || tdId(response.id) !== input.messageId) {
+        throw new Error(translate("消息编辑失败"));
+      }
+      this.context.emitMessage(response);
+    }
   }
 
   async deleteMessage(input: DeleteMessageInput) {

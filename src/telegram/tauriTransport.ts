@@ -2318,21 +2318,23 @@ export class TauriTelegramTransport implements TelegramTransport {
     return this.messageMediaService.sendMessage(input);
   }
 
-  async editMessage(input: EditMessageInput) {
-    return this.messageMediaService.editMessage(input);
+  async editMessage(input: EditMessageInput, signal?: AbortSignal) {
+    return this.messageMediaService.editMessage(input, signal);
   }
 
   async deleteMessage(input: DeleteMessageInput) {
+    const generation = this.sessionGeneration;
     const key = `${this.canonicalChatId(input.chatId)}:${input.messageId}`;
     this.localDeleteIntents.add(key);
     try {
-      const result = await this.messageMediaService.deleteMessage(input);
-      this.invalidatedMessageIds.add(key);
-      return result;
+      await this.messageMediaService.deleteMessage(input);
     } catch (error) {
+      this.assertSessionGeneration(generation);
       this.localDeleteIntents.delete(key);
       throw error;
     }
+    this.assertSessionGeneration(generation);
+    this.invalidatedMessageIds.add(key);
   }
 
   async forwardMessages(input: ForwardMessagesInput): Promise<ForwardMessagesResult> {

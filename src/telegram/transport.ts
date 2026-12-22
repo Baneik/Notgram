@@ -226,7 +226,7 @@ export interface TelegramTransport {
   sendSticker(input: SendEmojiAssetInput): Promise<void>;
   sendAnimation(input: SendEmojiAssetInput): Promise<void>;
   sendMessage(input: SendMessageInput): Promise<void>;
-  editMessage(input: EditMessageInput): Promise<void>;
+  editMessage(input: EditMessageInput, signal?: AbortSignal): Promise<void>;
   deleteMessage(input: DeleteMessageInput): Promise<void>;
   forwardMessages(input: ForwardMessagesInput): Promise<ForwardMessagesResult>;
   sendMediaCopy(input: SendMediaCopyInput): Promise<void>;

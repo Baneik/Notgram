@@ -2459,7 +2459,8 @@ export class MockTelegramTransport implements TelegramTransport {
     if (clearDraft) await this.setChatDraft({ chatId, topicId, text: "" });
   }
 
-  async editMessage({ chatId, messageId, text, entities, showCaptionAboveMedia }: EditMessageInput) {
+  async editMessage({ chatId, messageId, text, entities, showCaptionAboveMedia }: EditMessageInput, signal?: AbortSignal) {
+    signal?.throwIfAborted();
     const message = this.snapshot.messages.find(
       (item) => item.chatId === chatId && item.id === messageId,
     );
