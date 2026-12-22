@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { MockTelegramTransport } from "./mockTransport";
+import { TdSessionSupersededError } from "./tdSession";
 import type { Message, OutgoingAttachmentKind } from "./types";
 
 describe("Mock transport fixture contracts", () => {
@@ -191,6 +192,40 @@ describe("Mock transport fixture contracts", () => {
       const revoked = await transport.revokeChatInviteLink(chat.id, created.inviteLink);
       expect(revoked.isRevoked).toBe(true);
     });
+  });
+
+  describe("pin permission checks", () => {
+    it.each(["reconnect", "switch", "logout", "disconnect", "remove"])(
+      "does not update shared fixtures or notify a replacement listener on %s", async action => {
+        const transport = new MockTelegramTransport();
+        const listener = vi.fn();
+        await transport.connect(listener);
+        const chatId = "chat-product";
+        const before = await transport.getPinnedMessages(chatId);
+        const permissions = await transport.getMessageProperties(chatId, "p-1");
+        let allow!: () => void;
+        const wait = new Promise<void>(resolve => { allow = resolve; });
+        vi.spyOn(transport, "getMessageProperties").mockImplementation(async () => {
+          await wait;
+          return { ...permissions, canPin: true };
+        });
+        const pin = transport.pinMessage({ chatId, messageId: "p-1", disableNotification: true, onlyForSelf: false });
+        const unpin = transport.unpinMessage(chatId, "p-4");
+        if (action === "switch") await transport.selectAccount("secondary");
+        if (action === "logout") await transport.logOut();
+        if (action === "disconnect") await transport.disconnect();
+        if (action === "remove") await transport.removeAccount("default");
+        if (action === "reconnect") await transport.connect(listener);
+        listener.mockClear();
+        allow();
+        const results = await Promise.allSettled([pin, unpin]);
+        expect(listener).not.toHaveBeenCalled();
+        expect(await transport.getPinnedMessages(chatId)).toEqual(before);
+        for (const result of results) {
+          expect(result).toMatchObject({ status: "rejected", reason: expect.any(TdSessionSupersededError) });
+        }
+      },
+    );
   });
 
   describe("moderation", () => {

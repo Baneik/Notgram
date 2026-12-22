@@ -1,4 +1,5 @@
 import { mockChatReport } from "./mockChatReport";
+import { TdSessionSupersededError } from "./tdSession";
 import { mentionSuggestionsFor } from "../utils/mentionSuggestions";
 import { telegramInviteLink } from "./telegramLinks";
 import type { JoinChatInput, JoinChatResult } from "./types";
@@ -382,6 +383,7 @@ export class MockTelegramTransport implements TelegramTransport {
   readonly label = "演示数据";
 
   private listener?: TelegramEventListener;
+  private sessionGeneration = 0;
   private installedStickerSets = new Map<string, Set<string>>();
   private recentStickerAssets = new Map<string, EmojiPickerAsset[]>();
 
@@ -576,6 +578,7 @@ export class MockTelegramTransport implements TelegramTransport {
   }
 
   async connect(listener: TelegramEventListener): Promise<TelegramSnapshot> {
+    this.sessionGeneration++;
     this.listener = listener;
     this.listener({ type: "connection.changed", status: this.connectionStatus });
     if (this.initialTyping) {
@@ -591,6 +594,7 @@ export class MockTelegramTransport implements TelegramTransport {
   }
 
   async disconnect() {
+    this.sessionGeneration++;
     this.setConnectionStatus("offline");
     this.listener = undefined;
   }
@@ -636,6 +640,7 @@ export class MockTelegramTransport implements TelegramTransport {
   }
 
   async selectAccount(accountId: string) {
+    this.sessionGeneration++;
     this.accountState.activeAccountId = accountId;
     this.restoreChatBlocks();
     this.authFlow = !this.accountState.accounts.some((account) => account.id === accountId);
@@ -651,6 +656,7 @@ export class MockTelegramTransport implements TelegramTransport {
       (account) => account.id !== accountId,
     );
     if (this.accountState.activeAccountId === accountId) {
+      this.sessionGeneration++;
       this.accountState.activeAccountId = this.accountState.accounts[0]?.id ?? "default";
       this.restoreChatBlocks();
     }
@@ -663,6 +669,7 @@ export class MockTelegramTransport implements TelegramTransport {
   }
 
   async logOut() {
+    this.sessionGeneration++;
     this.snapshot.authorization = { kind: "loggingOut" };
     this.listener?.({ type: "authorization.changed", state: { kind: "loggingOut" } });
     this.snapshot.authorization = { kind: "closed" };
@@ -2249,28 +2256,24 @@ export class MockTelegramTransport implements TelegramTransport {
       .sort((left, right) => Date.parse(right.sentAt) - Date.parse(left.sentAt)));
   }
 
-  async pinMessage(input: PinMessageInput) {
-    const message = this.snapshot.messages.find(
-      (item) => item.chatId === input.chatId && item.id === input.messageId,
-    );
-    if (!message) throw new Error("找不到需要置顶的消息");
-    if (!(await this.getMessageProperties(input.chatId, input.messageId)).canPin) {
-      throw new Error("当前账号没有置顶消息的权限");
-    }
-    message.isPinned = true;
-    delete message.permissions;
-    this.listener?.({ type: "message.upsert", message: clone(message) });
+  pinMessage(input: PinMessageInput) {
+    return this.changeMessagePin(input.chatId, input.messageId, true);
   }
 
-  async unpinMessage(chatId: string, messageId: string) {
+  unpinMessage(chatId: string, messageId: string) {
+    return this.changeMessagePin(chatId, messageId, false);
+  }
+
+  private async changeMessagePin(chatId: string, messageId: string, pinned: boolean) {
+    const generation = this.sessionGeneration;
+    const permissions = await this.getMessageProperties(chatId, messageId);
+    if (generation !== this.sessionGeneration) throw new TdSessionSupersededError();
+    if (!permissions.canPin) throw new Error("当前账号没有置顶消息的权限");
     const message = this.snapshot.messages.find(
       (item) => item.chatId === chatId && item.id === messageId,
     );
-    if (!message) throw new Error("找不到需要取消置顶的消息");
-    if (!(await this.getMessageProperties(chatId, messageId)).canPin) {
-      throw new Error("当前账号没有置顶消息的权限");
-    }
-    message.isPinned = false;
+    if (!message) throw new Error(pinned ? "找不到需要置顶的消息" : "找不到需要取消置顶的消息");
+    message.isPinned = pinned;
     delete message.permissions;
     this.listener?.({ type: "message.upsert", message: clone(message) });
   }
