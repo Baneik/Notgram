@@ -32,7 +32,7 @@ release-versioning.md[SV7T]: F:规定版本同步、干净提交、签名凭据�
 settings-backup.md[SC7T]: F:定义设置备份与 WebDAV 恢复的隐私边界、版本合并、ETag 写入和请求代际生命周期 | R:code:src/backup/settingsBackup.ts,code:src/backup/settingsSync.ts,code:src/backup/webdavBridge.ts,code:tests/e2e/settings-backup.e2e.ts | A:allowlist,revision,ETag,generation,WebDAV | S:云端只同步允许列表设置，诊断和系统动效等非备份状态必须被忽略
 testing.md[SQ6T]: F:说明 Vitest、Mock Playwright、视觉与性能套件的选择和诊断证据 | R:code:package.json,code:playwright.config.ts,code:docs/native-smoke.md | A:unit,smoke,regression,visual,performance,diagnostics | S:浏览器套件默认无头静音且单 worker，原生验收单独执行
 theme-system.md[SC8T]: F:规定主题注册表、语义颜色 token、data-theme 选择、迁移和对比度资格审查 | R:code:src/theme/theme.ts,code:src/styles/themes.css,code:tests/e2e/visual.e2e.ts | A:ThemeId,data-theme,THEME_COLOR_TOKENS,color-scheme | S:组件只能使用语义 token，不能直接选择明暗色值或依赖主题专用 class
-refactoring-plan.md[SQ7S]: F:跟踪渐进重构顺序、依赖基线、兼容路径退出条件及分阶段验收证据 | R:code:scripts/verify-import-boundaries.mjs,code:release-policy.json,code:src/store/telegramStore.ts,code:src/components/conversationMessages.ts,code:docs/testing.md | A:A1,A2,A3,B1,B2,B3 | S:搜索与五个独立控制器已验收。B3 先迁移发送者名称规则并移除对应例外。旧分页、视频入口、快照和附件均保留
+refactoring-plan.md[SQ7S]: F:记录渐进重构的依赖基线、迁移顺序、兼容路径退出条件与验收证据 | R:code:scripts/verify-import-boundaries.mjs,code:src/telegram/messageSender.ts,code:src/media/nativeBlobs.ts,code:src/telegram/localReadTransport.ts,code:docs/testing.md | A:A1,A2,A3,B1,B2,B3 | S:B3 已撤销发送者与附件的三条例外，剩余四条涉及本地已读和回执。旧分页、视频入口、快照和附件路径保留
 
 ===/<repository>/docs/archive/===
 channel-discussion-coverage-audit-2026-08-30.md[SB6S]: F:审计频道帖子讨论区的展示、操作、消息路由、发送和自动化覆盖范围 | R:code:src/components/ChannelDiscussionPanel.tsx,code:src/store/telegramStore.ts,code:tests/e2e/channel-discussion.e2e.ts | A:coverage,TDLib-limit,discussion-chatId,validation | S:频道和讨论组可能复用同一 messageId，评论操作必须按讨论组 chatId 路由
@@ -67,7 +67,7 @@ verify-windows-signatures.ps1[XQ5T]: F:检查 Windows 文件的 Authenticode 签
 source-ast.mjs[XQ4T]: F:为翻译校验与依赖扫描提供 Babel 模块解析和直接子节点枚举 | R:code:scripts/source-imports.mjs,code:scripts/verify-i18n.mjs | A:parseModule,childNodes | S:按文件名启用 JSX，遍历忽略注释和位置元数据
 source-imports.mjs[XQ6T]: F:按源码位置提取静态运行时、纯类型和动态依赖，输出稳定的文件明细或模块汇总 | R:code:scripts/source-ast.mjs,code:scripts/verify-import-boundaries.mjs,code:docs/refactoring-plan.md | A:importsIn,scanImports,summarize,--details | S:排除测试与声明文件，保留 Mock。混合声明计一次运行时导入，类型位置的 import() 归为纯类型
 source-imports.test.mjs[TQ5T]: F:验证类型与动态加载区分、再导出和混合声明计数，以及临时目录下扫描顺序、排除项与汇总 | R:code:scripts/source-imports.mjs,code:package.json | A:importsIn,scanImports,summarize | S:无导入文件也计入模块文件数
-verify-import-boundaries.mjs[XQ7T]: F:检查 Store 到界面及 Telegram 适配层到 Store 的直接运行时依赖，定位违规与过期例外 | R:code:scripts/source-imports.mjs,code:scripts/check.ps1,code:docs/refactoring-plan.md | A:boundaryProblems,imports:check | S:纯类型引用放行，受限层计算路径报错。B3 每条例外仅豁免原导入方和指定来源的一次静态声明
+verify-import-boundaries.mjs[XQ7T]: F:检查 Store 到界面及 Telegram 适配层到 Store 的直接运行时依赖，报告违规与过期例外 | R:code:scripts/source-imports.mjs,code:scripts/check.ps1,code:docs/refactoring-plan.md | A:boundaryProblems,imports:check | S:纯类型引用放行，受限层计算路径报错。只保留本地已读和回执的四条例外，各限原导入方和来源的一次静态声明
 verify-import-boundaries.test.mjs[TQ5T]: F:用源码样例验证依赖方向、类型豁免、路径归一化、静态与动态违规及例外移除约束 | R:code:scripts/verify-import-boundaries.mjs,code:scripts/source-imports.mjs,code:package.json | A:boundaryProblems,importsIn | S:例外不能转移给另一文件、第二条声明或动态加载
 
 ===/<repository>/scripts/tdlib/===
@@ -154,7 +154,7 @@ TDLib-LICENSE_1_0.txt[SZ3T]: F:随 TDLib 运行时分发 TDLib 许可证文本 |
 zlib.txt[SZ3T]: F:随 TDLib 运行时分发 zlib 许可证文本 | R:code:scripts/tdlib/version.json,code:scripts/publish-tdlib-runtime.ps1 | A:license,zlib | S:-
 
 ===/<repository>/src/app/===
-App.tsx[EG9L]: F:编排账号恢复、导航、会话选择、通知、窗口桥接和全局布局，并向视频控制器转达 Telegram 连接可用性 | R:code:src/store/telegramStore.ts,code:src/components/Conversation.tsx,code:src/hooks/useConversationScroll.ts,code:src/media/videoPlayback.ts | A:accounts,navigation,conversation,notifications,windows,layout | S:Store 保有活动会话事实，App 协调入口和视口意图。原生视频恢复使用 Telegram 连接状态，账号切换关闭查看器并清除跨会话续播位置。
+App.tsx[EG9L]: F:编排账号恢复、导航、会话选择、桌面通知、窗口桥接和全局布局，协调视频连接状态 | R:code:src/store/telegramStore.ts,code:src/components/Conversation.tsx,code:src/hooks/useConversationScroll.ts,code:src/media/videoPlayback.ts,code:src/telegram/messageSender.ts,code:src/notifications/messageNotificationPolicy.ts | A:App,conversationScrollRequest,notificationPresentation | S:活动会话由 Store 维护，App 下发视口意图。群组和论坛通知按共享规则解析发送者。原生视频恢复跟随 Telegram 连接，账号切换时同步关闭查看器并清除续播位置
 
 ===/<repository>/src/backup/===
 backupRuntime.ts[PC4T]: F:管理设置备份运行时的启停、状态和窗口事件桥 | R:code:src/backup/settingsBackup.ts,code:src/backup/settingsSync.ts,code:src/components/BackupSettings.tsx | A:runtime,state,events,start,stop | S:-
@@ -188,7 +188,7 @@ ConnectionStatusIndicator.tsx[ER5T]: F:显示授权、连接和代理恢复状�
 ContactsView.tsx[EI7S]: F:分页展示联系人、搜索、资料入口和新聊天操作 | R:code:src/store/telegramStore.profile.ts,code:src/telegram/tauriProfileService.ts | A:contacts,search,paging,profile | S:联系人分页游标由 Store 管理
 ContextMenuSurface.tsx[EU6S]: F:渲染可定位、可键盘操作和可关闭的上下文菜单表面 | R:code:src/components/ChatActionMenu.tsx,code:src/hooks/useContextMenuDismiss.ts,code:src/contextMenu/nativeContextMenuLayout.ts | A:surface,anchor,keyboard,dismiss | S:-
 ContextMenuWindow.tsx[EU7L]: F:渲染独立 WebView 的上下文菜单并以实测主菜单尺寸定位原生窗口 | R:code:src-tauri/src/context_menu_window.rs,code:src/contextMenu/nativeContextMenuBridge.ts,code:src/contextMenu/nativeContextMenuLayout.ts,code:src/utils/menuKeyboard.ts | A:ContextMenuWindow,init,shown,action,close | S:同一会话的权限更新以原始物理锚点重新定位；子菜单展开不参与主面板定位
-Conversation.tsx[EB9L]: F:编排会话头部、消息虚拟列表、历史、定位、操作、媒体和服务提示 | R:code:src/components/ConversationSurface.tsx,code:src/components/ConversationComposer.tsx,code:src/store/telegramStore.ts,code:src/hooks/useConversationScroll.ts,code:src/media/mediaViewerWindowBridge.ts,code:src/components/ConversationOverlays.tsx | A:Conversation,openMediaViewer | S:活动会话由 Store 选择，视口命令只通过协调器提交。查看原图使用查看器缓存入口，用户保存走独立命令。开发者模式下相册单图以自身消息为目标，共享区域按引用、底栏或说明归属选定消息，无对应归属时使用首条。
+Conversation.tsx[EB9L]: F:编排会话头部、虚拟消息列表、历史定位、消息操作、发送者展示、回复和媒体查看 | R:code:src/components/ConversationComposer.tsx,code:src/store/telegramStore.ts,code:src/hooks/useConversationScroll.ts,code:src/media/mediaViewerWindowBridge.ts,code:src/components/ConversationOverlays.tsx,code:src/components/conversationMessages.ts,code:src/telegram/messageSender.ts | A:Conversation,openMediaViewer | S:活动会话由 Store 选择，视口命令只通过协调器提交。查看原图走缓存入口，保存使用独立命令。开发者模式中相册单图以自身消息为目标，共享区域按引用、底栏或说明归属选取消息，缺失时使用首条
 ConversationComposer.tsx[EU9L]: F:协调会话编辑器、回复编辑状态、附件、提及、发送和焦点恢复 | R:code:src/components/ComposerInput.tsx,code:src/store/telegramStore.drafts.ts,code:src/store/telegramStore.outbox.ts | A:composer,draft,reply,send,attachments,focus | S:草稿与回复目标按当前会话和话题隔离
 ConversationOverlays.tsx[EU8L]: F:承载会话中的搜索、跳转、置顶、选择、媒体和状态覆盖层，分发原生及浏览器消息菜单动作 | R:code:src/components/Conversation.tsx,code:src/store/globalSearchState.ts,code:src/store/chatMessageSearchState.ts,code:src/utils/clipboard.ts,code:src/contextMenu/nativeContextMenuBridge.ts | A:MessageActionMenu,search,jump,pin,selection,status | S:覆盖层不拥有会话或消息事实。COPY 只在开发者模式和原始读取入口均可用时显示，按目标 chatId 与消息 ID 复制原始 JSON，无需等待普通消息操作权限。
 ConversationPhoto.tsx[EP6S]: F:展示会话消息照片的预览、加载、失败和查看器入口 | R:code:src/media/photoPreview.ts,code:src/components/MediaViewer.tsx,code:src/media/photoSources.ts | A:photo,preview,loading,error,viewer | S:-
@@ -262,7 +262,7 @@ ViewerImage.tsx[EP4T]: F:渲染查看器中的可缩放图片和加载回退 | R
 VoiceWaveform.tsx[EP4T]: F:渲染语音消息波形和播放进度 | R:code:src/media/voiceWaveform.ts,code:src/components/AudioPlayer.tsx | A:waveform,voice,progress | S:-
 WindowChrome.tsx[EU4T]: F:提供桌面窗口标题栏、拖动和窗口操作外观 | R:code:src-tauri/src/window_placement.rs,code:src/app/App.tsx | A:chrome,drag,minimize,close | S:-
 chatManagement.css[SZ5S]: F:定义聊天管理面板、成员、权限和邀请样式 | R:code:src/components/ChatManagementDialog.tsx,code:src/components/ManagementSettingsPanel.tsx | A:management,member,dialog,form | S:使用语义主题 token
-conversationMessages.ts[EB6M]: F:组合会话消息列表的可见数据、分组和行模型 | R:code:src/components/Conversation.tsx,code:src/store/telegramStore.messages.ts,code:src/utils/messageGrouping.ts | A:messages,groups,rows,virtualization | S:行模型不拥有持久化事实
+conversationMessages.ts[EB6S]: F:投影会话发送者资料，解析转发来源和导航，生成回复预览、频道元数据和服务消息摘要 | R:code:src/components/Conversation.tsx,code:src/telegram/messageSender.ts,code:src/telegram/messageReplyTarget.ts,code:src/telegram/messageContent.ts | A:projectSenderChats,replyPreviewFor,forwardSourceFor,serviceTargetSummary,messageSummary,replySummary | S:缓存命中须核对聊天身份，缺页时用内嵌资料。局部引用优先，服务引用不能展示被屏蔽的内容
 messageMetadata.css[SZ3T]: F:定义消息元数据、时间、发送者和状态样式 | R:code:src/components/MessageMetadata.tsx | A:metadata,time,status | S:使用语义主题 token
 phoneCountries.ts[EI3T]: F:提供电话国家和区号选择数据 | R:code:src/components/PhoneNumberField.tsx | A:countries,dial-codes,locale | S:-
 searchMessagePresentation.ts[EA4T]: F:把搜索命中消息转换为摘要和高亮模型 | R:code:src/components/GlobalSearchView.tsx,code:src/utils/textHighlight.tsx | A:search,summary,highlight | S:-
@@ -350,6 +350,7 @@ videoPlayback.ts[EP7M]: F:在主窗口协调视频取源、播放意图、定位
 videoWindowBridge.ts[EP5T]: F:连接视频播放与原生窗口 | R:code:src-tauri/src/video_window.rs,code:src/components/VideoWindow.tsx | A:video,window,bridge | S:-
 viewerImages.ts[EP5S]: F:管理查看器图片列表和导航 | R:code:src/components/MediaViewer.tsx,code:src/media/imageViewport.ts | A:viewer,images,navigation | S:-
 voiceWaveform.ts[EP3T]: F:解析语音波形数据 | R:code:src/components/VoiceWaveform.tsx,code:src/media/audioPlayback.ts | A:voice,waveform | S:-
+nativeBlobs.ts[IP6T]: F:向发件箱和媒体上传提供原生账号查询、附件分块暂存、还原、字节编码及批次限额 | R:code:src-tauri/src/storage/blobs.rs,code:src/store/attachmentOutbox.ts,code:src/telegram/tauriMessageMediaService.ts,code:src/telegram/tdRequestBroker.ts | A:activeNativeAccount,persistNativeBlob,restoreNativeBlob,encodeBytes,ATTACHMENT_CHUNK_BYTES,MAX_ATTACHMENT_BATCH_BYTES | S:同一 Blob 仅复用匹配账号的暂存请求。还原文件核对大小后复用原记录，避免再次上传字节到原生存储
 
 ===/<repository>/src/notifications/===
 desktopNotifications.ts[IO6S]: F:向原生通知窗口提交含主题和路由的通知，解析点击事件与会话身份 | R:code:src-tauri/src/desktop_notification.rs,code:src/notifications/messageNotificationPolicy.ts | A:showDesktopNotification,listenForDesktopNotificationOpen,parseDesktopNotificationRoute | S:同一账号、会话和话题的新通知取消旧通知的迟到重试
@@ -372,7 +373,7 @@ shortcuts.ts[CU6S]: F:声明快捷键动作和默认绑定，解析按键事件�
 
 ===/<repository>/src/store/===
 accountMetadata.ts[PD7T]: F:维护白名单内的本机账号元数据并串行持久化、迁移旧记录与同步子窗口 | R:code:src-tauri/src/storage/metadata.rs,code:src/telegram/localReadState.ts | A:ACCOUNT_METADATA_KEYS,initializeAccountMetadata,writeAccountMetadata,flushAccountMetadata | S:持久化字段加载前忽略挂载写入，迟到跨窗重读不能覆盖本窗新编辑
-attachmentOutbox.ts[PD7M]: F:管理附件发件箱、文件指纹、持久化记录和可恢复的未发送批次 | R:code:src/store/nativeBlobs.ts,code:src/store/attachmentRecovery.ts,code:src/store/telegramStore.outboxController.ts | A:AttachmentOutboxStore,describeOutgoingAttachments,fingerprintOutgoingFile | S:发送与清理前需确认附件批次是否仍被持久草稿或队列引用
+attachmentOutbox.ts[PD7M]: F:按账号管理附件发件箱的指纹、存储配额、批次持久化、恢复与清理 | R:code:src/media/nativeBlobs.ts,code:src/store/attachmentRecovery.ts,code:src/store/telegramStore.outboxController.ts,code:src-tauri/src/storage/blobs.rs | A:AttachmentOutboxStore,describeOutgoingAttachments,fingerprintOutgoingFile,claimLegacy | S:仅认领有引用的无主旧批次。迁移先确认原生副本再删旧库记录。缩略图计入与上传共用的批次限额
 attachmentRecovery.ts[AR6T]: F:将可恢复附件批次放回所属会话编辑器，并在设置窗口与主窗口间传递恢复请求 | R:code:src/store/attachmentOutbox.ts,code:src/store/telegramStore.ts | A:restoreAttachmentBatch,requestAttachmentRecovery,listenForAttachmentRecovery | S:未发送状态只由主窗口修改，已被引用或账号已切换的批次拒绝恢复
 cacheProtection.ts[DP6T]: F:从账户、头像、会话和消息中的当前文件引用收集缓存保护路径 | R:code:src/store/telegramStore.cache.ts,code:src-tauri/src/storage.rs | A:protectedCachePaths | S:-
 chatMessageSearchState.ts[DD6T]: F:构建会话搜索状态和条件键，按消息身份合并分页结果 | R:code:src/store/telegramStore.search.ts,code:src/telegram/messageSearch.ts | A:emptyChatMessageSearch,chatMessageSearchInputKey,mergeChatMessageSearchPage | S:-
@@ -387,7 +388,6 @@ incomingMediaAlbums.ts[DM6S]: F:收集分散到达的入站相册成员并成批
 localUserBlocks.ts[PS6S]: F:持久化账号级屏蔽记录、遮罩与隐藏模式及展示别名 | R:code:src/store/accountMetadata.ts,code:src/utils/localBlockedMessages.ts | A:localUserBlocksStore,useLocalHiddenUserIds,nextAnimalIdentity | S:-
 mediaFileRestorer.ts[AP7M]: F:根据持久媒体身份协调消息文件恢复、共享查找与优先级 | R:code:src/store/messageFileIndex.ts,code:src/telegram/tauriMessageMediaService.ts | A:MediaFileRestorer | S:优先级调度为后台任务保留每四个中的一个位置
 messageFileIndex.ts[DP7S]: F:从消息正文、富媒体和缩略图维护文件到消息的反向索引 | R:code:src/telegram/messageFileState.ts,code:src/store/mediaFileRestorer.ts | A:MessageFileIndex | S:本地保留消息可在原生历史索引清除后继续接收对应文件更新
-nativeBlobs.ts[IP6T]: F:分块写入与恢复原生附件 Blob，并核对账号和大小 | R:code:src-tauri/src/storage/blobs.rs,code:src/store/attachmentOutbox.ts | A:persistNativeBlob,restoreNativeBlob,ATTACHMENT_CHUNK_BYTES,MAX_ATTACHMENT_BATCH_BYTES | S:-
 preferencesStore.ts[PC7M]: F:管理主题、通知、下载、动效和交互等应用偏好的默认值、迁移、持久化与订阅 | R:code:src/theme/theme.ts,code:src/backup/settingsBackup.ts | A:AppPreferences,preferencesStore,usePreferencesStore | S:设置备份对持久偏好另行应用白名单
 profileState.ts[DD6T]: F:定义资料目标、分页加载和错误状态，构造空资料状态 | R:code:src/store/telegramStore.profile.ts,code:src/components/ProfileDrawer.tsx | A:ProfileTarget,ProfileState,emptyProfileState | S:-
 sharedMediaIndex.ts[DP6S]: F:缓存会话共享媒体分页，合并更新并响应消息删除和缓存清理 | R:code:src/store/telegramStore.ts,code:src/components/SharedMediaBrowser.tsx | A:SharedMediaIndex,mergeSharedMediaMessages | S:-
@@ -405,11 +405,11 @@ telegramStore.profile.ts[AB6M]: F:协调资料缓存与刷新、成员分页、�
 telegramStore.search.ts[AB7M]: F:通过两项查询方法协调全局和会话消息搜索、分页与取消，维护侧栏查询 | R:code:src/store/globalSearchState.ts,code:src/store/chatMessageSearchState.ts,code:src/store/telegramStore.ts,code:src/telegram/tauriSearchService.ts | A:SearchController,SearchControllerOptions,createSearchController,commitInitialChatSearch | S:两种搜索独立失效。授权状态只读，写入限于搜索字段，仅当前会话搜索首屏成功时委托主 Store 提交结果
 telegramStore.selectors.ts[CD6T]: F:按文件夹成员关系、可见位次、置顶和过滤条件选择及排序会话 | R:code:src/store/telegramStore.ts,code:src/components/ChatSidebar.tsx | A:selectVisibleChats,groupChatsByFolder,isChatVisibleInFolder,compareChatsInFolder | S:成员身份和侧栏可见位置是独立状态
 telegramStore.session.ts[AI6T]: F:通过五个设备会话与隐私方法读取列表、终止会话和保存规则，仅向 Store 写入操作错误 | R:code:src/telegram/transport.ts,code:src/store/telegramStore.ts | A:SessionController,SessionControllerOptions,createSessionController | S:读取失败返回空列表并写入错误。成功读取保留旧错误，终止会话或保存规则成功才清除
-telegramStore.ts[AD9L]: F:构建 Telegram 主 Zustand Store，装配控制器，协调账号、传输事件、历史、媒体、发送和缓存 | R:code:src/store/telegramStore.types.ts,code:src/telegram/transport.ts,code:src/store/conversationHistory.ts,code:src/store/telegramStore.cache.ts,code:src/store/telegramStore.search.ts,code:src/store/telegramStore.profile.ts | A:createTelegramStore,telegramStore,useTelegramStore | S:账号切换与会话导航各自使相关请求失效。消息索引与订阅以已提交变更为准，普通淘汰不建立删除记录。会话搜索首屏成功时同次提交结果并清除全局操作错误，分页和取消保留错误
+telegramStore.ts[AD9L]: F:构建 Telegram 主 Zustand Store，装配控制器，协调账号、传输事件、历史、媒体、发送和缓存 | R:code:src/store/telegramStore.types.ts,code:src/telegram/transport.ts,code:src/store/conversationHistory.ts,code:src/store/telegramStore.cache.ts,code:src/store/telegramStore.search.ts,code:src/store/telegramStore.profile.ts,code:src/telegram/messageSender.ts,code:src/telegram/retainedMessages.ts | A:createTelegramStore,telegramStore,useTelegramStore,forwardMessages | S:账号切换与会话导航独立失效。消息索引与订阅以提交为准，普通淘汰不建删除记录。会话搜索首屏成功同时清除操作错误，分页和取消保留错误。转发仅合并相邻在线消息，保留媒体按副本发送，保留文本按原作者构造引用
 telegramStore.types.ts[CD7L]: F:定义根 Store 状态、发送上下文、缓存快照和消息变化订阅契约 | R:code:src/store/telegramStore.ts,code:src/telegram/types.ts | A:TelegramState,MessageChangeEvent,ConversationSendContext,HistoryState | S:-
 
 ===/<repository>/src/styles/===
-global.css[FU6L]: F:定义全局排版、响应式布局、消息、输入、覆盖层、子窗口和动效样式 | R:code:src/styles/themes.css,code:src/utils/motionTokens.ts,code:src/windows/mountWindow.tsx,code:src/components/MessageTextFlow.tsx,code:src/components/VideoPreview.tsx,code:src/components/RichMessageContent.tsx | A:@font-face,:root,prefers-reduced-motion,has-photo-caption | S:样式使用语义主题角色并保留滚动协调器所有权。视频外框独立预留占位，封面仅填充外框。富消息照片说明排除其内容对固有行内尺寸的贡献
+global.css[FU6L]: F:定义全局排版、响应式布局、消息、输入、覆盖层、子窗口和动效样式 | R:code:src/styles/themes.css,code:src/utils/motionTokens.ts,code:src/components/VideoPreview.tsx,code:src/components/RichMessageContent.tsx,code:src/components/EmojiAssetVisual.tsx,code:src/components/EmojiPicker.tsx | A:@font-face,:root,prefers-reduced-motion,has-photo-caption,emoji-asset-button | S:视频封面只填充预留外框，富消息照片说明不撑宽图片。贴纸按钮内可替换的预览和原图层不接收指针，避免按下期间换图丢失点击
 themes.css[FC6S]: F:为浅色和深色主题定义完整语义颜色与浏览器色彩方案 | R:code:src/theme/theme.ts,code:src/styles/global.css,code:scripts/verify-theme-contract.mjs | A:notgram-light,notgram-dark,data-theme | S:主题颜色值集中在此，组件通过语义变量消费
 
 ===/<repository>/src/telegram/===
@@ -455,12 +455,12 @@ syncRetryQueue.ts[CR5T]: F:按同步键去重调度可重试错误，支持取�
 tauriAccountStorage.ts[IP7T]: F:将账号和存储动作转成 Tauri IPC，并分块发送账号 UI 快照 | R:code:src-tauri/src/storage.rs,code:src/telegram/snapshotCache.ts | A:TauriAccountStorage,saveCachedSnapshot | S:分块写入异常需撤销原生暂存事务
 tauriForumTopicService.ts[IN7M]: F:同步话题列表、通知设置和分页历史，并执行论坛话题管理请求 | R:code:src/telegram/historyPager.ts,code:src/telegram/tdlibMapper.ts | A:TauriForumTopicService,applyForumTopicUpdate | S:响应以当前服务代际为准，历史游标按聊天和话题隔离
 tauriMentionService.ts[IN7S]: F:恢复文本提及所需的 TDLib 用户访问，按用户合并并发恢复 | R:code:src/telegram/tdlibRequests.ts,code:src/telegram/tauriTransport.ts | A:TauriMentionService | S:前端缓存可能比 TDLib 驻留更久，原生访问恢复不发布消息或改变历史窗口
-tauriMessageMediaService.ts[IN8L]: F:执行媒体发送、附件准备、文件下载、流租约和贴纸包相关 Telegram 请求 | R:code:src/telegram/fileDownloadQueue.ts,code:src/telegram/mediaCopy.ts,code:src/store/nativeBlobs.ts | A:TauriMessageMediaService,downloadFile,cacheFile,cancelFileDownload | S:回执和文件请求受会话代际与流所有者约束。迟到的旧下载失败不能移除同文件的新保存请求。
+tauriMessageMediaService.ts[IN8L]: F:适配消息与讨论线程请求、附件分组发送、下载和播放租约，管理贴纸目录及资源 | R:code:src/telegram/fileDownloadQueue.ts,code:src/telegram/mediaCopy.ts,code:src/media/nativeBlobs.ts,code:src/media/outgoingAttachments.ts,code:src/telegram/tdRequestBroker.ts | A:TauriMessageMediaService,sendFiles,downloadFile,cacheFile,cancelFileDownload,streamFile | S:附件和缩略图共用批次上限。分组准备后重查会话代际，说明只随首组发送。旧下载失败不能移除同文件的新保存请求，流租约须按所有者释放
 tauriProfileService.ts[IN7L]: F:加载当前账户和他人资料、联系人、群成员与提及候选，并处理资料更新 | R:code:src/telegram/tdlibMapper.ts,code:src/utils/mentionSuggestions.ts | A:TauriProfileService,PROFILE_MEMBER_PAGE_SIZE | S:提及候选可用近期消息发送者补齐隐藏成员场景
 tauriSearchService.ts[IN7M]: F:将全局消息、聊天内消息和共享媒体搜索转成 TDLib 请求与可分页领域结果 | R:code:src/telegram/messageSearch.ts,code:src/telegram/tdlibRequests.ts | A:TauriSearchService | S:全局搜索、会话搜索和媒体搜索各自保留对应游标语义
 tauriTransport.ts[IN9L]: F:持有桌面 TDLib 会话及缓存，调度更新、历史、领域服务和连接恢复后的下载 | R:code:src/telegram/tdRequestBroker.ts,code:src/telegram/tdUpdateStream.ts,code:src/telegram/tdUpdateRouter.ts,code:src/telegram/fileDownloadQueue.ts,code:src-tauri/src/proxy/recovery.rs | A:TauriTelegramTransport,connect,request | S:会话替换使旧异步结果失效，历史缓存缺失不能推断服务器删除。文件队列跟随 TDLib 和原生恢复状态，快切重连无需等连接徽标防抖。下载停滞唤醒同一个原生恢复协调器。
 tdFileStateCache.ts[IP6T]: F:按原生接收顺序维护有界文件状态，并将最新文件状态投影到返回对象 | R:code:src/telegram/tauriTransport.ts,code:src/telegram/tdlibMapper.ts | A:TdFileStateCache,observe,resolve | S:异步消息水合不能逆转原生文件状态接收顺序
-tdRequestBroker.ts[IN8M]: F:用 extra 关联 TDLib 请求响应，管理超时、取消及受控原生附件准备 | R:code:src/telegram/tauriTransport.ts,code:src/telegram/sendErrors.ts,code:src/store/nativeBlobs.ts | A:TdRequestBroker | S:发送超时或 IPC 传输失败保持结果未知
+tdRequestBroker.ts[IN8M]: F:用 extra 关联 TDLib 请求响应，管理超时、取消、原生选择文件和账号范围内的附件发送 | R:code:src/telegram/tauriTransport.ts,code:src/telegram/sendErrors.ts,code:src/media/nativeBlobs.ts | A:TdRequestBroker,request,requestPreparedPastedFiles,settle,rejectAll | S:粘贴附件先登记响应再调用原生命令，允许确认先于命令返回。发送超时或 IPC 传输失败保持结果未知
 tdSession.ts[IR4T]: F:提供 TDLib 会话被替换时的显式取消错误 | R:code:src/telegram/tauriMessageMediaService.ts,code:src/telegram/tauriTransport.ts | A:TdSessionSupersededError | S:会话取消不构成远端文件缺失证据
 tdUpdateRouter.ts[IM7M]: F:按原生更新类型分发授权、连接、会话、话题、消息和文件事件 | R:code:src/telegram/tauriTransport.ts,code:src/telegram/tdUpdateStream.ts | A:TdUpdateHandlers | S:-
 tdUpdateStream.ts[IM8S]: F:订阅原生唤醒信号并拉取有序 TDLib 批次，保存确认进度与关闭状态 | R:code:src-tauri/src/telegram/update_delivery.rs,code:src/telegram/tauriTransport.ts | A:NativeUpdateBatch | S:确认序号跟随已消费的批次，停止或释放后不继续拉取
@@ -472,6 +472,7 @@ tdlibValues.ts[CN3T]: F:从不可信结构读取对象、对象数组、标识�
 telegramLinks.ts[DN6S]: F:识别 Telegram 网页和 tg 协议链接并解析用户、邀请、Bot 和内部路由 | R:code:src/telegram/tauriTransport.ts,code:src/release/telegramLinkReceiver.ts | A:telegramInviteLink,telegramUrlDisplayText,telegramBotStartParameters | S:支持旧 Bot 启动链接参数分隔方式
 transport.ts[CN8M]: F:声明 Mock 与 Tauri 共享的授权、历史、会话治理、消息、媒体和事件接口 | R:code:src/telegram/types.ts,code:src/telegram/tauriTransport.ts,code:src/telegram/mockTransport.ts | A:TelegramTransport,TelegramEventListener | S:-
 types.ts[CD9L]: F:定义 Telegram 会话、身份、内容、事件、请求和快照领域类型 | R:code:src/telegram/transport.ts,code:src/telegram/tdlibMapper.ts,code:src/store/telegramStore.types.ts | A:Chat,Message,MessageContent,TelegramEvent,TelegramSnapshot,AuthorizationState | S:区分持久标识、临时发送身份和原生文件句柄
+messageSender.ts[DM6T]: F:为会话展示、通知和本地保留消息转发解析发送者的聊天身份与本地化名称 | R:code:src/telegram/types.ts,code:src/i18n/index.ts,code:src/components/conversationMessages.ts,code:src/store/telegramStore.ts,code:src/app/App.tsx | A:senderChatId,senderNameForMessage | S:出站消息优先用已知姓名。入站聊天身份去掉 chat: 前缀查标题，缺失时按私聊标题或通用称呼回退
 
 ===/<repository>/src/theme/===
 theme.ts[FC7S]: F:维护主题 ID、标签、颜色角色契约和 DOM 主题应用方式 | R:code:src/styles/themes.css,code:src/store/preferencesStore.ts,code:scripts/verify-theme-contract.mjs | A:THEME_IDS,THEME_DEFINITIONS,THEME_COLOR_TOKENS | S:同步写入 data-theme 和浏览器 color-scheme

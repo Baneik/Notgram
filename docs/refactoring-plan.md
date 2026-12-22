@@ -1,10 +1,10 @@
 # Notgram 重构与优化计划
 
-**状态**　阶段 B 进行中，已完成 B1 搜索试点和 B2 控制器接口收窄 · **审查基线**　`main@d4ff186`（`0.5.0-rc.5`）· **适用范围**　Windows 桌面客户端
+**状态**　阶段 B 进行中，B1、B2 已完成，B3 已迁移发送者名称和原生附件暂存 · **审查基线**　`main@d4ff186`（`0.5.0-rc.5`）· **适用范围**　Windows 桌面客户端
 
 优先降低一次业务变更需要理解和修改的模块数量。保留 React、Zustand、Tauri、TDLib 和现有多窗口架构，逐个划清业务规则、状态写入和资源释放的责任。以行为回归、依赖范围和真实交互成本衡量收益。
 
-**下一步执行 B3，先移除主 Store 对[会话展示模块](../src/components/conversationMessages.ts)的运行时依赖。** 迁移发送者名称规则时，复验回复预览与本地保留消息转发，同步删除[对应例外](../scripts/verify-import-boundaries.mjs)。滚动协调器和耐久数据迁移分别验收，避免与其他重构合并交付。
+**下一步继续 B3，移除本地已读与回执策略的 4 条[导入例外](../scripts/verify-import-boundaries.mjs)。** 按[本地已读模型](conversation-state-model.md)复验偏好切换、账号隔离和请求发出前的实时检查。滚动协调器和耐久数据迁移分别验收，避免与其他重构合并交付。
 
 ## 1. 起点与成果指标
 
@@ -79,7 +79,7 @@ P0 优先建立约束并缩小依赖面。P1 调整状态所有权和交互。P2
 
 `npm run imports:check` 先跑样例，再按 A1 范围检查源码。限制 `store` 到界面入口、`app`、`components`、`contextMenu`、`hooks`、`styles`、`windows` 及 `telegram` 到 `store` 的直接运行时依赖。按当前相对路径与 `/src/` 路径解析，覆盖再导出和动态加载，纯类型引用放行。两个受限目录中的计算路径须先明确目标。若引入路径别名，需同步更新检查器。此门禁不分析间接依赖。
 
-[例外清单](../scripts/verify-import-boundaries.mjs)逐条记录原因及 B3 退出任务。主 Store 转发本地保留消息时复用发送者名称规则 1 处，本地已读与回执策略使用偏好或账号元数据 4 处，原生附件暂存与账号查询 2 处。每条只允许原文件中的一条指定静态声明，迁移后同步删除，遗留例外会令检查失败。
+[例外清单](../scripts/verify-import-boundaries.mjs)逐条记录原因及 B3 退出任务。A2 登记 7 处，B3 已撤销主 Store 引用会话展示模块的 1 处和原生附件暂存与账号查询的 2 处。余下 4 处涉及本地已读与回执策略对偏好或账号元数据的访问。每条只允许原文件中的一条指定静态声明，迁移后同步删除，遗留例外会令检查失败。
 
 ### B · 缩小控制器接口与共享依赖（P0，依赖 A1）
 
@@ -90,7 +90,10 @@ P0 优先建立约束并缩小依赖面。P1 调整状态所有权和交互。P2
   - [x] [表情控制器](../src/store/telegramStore.emoji.ts)使用 7 个目录、贴纸和资源方法，只读授权与账号，写入表情修订、导出状态和操作错误。
   - [x] [设备会话控制器](../src/store/telegramStore.session.ts)使用 5 个设备与隐私方法，无需读取 Store，只能写入或清除操作错误。
   - [x] [发件箱控制器](../src/store/telegramStore.outboxController.ts)使用 4 个发送方法。读取账号、授权、连接、消息和队列，草稿仅查询键是否存在。写入范围限于队列、消息投影、缓存健康状态和操作错误。附件存储可单独注入读取和移除方法。
-- [ ] **B3　消除反向依赖。** 将 Store 和组件共同使用的发送者名称规则从 [conversationMessages.ts](../src/components/conversationMessages.ts) 移至共享消息模块。为原生附件存储明确基础设施归属，向本地已读逻辑提供所需偏好和元数据能力。逐项移除 A2 中对应例外。
+- [ ] **B3　消除反向依赖。** 逐项移除 A2 中对应例外。
+  - [x] [发送者名称](../src/telegram/messageSender.ts)供会话、回复预览、通知和本地保留消息转发共用。已知姓名优先于本人的本地化称呼，频道发送者按聊天身份解析。
+  - [x] [原生附件暂存](../src/media/nativeBlobs.ts)供附件发件箱、媒体服务和请求代理共用。同一文件的暂存结果按账号隔离，批次上限仍为 512 MiB，包含缩略图。保留原生命令、旧批次认领和存储格式。
+  - [ ] 为[本地已读状态](../src/telegram/localReadState.ts)和[传输包装器](../src/telegram/localReadTransport.ts)注入元数据读写、刷盘、偏好读取及订阅能力。[回执策略](../src/telegram/readReceiptPolicy.ts)在异步准备后仍须读取最新偏好，验证切换账号和断开时的写入与退订。
 - [ ] **B4　减少测试对内部字段的依赖。** 参考 [TdUpdateStream](../src/telegram/tdUpdateStream.ts) 的可注入桥接，为本轮触及的请求、时钟或事件源提供窄接口。先确认等价行为断言，再淘汰对应的私有字段访问。
 
 **阶段验收**　搜索测试仅提供两个查询方法即可构造控制器。覆盖快速切换条件、迟到结果、取消和分页去重。每个迁移后的控制器均可独立测试，Mock 与 Tauri 保持相同的对外契约。
@@ -154,6 +157,8 @@ npm test -- src/telegram/historyWindows.transport.test.ts src/telegram/tauriForu
 | B2 论坛 | `npm test -- src/store/telegramStore.forum.test.ts src/store/telegramStore.forumRead.test.ts src/store/forumUnreadState.test.ts src/telegram/tauriForumTopicService.test.ts`，`npm run test:e2e -- forum-topics.e2e.ts` | 末页探测、分页去重、权限、未读修正与话题草稿隔离 |
 | B2 表情 | `npm test -- src/store/telegramStore.emoji.test.ts src/store/telegramStore.emoji.preparation.test.ts src/store/telegramStore.emojiSending.test.ts src/telegram/stickers.test.ts`，`npm run test:e2e -- stickers.e2e.ts sticker-ready.e2e.ts sticker-export.e2e.ts` | 目录分批返回、预览恢复、贴纸包刷新与导出 |
 | B2 设备会话与发件箱 | `npm test -- src/store/telegramStore.session.test.ts src/store/telegramStore.outboxController.test.ts src/store/attachmentOutbox.test.ts`，`npm run test:e2e -- settings.e2e.ts:431 media-files.e2e.ts:5 media-files.e2e.ts:21 channel.e2e.ts:135` | 隐私规则与错误清除、离线重启、讨论区回复、附件重试和切换账号 |
+| B3 发送者 | `npm test -- src/components/conversationMessages.test.ts src/components/replyPreview.test.ts src/store/telegramStore.retained.test.ts src/telegram/retainedMessages.test.ts`，`npm run test:e2e -- conversation-navigation.e2e.ts:120 message-actions.e2e.ts:91 composer-context.e2e.ts:237 retained-history.e2e.ts` | 缓存内外的回复身份、跨聊天同 ID、转发引用和用户提及 |
+| B3 附件 | `npm test -- src/telegram/attachmentStaging.test.ts src/store/attachmentOutbox.test.ts src/telegram/tdRequestBroker.test.ts src/telegram/tauriTransport.test.ts src/media/outgoingAttachments.test.ts src/store/telegramStore.outboxController.test.ts`，`npm run test:e2e -- attachment-staging.e2e.ts media-files.e2e.ts:21 media-files.e2e.ts:54 media-files.e2e.ts:137 media-files.e2e.ts:204 media-files.e2e.ts:233 stickers.e2e.ts:105 stickers.e2e.ts:136 stickers.e2e.ts:165 sticker-export.e2e.ts:83` | 暂存复用、账号隔离、缩略图限额、离线重启、回复发送与贴纸点击 |
 | C 账号、历史、发送 | `npm test`，`npm run test:e2e -- accounts.e2e.ts recovery.e2e.ts history-gap.e2e.ts history-retention.e2e.ts forum-topics.e2e.ts` | 对照第 2 节检查身份、顺序与持久化 |
 | D 消息与样式 | `npm run test:e2e -- message-actions.e2e.ts channel-discussion.e2e.ts focus.e2e.ts`，`npm run theme:check`，`npm run motion:check`，`npm run test:e2e:visual` | 检查不同主题、窗口尺寸、讨论组目标和焦点 |
 | D4 视口 | `npm run test:e2e -- history-reading-stability.e2e.ts history-scroll.e2e.ts conversation-navigation.e2e.ts`，`npm run test:e2e:performance`，`npm run test:performance:switch` | 比较锚点偏移、输入延迟和切换耗时。生产构建的[冷会话测试](../tests/e2e/session-switch-performance.e2e.ts)需额外设置 `NOTGRAM_SWITCH_COLD_TEST=1` |
@@ -171,5 +176,8 @@ npm test -- src/telegram/historyWindows.transport.test.ts src/telegram/tauriForu
 | B1 | `a518368` → `b3c3749` | 搜索两组单测 19 项、Mock E2E 26 项通过。包含主 Store 的三组单测共 164 项通过，覆盖条件切换、取消后迟到响应、跨聊天分页去重及首屏提交时机 | 测试只提供两个查询方法。主 Store 对外动作和两套适配器契约保持不变 |
 | B2 资料 | `b3c3749` → `5e16ea8` | 资料两组单测 14 项通过。搜索与资料合计 33 项 Mock E2E 通过。8 个越界访问反例均被 TypeScript 拒绝。导入统计与 A1 一致。`npm run check` 通过，脚本 6 项、前端 2,010 项、Rust 194 项通过 | 原生恢复测试按 A1 配置忽略 1 项，仍有大分块及链接器提示。未跑全量 E2E、真实账号及升级验收。下一步处理论坛 |
 | B2 论坛、表情、设备会话与发件箱 | `4045096` → `4951811`、`9baa8a1`、`3195e84`、`fe15884` | 上表对应的 11 个单测文件由 139 项增至 149 项，全数通过。Mock E2E 64 项通过。TypeScript 拒绝 17 个越界样例。导入统计与 A1 一致。`npm run check` 通过，脚本 6 项、前端 2,020 项、Rust 194 项通过 | 原生恢复测试按 A1 配置忽略 1 项，仍有大分块及链接器提示。未跑全量 E2E、真实账号及升级验收。下一步执行 B3 |
+| B3 发送者与附件 | `bdd0187` → `87688d4`、`2cde4e0` | 例外从 7 条降至 4 条，重新注入已移除的 3 条导入均被拦截。按 A1 口径共 351 个文件，静态运行时 1,477、纯类型 335、动态 13。上表两组单测 91 和 200 项通过，Mock E2E 25 项通过。`npm run check` 通过，脚本 6 项、前端 2,028 项、Rust 194 项通过 | 原生恢复测试仍忽略 1 项，仍有大分块及链接器提示。附件的原生调用使用模拟桥接，未跑真实账号、升级及全量 E2E。下一步迁移本地已读与回执策略 |
+
+B3 验证时在 `bdd0187` 复现了 4 项既有失败。`b6a8a0b` 改为在已打开的菜单选择转发，并通过上滚继续暂停的历史恢复。`2cde4e0` 按空附件栏的实际拖放状态验证首个文件。`63171ed` 修复了贴纸预览切换时按下目标被移除导致的点击丢失，保留回复目标断言。
 
 **出现回归时**，停止继续迁移，保留复现用例，先用相同环境对照变更前的提交。未发布变更只回退受影响的独立改动，保护其他工作和用户数据。已发布版本遵循前向修复策略，使用更高版本交付修复，禁止降级覆盖数据或移动已发布标签。
