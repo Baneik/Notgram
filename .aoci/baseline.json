@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-20T00:33:55Z",
-  "updated_at": "2026-12-22T16:02:22Z",
+  "updated_at": "2026-12-22T16:28:31Z",
   "files": {
     ".env.example": {
       "role": "index",
@@ -47,9 +47,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "745631847e07e6d29b4cc68819f6387090be925db02b21574d591fe7522af3ab",
-      "size": 148190,
-      "normalized_sha256": "745631847e07e6d29b4cc68819f6387090be925db02b21574d591fe7522af3ab"
+      "sha256": "93ff76387ee9cd4c6d2622f95c2ca195a47877cf7adcce96b61c240b58ec9c8c",
+      "size": 148480,
+      "normalized_sha256": "93ff76387ee9cd4c6d2622f95c2ca195a47877cf7adcce96b61c240b58ec9c8c"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -131,9 +131,9 @@
     },
     "docs/refactoring-plan.md": {
       "role": "index",
-      "sha256": "cc8da55df87833bbd14ebd47a85399db7f833fcaae3c4c9150e8281b82d6a0bb",
-      "size": 55907,
-      "normalized_sha256": "cc8da55df87833bbd14ebd47a85399db7f833fcaae3c4c9150e8281b82d6a0bb"
+      "sha256": "e28cf470a5122f2f331d9ebfa7ba2c36efa02536f99cdeaa47db01e39424e8f5",
+      "size": 57412,
+      "normalized_sha256": "77f610f455a59ebe28a40aeda4a0908c65933936bd305d2588a301d640a7f58b"
     },
     "docs/release-versioning.md": {
       "role": "index",
@@ -2763,6 +2763,12 @@
       "size": 15533,
       "normalized_sha256": "1dc1ffdade7ac6b6ff9f7082619a0ea736d043310abf0ba1b1e10bcc883db0a7"
     },
+    "src/store/telegramStore.retry.test.ts": {
+      "role": "observe",
+      "sha256": "876a08c82cf6be0de478788dfbd1579096d5256106fb12157f012591ff34df55",
+      "size": 4439,
+      "normalized_sha256": "876a08c82cf6be0de478788dfbd1579096d5256106fb12157f012591ff34df55"
+    },
     "src/store/telegramStore.savedMessages.test.ts": {
       "role": "observe",
       "sha256": "2bf7b98085034f13d61136ae7a69f5377365df94130d79db310c9f28554b233a",
@@ -2819,9 +2825,9 @@
     },
     "src/store/telegramStore.ts": {
       "role": "index",
-      "sha256": "887dbf2a918f93732c827de7f51a80556a76b5a9dd96106118c259ef179dda17",
-      "size": 278399,
-      "normalized_sha256": "887dbf2a918f93732c827de7f51a80556a76b5a9dd96106118c259ef179dda17"
+      "sha256": "e0b15e5a4686b28beeb130de22751b393750113594abd19bececf3e5bda80be5",
+      "size": 278422,
+      "normalized_sha256": "e0b15e5a4686b28beeb130de22751b393750113594abd19bececf3e5bda80be5"
     },
     "src/store/telegramStore.types.ts": {
       "role": "index",

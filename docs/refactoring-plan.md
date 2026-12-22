@@ -4,7 +4,7 @@
 
 优先降低一次业务变更需要理解和修改的模块数量。保留 React、Zustand、Tauri、TDLib 和现有多窗口架构，逐个划清业务规则、状态写入和资源释放的责任。以行为回归、依赖范围和真实交互成本衡量收益。
 
-**下一步继续 C1，核对消息重试的账号归属。** 从 `retryMessage` 和仅剩该入口使用的 `messageLocation` 入手，检查同 ID 消息跨聊天回退、重试队列保存失败时的回滚、切换或退出后迟到的确认和错误。区分发件箱重新排队与 TDLib 重试。后续按历史、读取、媒体与发送逐域交接清理职责。保留 C3 的快照调度和 C5 的发送确认专项验收。
+**C1 消息重试已完成本轮核对。** `retryMessage` 现在只使用调用方明确的聊天，普通消息不再按消息 ID 扫描其他聊天。发件箱重试和 TDLib 原生重试分开处理，保存失败只回滚当前仍归属本次操作的队列，账号切换后的迟到结果不会写入新账号。下一步继续核对其余业务动作的账号归属，再按历史、读取、媒体与发送逐域交接清理职责。保留 C3 的快照调度和 C5 的发送确认专项验收。
 
 ## 1. 起点与成果指标
 
@@ -113,6 +113,7 @@ A2 登记的 7 条例外已在 B3 全部移除，包括发送者名称 1 条、�
   - [x] 表情回应、回应者分页和投票绑定原账号及聊天。覆盖切换失败、并发确认与回滚、未确认回应写入快照的风险，以及投票确认和刷新之间替换连接。
   - [x] 原始消息读取和机器人按钮回调绑定原账号、聊天与消息。覆盖连接替换、切换失败、讨论区同 ID、剪贴板等待焦点、键盘卸载和链接解析期间取消。
   - [x] 编辑、单条及批量删除绑定发起时的工作区与目标聊天。区分在线消息、本地保留副本和发件箱条目，覆盖权限变化、切换失败、连接替换、共享媒体和取消上传。
+  - [x] 消息重试绑定发起时的账号和聊天。普通消息只接受当前目标聊天内的失败消息，不再跨聊天按同一消息 ID 回退。发件箱重试独立于 TDLib `resendMessages`，发送中的条目不重复排队，队列持久化失败只回滚仍属于当前账号的更新，账号切换后的迟到确认和错误均被丢弃。
   - [ ] 核对其余业务动作的账号归属，再分域处理历史、读取、媒体与发送的清理交接。保留 C3 的快照调度和 C5 的发送确认专项验收。
 - [ ] **C2　统一身份构造。** 对普通聊天、话题、讨论线程分别定义目标及键转换。复用已验证的键格式，覆盖跨聊天同消息 ID、跨账号同聊天 ID、话题草稿和讨论组回复。持久化键需与旧数据往返兼容。
 - [ ] **C3　先提取独立规则。** 分别迁移聊天列表排序与确认、消息权限缓存、快照写入调度。每次只转移一个写入或清理责任。根 Store 保留动作入口、跨域编排和状态提交。
@@ -128,6 +129,7 @@ A2 登记的 7 条例外已在 B3 全部移除，包括发送者名称 1 条、�
 | 资源与创建者 | 切换或失效时谁负责释放 | 同账号网络恢复 |
 | --- | --- | --- |
 | Store 的账号登记、切换与初始化 | `selectAccountAndReconnect` 先推进账号代际，等待登记、草稿和快照。保存失败保留原连接。进入 `disconnect` 后包装器已退订，之后失败转离线并请求重载。选中成功后先清空旧工作区，再发布新身份。初始化结束前保持 `accountPending` | 保留账号、授权及工作区。单独的导航代际约束选中目标 |
+| Store 的消息重试 | 发件箱条目只在当前账号代际中从失败重排为排队，发送中的条目拒绝再次排队。普通消息重试必须命中调用方指定聊天内的失败出站消息。持久化失败回滚当前仍拥有的队列更新，账号切换后不提交旧错误或确认 | 发件箱按原账号继续排空。TDLib 原生 `resendMessages` 不由离线发件箱重复触发 |
 | Store 的私聊与群组、频道创建 | 切换或退出开始、清空工作区时释放两类等待标志。即使保存失败，也不恢复旧请求。迟到的成功和失败均返回 `undefined`，不改列表、选中目标或错误，不安排快照写入。已读包装器跳过旧连接的结果投影 | 保留请求。仅最新私聊结果可交给界面导航，群组和频道共用一个提交锁 |
 | [黑名单控制器](../src/store/telegramStore.blockedSenders.ts)的列表、屏蔽和解除屏蔽 | 切换或退出开始、清空工作区时取消列表和各发送者操作的提交资格，释放加载标志。即使保存失败，旧操作也返回 `false`，不再发起刷新。设置页等授权就绪后再读取，解除屏蔽按钮按账号、类型和 ID 隔离 | 保留在途请求。仅最新列表可提交，查询期间确认解除屏蔽的对象从结果中剔除。按类型区分同 ID 的用户和频道 |
 | Transport 的黑名单详情与缓存 | 更换连接后拒绝旧确认，在发起用户或聊天查询、写入用户缓存和交付名单前核对原连接。Mock 按账号隔离黑名单及内存快照，切换时恢复聊天标志，移除账号时清理 | 同步重置保留请求，不重发屏蔽操作。丢弃旧结果不撤销服务端已确认的更改 |
@@ -214,6 +216,7 @@ npm test -- src/telegram/historyWindows.transport.test.ts src/telegram/tauriForu
 | C 账号、历史、发送 | `npm test`，`npm run test:e2e -- accounts.e2e.ts recovery.e2e.ts history-gap.e2e.ts history-retention.e2e.ts forum-topics.e2e.ts` | 对照第 2 节检查身份、顺序与持久化 |
 | C1 原始消息与机器人按钮 | `npm test -- telegramStore.test.ts telegramStore.recovery.test.ts tauriTransport.test.ts tauriTransport.session.test.ts localReadHistory.test.ts channelDiscussion.test.ts clipboard.test.ts externalLinks.test.ts`，`npm run test:e2e -- accounts.e2e.ts recovery.e2e.ts settings.e2e.ts:598 chat-management.e2e.ts:262 chat-management.e2e.ts:328 channel-discussion.e2e.ts:451 message-lifecycle.e2e.ts` | 检查原生请求返回后更换连接、快照保存失败、同账号网络恢复、删除与同步订阅触发切换。验证两种复制入口、离开聊天、回调链接及同 ID 讨论区路由 |
 | C1 消息编辑与删除 | `npm test -- telegramStore.test.ts telegramStore.recovery.test.ts telegramStore.sendRecovery.test.ts tauriTransport.test.ts tauriTransport.session.test.ts mockTransport.contract.test.ts channelDiscussion.test.ts messageActionPermissions.test.ts telegramStore.retained.test.ts telegramStore.integrity.test.ts tauriTransport.integrity.test.ts telegramStore.batchDelete.test.ts messagePermissions.test.ts tauriTransport.mentions.test.ts sharedMediaIndex.test.ts telegramStore.outboxController.test.ts`，`npm run test:e2e -- accounts.e2e.ts recovery.e2e.ts message-actions.e2e.ts:6 message-actions.e2e.ts:408 channel-discussion.e2e.ts:451 message-multiselect.e2e.ts composer-context.e2e.ts media-files.e2e.ts:204 search-profile.e2e.ts:361 message-removal.e2e.ts` | 检查切换、退出及失败、重连、错目标回包、批量权限变化和本地移除。55 项基线使用同一浏览器命令去掉最后两个文件参数 |
+| C1 消息重试 | `6137c36` | 新增重试归属单测 4 项，覆盖跨聊天同 ID、发件箱保存失败回滚、发送中条目防重复排队，以及账号切换后 TDLib 重试迟到的成功和错误。`npm run check` 通过，脚本 6 项、前端 2,206 项、Rust 195 项通过。 | 未跑全量 E2E、真实账号、WebView2 和升级验收。下一步核对 C1 其余业务动作 |
 | D 消息与样式 | `npm run test:e2e -- message-actions.e2e.ts channel-discussion.e2e.ts focus.e2e.ts`，`npm run theme:check`，`npm run motion:check`，`npm run test:e2e:visual` | 检查不同主题、窗口尺寸、讨论组目标和焦点 |
 | D4 视口 | `npm run test:e2e -- history-reading-stability.e2e.ts history-scroll.e2e.ts conversation-navigation.e2e.ts`，`npm run test:e2e:performance`，`npm run test:performance:switch` | 比较锚点偏移、输入延迟和切换耗时。生产构建的[冷会话测试](../tests/e2e/session-switch-performance.e2e.ts)需额外设置 `NOTGRAM_SWITCH_COLD_TEST=1` |
 | 跨层或原生变更 | `npm run check`，按影响执行[原生冒烟](native-smoke.md)中的 Clean 与 Existing 场景 | `check` 仅检查 E2E 类型。真实 TDLib、WebView2、文件与窗口行为需原生证据 |
