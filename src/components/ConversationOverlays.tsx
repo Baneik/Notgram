@@ -156,13 +156,15 @@ export function MessageActionMenu({
   const canCopyRaw = developerMode && Boolean(onLoadRawMessage);
   const copyRaw = async () => {
     if (!canCopyRaw || !onLoadRawMessage) return;
+    const signal = telegramStore.getState().messageActionSignal;
     onClose();
+    if (signal.aborted) return;
     const raw = await onLoadRawMessage(message.chatId, message.id);
     if (!raw) return;
     try {
-      await writeClipboardText(raw);
+      await writeClipboardText(raw, signal);
     } catch {
-      telegramStore.setState({ operationError: translate("复制失败，请重试") });
+      if (!signal.aborted) telegramStore.setState({ operationError: translate("复制失败，请重试") });
     }
   };
   const copyItems: NativeContextMenuItem[] = [

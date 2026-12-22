@@ -51,16 +51,18 @@ export const readClipboardContent = async (): Promise<{ text: string; files: Fil
   return { text: await clipboard.readText(), files: [] };
 };
 
-export const writeClipboardText = async (text: string) => {
+export const writeClipboardText = async (text: string, signal?: AbortSignal) => {
   if (typeof document !== "undefined" && !document.hasFocus()) {
-    await waitForClipboardFocus();
+    await waitForClipboardFocus(signal);
   }
+  signal?.throwIfAborted();
   if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
     try {
       await navigator.clipboard.writeText(text);
       return;
     } catch {
       // Fall through for WebViews where the Clipboard API is exposed but denied.
+      signal?.throwIfAborted();
     }
   }
 

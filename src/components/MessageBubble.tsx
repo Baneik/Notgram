@@ -76,6 +76,7 @@ import { localMediaSource } from "../media/localMediaSource";
 import { MediaSpoiler } from "./Spoiler";
 import { MessageReactions } from "./MessageReactions";
 import { writeClipboardText } from "../utils/clipboard";
+import { telegramStore } from "../store/telegramStore";
 import { usePreferencesStore } from "../store/preferencesStore";
 import { visibleMessageReactions } from "../utils/localBlockedReactions";
 import { readMessageAttachment, startAttachmentDrag } from "../utils/attachmentDrag";
@@ -314,8 +315,9 @@ function MessageBubbleComponent({
     if (target?.closest("button, a, input, textarea, select, video, audio, [role='button']")) return;
     event.preventDefault();
     event.stopPropagation();
+    const signal = telegramStore.getState().messageActionSignal;
     void onLoadRawMessage(message.chatId, message.id)
-      .then((raw) => raw ? writeClipboardText(raw) : undefined)
+      .then((raw) => raw ? writeClipboardText(raw, signal) : undefined)
       .catch(() => undefined);
   }, [developerMode, message, onLoadRawMessage]);
   const isVisual = content.kind === "media" &&

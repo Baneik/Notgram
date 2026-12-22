@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { copyMessageContent, readClipboardContent, waitForClipboardFocus } from "./clipboard";
+import { copyMessageContent, readClipboardContent, waitForClipboardFocus, writeClipboardText } from "./clipboard";
 import type { Message } from "../telegram/types";
 import type { PhotoMessage } from "./mediaViewerModel";
 
@@ -103,6 +103,34 @@ describe("clipboard content", () => {
 });
 
 describe("clipboard focus handoff", () => {
+  it("checks cancellation after focus returns and before the browser write", async () => {
+    const writeText = vi.fn();
+    const controller = new AbortController();
+    const window = new EventTarget();
+    const document = Object.assign(new EventTarget(), { visibilityState: "visible", hasFocus: (): boolean => false });
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    vi.stubGlobal("window", window);
+    vi.stubGlobal("document", document);
+    const writing = writeClipboardText("old", controller.signal);
+    document.hasFocus = () => true;
+    window.dispatchEvent(new Event("focus"));
+    controller.abort();
+    await expect(writing).rejects.toMatchObject({ name: "AbortError" });
+    expect(writeText).not.toHaveBeenCalled();
+  });
+
+  it("does not retry through a textarea after a cancelled native write fails", async () => {
+    const controller = new AbortController();
+    const createElement = vi.fn();
+    vi.stubGlobal("document", { hasFocus: () => true, createElement });
+    vi.stubGlobal("navigator", { clipboard: { writeText: async () => {
+      controller.abort();
+      throw new Error("denied");
+    } } });
+    await expect(writeClipboardText("old", controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(createElement).not.toHaveBeenCalled();
+  });
+
   it("waits until the document is both visible and focused", async () => {
     const window = new EventTarget();
     const document = Object.assign(new EventTarget(), { visibilityState: "visible", hasFocus: (): boolean => false });
