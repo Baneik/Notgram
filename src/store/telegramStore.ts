@@ -294,24 +294,30 @@ export const createTelegramStore = (
     const pendingReactions = createPendingReactions();
     // Logout and workspace cleanup retire message actions even if the account ID
     // survives a failed transition. Network recovery keeps the same workspace.
-    let messageActionGeneration = 0;
+    let messageActions = new AbortController();
     const retireMessageActions = () => {
-      messageActionGeneration++;
+      messageActions.abort();
+      messageActions = new AbortController();
       messagePermissionCache.clear();
       messagePermissionRequests.clear();
       const messages = pendingReactions.confirmedMessages(get().messages);
       pendingReactions.reset();
-      return { messages };
+      return { messages, messageActionSignal: messageActions.signal };
     };
     const beginMessageAction = () => {
       if (accountTransition || get().authorization.kind !== "ready") return;
-      const generation = messageActionGeneration;
+      const signal = messageActions.signal;
       const accountId = get().activeAccountId;
-      return () => generation === messageActionGeneration && accountId === get().activeAccountId;
+      return () => !signal.aborted && accountId === get().activeAccountId;
     };
     const actionMessage = (chatId: string, messageId: string) => {
       const message = findIndexedMessage(get().messages.get(chatId) ?? [], messageId);
       return message && !message.isRemoving && !message.isLocallyDeleted ? message : undefined;
+    };
+    const beginMessageQuery = (chatId: string, messageId: string) => {
+      const isCurrent = beginMessageAction();
+      if (!isCurrent || !actionMessage(chatId, messageId)) return;
+      return () => isCurrent() && Boolean(actionMessage(chatId, messageId));
     };
     const messagePermissionKey = (chatId: string, messageId: string) =>
       `${accountGeneration}:${get().activeAccountId}:${chatId}:${messageId}`;
@@ -1295,6 +1301,7 @@ export const createTelegramStore = (
         chatAdministratorLabels: new Map(),
         chatListReady: false,
         chatLists: new Map(),
+        messageActionSignal: messageActions.signal,
         messages: new Map(),
         sponsoredMessages: new Map(),
         removingMessages: new Map(),
@@ -3107,6 +3114,7 @@ export const createTelegramStore = (
       chatAdministratorLabels: new Map(),
       chatListReady: false,
       chatLists: new Map(),
+      messageActionSignal: messageActions.signal,
       messages: new Map(),
       sponsoredMessages: new Map(),
       subscribeMessageChanges: (listener) => {
@@ -4304,16 +4312,19 @@ export const createTelegramStore = (
       },
 
       loadRawMessage: async (chatId, messageId) => {
+        const isCurrent = beginMessageQuery(chatId, messageId);
+        if (!isCurrent) return undefined;
         try {
-          const raw = await transport.getRawMessage(chatId, messageId);
+          const raw = await transport.getRawMessage(chatId, messageId, messageActions.signal);
+          if (!isCurrent()) return undefined;
           if (!raw) {
             set({ operationError: translate("找不到原始消息") });
             return undefined;
           }
           set({ operationError: undefined });
-          return raw;
+          return isCurrent() ? raw : undefined;
         } catch (error) {
-          set({ operationError: errorMessage(error, translate("无法读取原始消息")) });
+          if (isCurrent()) set({ operationError: errorMessage(error, translate("无法读取原始消息")) });
           return undefined;
         }
       },
@@ -4739,15 +4750,17 @@ export const createTelegramStore = (
         catch { return []; }
       },
 
-      getCallbackQueryAnswer: async (messageId, data, preferredChatId) => {
-        const location = messageLocation(messageId, preferredChatId ?? get().activeChatId);
-        if (!location) return undefined;
+      getCallbackQueryAnswer: async (messageId, data, chatId = get().activeChatId) => {
+        if (!chatId) return undefined;
+        const isCurrent = beginMessageQuery(chatId, messageId);
+        if (!isCurrent) return undefined;
         try {
-          const answer = await transport.getCallbackQueryAnswer(location.chatId, messageId, data);
+          const answer = await transport.getCallbackQueryAnswer(chatId, messageId, data);
+          if (!isCurrent()) return undefined;
           set({ operationError: undefined });
-          return answer;
+          return isCurrent() ? answer : undefined;
         } catch (error) {
-          set({ operationError: errorMessage(error, translate("无法处理机器人操作")) });
+          if (isCurrent()) set({ operationError: errorMessage(error, translate("无法处理机器人操作")) });
           return undefined;
         }
       },

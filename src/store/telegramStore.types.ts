@@ -268,6 +268,7 @@ export interface TelegramState {
     force?: boolean,
     signal?: AbortSignal,
   ) => Promise<MessagePermissions | undefined>;
+  readonly messageActionSignal: AbortSignal;
   loadRawMessage: (chatId: string, messageId: string) => Promise<string | undefined>;
   searchChatMessages: (input: ChatMessageSearchInput) => Promise<void>;
   loadMoreChatMessages: () => Promise<void>;

@@ -296,6 +296,133 @@ describe("account switch recovery", () => {
     return { promise, resolve, reject };
   };
 
+  describe("raw messages and bot callbacks", () => {
+    const chatId = "chat-product";
+    const id = "before-sleep";
+    const answer = { text: "Page", showAlert: true, url: "https://example.org" };
+
+    it.each(["switched", "save failed", "disconnect failed", "logout failed", "closed"])(
+      "retires old answers, missing results and failures on %s", async outcome => {
+        const { store, transport, disconnect } = await setup();
+        const raw = deferred<string>();
+        const empty = deferred<undefined>();
+        const callback = deferred<typeof answer>();
+        const failure = deferred<never>();
+        const read = vi.spyOn(transport, "getRawMessage")
+          .mockReturnValueOnce(raw.promise).mockReturnValueOnce(failure.promise).mockReturnValueOnce(empty.promise);
+        const press = vi.spyOn(transport, "getCallbackQueryAnswer")
+          .mockReturnValueOnce(callback.promise).mockReturnValueOnce(failure.promise);
+        const state = store.getState();
+        const query = () => Promise.all([
+          state.loadRawMessage(chatId, id), state.getCallbackQueryAnswer(id, "page", chatId),
+        ]);
+        const success = query();
+        const failed = query();
+        const missing = state.loadRawMessage(chatId, id);
+        if (outcome === "save failed") vi.spyOn(transport, "saveCachedSnapshot").mockRejectedValueOnce(new Error(outcome));
+        if (outcome === "disconnect failed") disconnect.mockRejectedValueOnce(new Error(outcome));
+        if (outcome === "logout failed") vi.spyOn(transport, "logOut").mockRejectedValueOnce(new Error(outcome));
+        if (outcome === "closed") transport.events!({ type: "authorization.changed", state: { kind: "closed" } });
+        const switching = outcome === "closed" ? false : outcome === "logout failed"
+          ? state.logOutCurrentAccount() : state.switchAccount("secondary");
+        const during = query();
+        expect(state.messageActionSignal.aborted).toBe(true);
+        expect(read).toHaveBeenCalledWith(chatId, id, state.messageActionSignal);
+        expect(await switching).toBe(outcome === "switched");
+        store.setState({ operationError: "current" });
+        raw.resolve("old");
+        callback.resolve(answer);
+        await expect(success).resolves.toEqual([undefined, undefined]);
+        expect(store.getState().operationError).toBe("current");
+        failure.reject(new Error("late"));
+        empty.resolve(undefined);
+        await expect(failed).resolves.toEqual([undefined, undefined]);
+        await expect(missing).resolves.toBeUndefined();
+        await expect(during).resolves.toEqual([undefined, undefined]);
+        expect(store.getState().operationError).toBe("current");
+        expect(read).toHaveBeenCalledTimes(3);
+        expect(press).toHaveBeenCalledTimes(2);
+        if (outcome === "switched" || outcome === "save failed" || outcome === "logout failed") {
+          const current = store.getState().messageActionSignal;
+          expect(current.aborted).toBe(false);
+          read.mockResolvedValueOnce("fresh");
+          press.mockResolvedValueOnce(answer);
+          await expect(query()).resolves.toEqual(["fresh", answer]);
+          expect(read).toHaveBeenLastCalledWith(chatId, id, current);
+        }
+      },
+    );
+
+    it("routes a discussion button and raw lookup by chat even when the post shares its ID", async () => {
+      const { store, transport } = await setup();
+      const comment = { ...message(id), chatId: "linked-group", messageThreadId: "root" };
+      transport.events!({ type: "message.upsert", message: comment });
+      const state = store.getState();
+      const read = vi.spyOn(transport, "getRawMessage").mockResolvedValue("comment");
+      const press = vi.spyOn(transport, "getCallbackQueryAnswer").mockResolvedValue(answer);
+      await expect(state.getCallbackQueryAnswer(id, "page", "missing")).resolves.toBeUndefined();
+      await expect(state.loadRawMessage("missing", id)).resolves.toBeUndefined();
+      await expect(state.getCallbackQueryAnswer(id, "page", comment.chatId)).resolves.toEqual(answer);
+      await expect(state.loadRawMessage(comment.chatId, id)).resolves.toBe("comment");
+      expect(press).toHaveBeenCalledExactlyOnceWith(comment.chatId, id, "page");
+      expect(read).toHaveBeenCalledExactlyOnceWith(comment.chatId, id, expect.any(AbortSignal));
+      await state.getCallbackQueryAnswer(id, "active");
+      expect(press).toHaveBeenLastCalledWith(chatId, id, "active");
+    });
+
+    it("discards results when the original message is deleted", async () => {
+      const { store, transport } = await setup();
+      const state = store.getState();
+      vi.spyOn(transport, "getRawMessage").mockResolvedValue("removed");
+      vi.spyOn(transport, "getCallbackQueryAnswer").mockResolvedValue(answer);
+      const pending = Promise.all([state.loadRawMessage(chatId, id), state.getCallbackQueryAnswer(id, "page", chatId)]);
+      transport.events!({ type: "message.remove", chatId, messageId: id, immediate: true, permanent: true });
+      store.setState({ operationError: "current" });
+      await expect(pending).resolves.toEqual([undefined, undefined]);
+      expect(store.getState().operationError).toBe("current");
+    });
+
+    it.each(["raw", "callback"])("rechecks a %s result if clearing the error starts a switch", async action => {
+      const { store, transport } = await setup();
+      vi.spyOn(transport, "getRawMessage").mockResolvedValue("old");
+      vi.spyOn(transport, "getCallbackQueryAnswer").mockResolvedValue(answer);
+      store.setState({ operationError: "previous" });
+      let switching: Promise<boolean> | undefined;
+      const unsubscribe = store.subscribe(state => {
+        if (state.operationError) return;
+        unsubscribe();
+        switching = state.switchAccount("secondary");
+      });
+      const state = store.getState();
+      await expect(action === "raw" ? state.loadRawMessage(chatId, id) : state.getCallbackQueryAnswer(id, "page", chatId))
+        .resolves.toBeUndefined();
+      expect(await switching).toBe(true);
+    });
+
+    it("reports current errors and keeps requests through same-account network recovery", async () => {
+      const { store, transport } = await setup();
+      const state = store.getState();
+      const read = vi.spyOn(transport, "getRawMessage").mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new Error("raw unavailable")).mockResolvedValueOnce("current");
+      const press = vi.spyOn(transport, "getCallbackQueryAnswer")
+        .mockRejectedValueOnce(new Error("callback unavailable")).mockResolvedValueOnce(answer);
+      await expect(state.loadRawMessage(chatId, id)).resolves.toBeUndefined();
+      expect(store.getState().operationError).toBeTruthy();
+      await state.loadRawMessage(chatId, id);
+      expect(store.getState().operationError).toBe("raw unavailable");
+      await state.getCallbackQueryAnswer(id, "page", chatId);
+      expect(store.getState().operationError).toBe("callback unavailable");
+      const pending = Promise.all([state.loadRawMessage(chatId, id), state.getCallbackQueryAnswer(id, "page", chatId)]);
+      transport.setConnectionStatus("waitingForNetwork");
+      transport.setConnectionStatus("online");
+      transport.events!({ type: "sync.required" });
+      await expect(pending).resolves.toEqual(["current", answer]);
+      expect(store.getState().operationError).toBeUndefined();
+      expect(read).toHaveBeenCalledTimes(3);
+      expect(press).toHaveBeenCalledTimes(2);
+    });
+  });
+
   describe("reactions and poll votes", () => {
     const chatId = "chat-product";
     const id = "before-sleep";
