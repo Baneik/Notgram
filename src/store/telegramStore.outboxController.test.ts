@@ -1,12 +1,16 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { RetryableSendError, TdRequestError } from "../telegram/sendErrors";
-import { attachmentOutbox } from "./attachmentOutbox";
-import type { QueuedOutgoingMessage } from "../telegram/types";
+import { describeOutgoingAttachments } from "./attachmentOutbox";
+import type { OutgoingAttachment, QueuedOutgoingMessage } from "../telegram/types";
 import {
   createOutboxController,
   type OutboxControllerOptions,
 } from "./telegramStore.outboxController";
-import type { TelegramState } from "./telegramStore.types";
+
+type OutboxTransport = OutboxControllerOptions["transport"];
+type AttachmentStore = NonNullable<OutboxControllerOptions["attachmentStore"]>;
+type ReadState = ReturnType<OutboxControllerOptions["get"]>;
+type Patch = Parameters<OutboxControllerOptions["set"]>[0];
 
 const item = (id: string): QueuedOutgoingMessage => ({
   id,
@@ -16,51 +20,77 @@ const item = (id: string): QueuedOutgoingMessage => ({
   status: "queued",
 });
 
-interface HarnessState extends Record<string, unknown> {
-  authorization: { kind: "ready" };
-  connectionStatus: "online" | "offline";
-  currentUserId: string;
-  drafts: Map<string, unknown>;
-  messages: Map<string, unknown>;
-  outbox: QueuedOutgoingMessage[];
-  operationError?: string;
-  cacheHealth: "healthy" | "invalid";
-}
-
 const createHarness = () => {
-  let state: HarnessState = {
-    authorization: { kind: "ready" as const },
-    connectionStatus: "online" as const,
+  let state: ReadState & Pick<Patch, "cacheHealth" | "operationError"> = {
+    activeAccountId: "account-1",
+    accountPending: false,
+    authorization: { kind: "ready" },
+    connectionStatus: "online",
     currentUserId: "user-1",
-    drafts: new Map<string, unknown>(),
-    messages: new Map<string, unknown>(),
-    outbox: [] as QueuedOutgoingMessage[],
-    operationError: undefined as string | undefined,
-    cacheHealth: "healthy" as const,
+    drafts: new Map(),
+    messages: new Map(),
+    outbox: [],
+    cacheHealth: "healthy",
   };
-  const set = ((patch: Partial<TelegramState> | ((value: TelegramState) => Partial<TelegramState>)) => {
-    const next = typeof patch === "function" ? patch(state as unknown as TelegramState) : patch;
-    state = { ...state, ...next } as HarnessState;
-  }) as OutboxControllerOptions["set"];
   const transport = {
-    sendMessage: vi.fn().mockResolvedValue(undefined),
-    sendFiles: vi.fn().mockResolvedValue(true),
-    clearCachedSnapshot: vi.fn().mockResolvedValue(undefined),
-  } as unknown as OutboxControllerOptions["transport"];
-  const flushCachedSnapshot = vi.fn().mockResolvedValue(undefined);
+    sendMessage: vi.fn<OutboxTransport["sendMessage"]>().mockResolvedValue(undefined),
+    sendFiles: vi.fn<OutboxTransport["sendFiles"]>().mockResolvedValue(true),
+    sendSticker: vi.fn<OutboxTransport["sendSticker"]>().mockResolvedValue(undefined),
+    sendAnimation: vi.fn<OutboxTransport["sendAnimation"]>().mockResolvedValue(undefined),
+  };
+  const attachmentStore = {
+    get: vi.fn<AttachmentStore["get"]>(),
+    remove: vi.fn<AttachmentStore["remove"]>().mockResolvedValue(undefined),
+  };
+  const flushCachedSnapshot = vi.fn<OutboxControllerOptions["flushCachedSnapshot"]>().mockResolvedValue(undefined);
+  const flushLocalState = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
   const controller = createOutboxController({
     transport,
-    get: () => state as unknown as TelegramState,
-    set,
+    attachmentStore,
+    get: () => state,
+    set: patch => { state = { ...state, ...patch }; },
     flushCachedSnapshot,
+    flushLocalState,
     topicKey: (chatId, topicId) => topicId ? `${chatId}:topic:${topicId}` : chatId,
     onError: (error, fallback) => error instanceof Error ? error.message : fallback,
   });
-  return { controller, transport, flushCachedSnapshot, getState: () => state, set };
+  const updateInputs = (inputs: Partial<ReadState>) => { state = { ...state, ...inputs }; };
+  return { controller, transport, attachmentStore, flushCachedSnapshot, flushLocalState, getState: () => state, updateInputs };
 };
 
 describe("telegram store outbox controller", () => {
-  afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("limits sends and separates account and draft reads from queue updates", () => {
+    expectTypeOf<keyof OutboxTransport>().toEqualTypeOf<"sendMessage" | "sendFiles" | "sendSticker" | "sendAnimation">();
+    expectTypeOf<keyof ReadState>().toEqualTypeOf<
+      "activeAccountId" | "accountPending" | "authorization" | "connectionStatus" | "currentUserId" | "messages" | "drafts" | "outbox"
+    >();
+    expectTypeOf<keyof Patch>().toEqualTypeOf<"messages" | "outbox" | "cacheHealth" | "operationError">();
+  });
+
+  it("waits for the active account and preserves a newer draft in the same topic", async () => {
+    const { controller, transport, updateInputs } = createHarness();
+    controller.setOutbox([{ ...item("queued"), topicId: "topic-1" }]);
+    updateInputs({ accountPending: true });
+    await controller.flushOutbox();
+    expect(transport.sendMessage).not.toHaveBeenCalled();
+    updateInputs({ accountPending: false, drafts: new Map([["chat-1:topic:topic-1", true]]) });
+    await controller.flushOutbox();
+    expect(transport.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ topicId: "topic-1", clearDraft: false }));
+  });
+
+  it.each(["sticker", "animation"] as const)("drains a queued %s through local persistence", async kind => {
+    const { controller, transport, flushLocalState, flushCachedSnapshot } = createHarness();
+    const asset = { id: "asset", kind, fileId: 1, fileName: "asset.webp" };
+    controller.setOutbox([{ ...item("emoji"), kind: "emoji", emojiAsset: asset, topicId: "topic-1" }]);
+    await controller.flushOutbox();
+    const send = kind === "sticker" ? transport.sendSticker : transport.sendAnimation;
+    expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ asset, topicId: "topic-1" }));
+    expect(flushLocalState).toHaveBeenCalledTimes(2);
+    expect(flushCachedSnapshot).not.toHaveBeenCalled();
+  });
+
   it("preserves the no-clear-draft contract when a discussion reply is replayed", async () => {
     const harness = createHarness();
     harness.controller.setOutbox([{ ...item("thread-reply"), discussionThreadId: "root", replyToMessageId: "comment", clearDraft: false }]);
@@ -72,7 +102,8 @@ describe("telegram store outbox controller", () => {
     harness.controller.setOutbox([item("unsent")]);
     harness.flushCachedSnapshot.mockRejectedValueOnce(new Error("disk full"));
     expect(await harness.controller.persistOutboxState()).toBe(false);
-    expect(harness.transport.clearCachedSnapshot).not.toHaveBeenCalled();
+    expect(harness.flushCachedSnapshot).toHaveBeenCalledTimes(1);
+    expect(harness.getState().cacheHealth).toBe("invalid");
     expect(harness.getState().outbox).toEqual([item("unsent")]);
   });
   it("keeps the rendered message projection in sync with queue state", () => {
@@ -135,7 +166,7 @@ describe("telegram store outbox controller", () => {
     vi.useFakeTimers();
     const harness = createHarness();
     harness.controller.setOutbox([item("one"), item("two")]);
-    vi.mocked(harness.transport.sendMessage).mockRejectedValueOnce(new RetryableSendError(new Error("temporary"), 5_000));
+    harness.transport.sendMessage.mockRejectedValueOnce(new RetryableSendError(new Error("temporary"), 5_000));
     await harness.controller.flushOutbox();
     expect(harness.getState().outbox[0]).toMatchObject({ status: "queued", retryAttempt: 1 });
     await vi.advanceTimersByTimeAsync(4_999);
@@ -149,14 +180,14 @@ describe("telegram store outbox controller", () => {
     vi.useFakeTimers();
     const harness = createHarness();
     harness.controller.setOutbox([item("one"), item("two"), { ...item("other"), chatId: "chat-2" }]);
-    vi.mocked(harness.transport.sendMessage).mockRejectedValueOnce(new RetryableSendError(new Error("flood"), 60_000));
+    harness.transport.sendMessage.mockRejectedValueOnce(new RetryableSendError(new Error("flood"), 60_000));
     await harness.controller.flushOutbox();
     expect(harness.transport.sendMessage).toHaveBeenCalledTimes(2);
     expect(harness.transport.sendMessage).toHaveBeenLastCalledWith(expect.objectContaining({ chatId: "chat-2" }));
-    harness.set({ connectionStatus: "offline" });
+    harness.updateInputs({ connectionStatus: "offline" });
     await vi.advanceTimersByTimeAsync(60_000);
     expect(harness.transport.sendMessage).toHaveBeenCalledTimes(2);
-    harness.set({ connectionStatus: "online" });
+    harness.updateInputs({ connectionStatus: "online" });
     await harness.controller.flushOutbox();
     expect(harness.getState().outbox).toEqual([]);
   });
@@ -166,7 +197,7 @@ describe("telegram store outbox controller", () => {
       vi.useFakeTimers();
       const harness = createHarness();
       harness.controller.setOutbox([item("one")]);
-      vi.mocked(harness.transport.sendMessage).mockRejectedValueOnce(error);
+      harness.transport.sendMessage.mockRejectedValueOnce(error);
       await harness.controller.flushOutbox();
       await vi.advanceTimersByTimeAsync(180_000);
       await harness.controller.flushOutbox();
@@ -180,7 +211,7 @@ describe("telegram store outbox controller", () => {
     const harness = createHarness();
     harness.controller.setOutbox([item("one")]);
     let reject!: (error: Error) => void;
-    vi.mocked(harness.transport.sendMessage).mockImplementationOnce(() => new Promise((_, r) => { reject = r; }));
+    harness.transport.sendMessage.mockImplementationOnce(() => new Promise((_, r) => { reject = r; }));
     const old = harness.controller.flushOutbox();
     await vi.advanceTimersByTimeAsync(0);
     harness.controller.resetOutbox();
@@ -193,23 +224,45 @@ describe("telegram store outbox controller", () => {
     expect(harness.transport.sendMessage).toHaveBeenCalledTimes(2);
   });
 
+  it("discards an attachment lookup that completes after an account switch", async () => {
+    const { controller, attachmentStore, transport, updateInputs, getState } = createHarness();
+    const attachments: OutgoingAttachment[] = [{ file: new File(["a"], "a"), kind: "document" }];
+    const metadata = await describeOutgoingAttachments("files", attachments);
+    attachmentStore.get.mockImplementationOnce(async () => {
+      controller.resetOutbox();
+      updateInputs({ activeAccountId: "account-2" });
+      controller.setOutbox([item("files")]);
+      return { attachments, metadata };
+    });
+    controller.setOutbox([{ ...item("files"), attachments: metadata }]);
+    await controller.flushOutbox();
+    expect(attachmentStore.get).toHaveBeenCalledExactlyOnceWith("files", "account-1");
+    expect(transport.sendFiles).not.toHaveBeenCalled();
+    expect(attachmentStore.remove).not.toHaveBeenCalled();
+    expect(getState().outbox).toEqual([item("files")]);
+  });
+
   it("retries only unaccepted attachment groups and consumes the caption once", async () => {
     vi.useFakeTimers();
     const harness = createHarness();
-    const attachments = [{ file: { name: "a" } }, { file: { name: "b" } }] as never;
-    const metadata = [{ storageId: "a" }, { storageId: "b" }] as never;
-    vi.spyOn(attachmentOutbox, "get").mockResolvedValue({ attachments, metadata } as never);
-    vi.spyOn(attachmentOutbox, "remove").mockResolvedValue(undefined);
+    const attachments: OutgoingAttachment[] = ["a", "b"].map(name => ({
+      file: new File([name], name), kind: "document",
+    }));
+    const metadata = await describeOutgoingAttachments("files", attachments);
+    harness.attachmentStore.get.mockResolvedValue({ attachments, metadata });
     harness.controller.setOutbox([{ ...item("files"), attachments: metadata, caption: "caption", replyToMessageId: "reply", topicId: "topic" }]);
-    vi.mocked(harness.transport.sendFiles).mockImplementationOnce(async input => {
+    harness.transport.sendFiles.mockImplementationOnce(async input => {
       await input.onGroupAccepted?.([input.attachments[0]]);
       throw new RetryableSendError(new Error("temporary"), 5_000);
     });
     await harness.controller.flushOutbox();
-    expect(harness.getState().outbox[0]).toMatchObject({ acceptedAttachmentIds: ["a"], caption: undefined });
+    expect(harness.getState().outbox[0]).toMatchObject({ acceptedAttachmentIds: [metadata[0].storageId], caption: undefined });
+    expect(harness.attachmentStore.remove).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(5_000);
+    expect(harness.attachmentStore.get).toHaveBeenLastCalledWith("files", "account-1");
+    expect(harness.attachmentStore.remove).toHaveBeenCalledExactlyOnceWith("files", "account-1");
     expect(harness.transport.sendFiles).toHaveBeenLastCalledWith(expect.objectContaining({
-      attachments: [{ file: { name: "b" } }], caption: undefined, replyToMessageId: "reply", topicId: "topic",
+      attachments: [attachments[1]], caption: undefined, replyToMessageId: "reply", topicId: "topic",
     }));
     expect(harness.getState().outbox).toEqual([]);
   });

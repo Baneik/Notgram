@@ -11,9 +11,20 @@ export const outboxRetryState = (error: RetryableSendError, previousAttempt = 0)
   retryAt: Date.now() + Math.max(error.retryAfterMs, Math.min(5_000 * 2 ** Math.min(previousAttempt, 4), 60_000)),
 });
 
-type StoreSetter = (
-  patch: Partial<TelegramState> | ((state: TelegramState) => Partial<TelegramState>),
-) => void;
+type OutboxReadState = Readonly<Pick<
+  TelegramState,
+  | "activeAccountId"
+  | "accountPending"
+  | "authorization"
+  | "connectionStatus"
+  | "currentUserId"
+  | "messages"
+> & {
+  drafts: Pick<TelegramState["drafts"], "has">;
+  outbox: readonly QueuedOutgoingMessage[];
+}>;
+
+type OutboxPatch = Partial<Pick<TelegramState, "outbox" | "messages" | "operationError" | "cacheHealth">>;
 
 export interface OutboxController {
   setOutbox: (outbox: QueuedOutgoingMessage[]) => void;
@@ -23,9 +34,10 @@ export interface OutboxController {
 }
 
 export interface OutboxControllerOptions {
-  transport: TelegramTransport;
-  get: () => TelegramState;
-  set: StoreSetter;
+  transport: Pick<TelegramTransport, "sendMessage" | "sendFiles" | "sendSticker" | "sendAnimation">;
+  attachmentStore?: Pick<typeof attachmentOutbox, "get" | "remove">;
+  get: () => OutboxReadState;
+  set: (patch: OutboxPatch) => void;
   flushCachedSnapshot: () => Promise<void>;
   flushLocalState?: () => Promise<void>;
   topicKey: (chatId: string, topicId?: string) => string;
@@ -39,6 +51,7 @@ export interface OutboxControllerOptions {
  */
 export const createOutboxController = ({
   transport,
+  attachmentStore = attachmentOutbox,
   get,
   set,
   flushCachedSnapshot,
@@ -127,7 +140,7 @@ export const createOutboxController = ({
             if (item.emojiAsset.kind === "sticker") await transport.sendSticker(input);
             else await transport.sendAnimation(input);
           } else if (item.attachments?.length) {
-            const stored = await attachmentOutbox.get(item.id, get().activeAccountId);
+            const stored = await attachmentStore.get(item.id, accountId);
             if (!currentAccount()) return;
             if (!stored) throw new Error(translate("离线附件已过期或文件内容已变更，请重新选择"));
             const acceptedIds = new Set(item.acceptedAttachmentIds ?? []);
@@ -196,7 +209,7 @@ export const createOutboxController = ({
         if (!currentAccount()) return;
         setOutbox(get().outbox.filter((candidate) => candidate.id !== item.id));
         if (!await persistOutboxState(item.kind === "emoji")) return;
-        if (item.attachments?.length) await attachmentOutbox.remove(item.id, accountId);
+        if (item.attachments?.length) await attachmentStore.remove(item.id, accountId);
       }
     })();
     const tracked = operation.finally(() => {
