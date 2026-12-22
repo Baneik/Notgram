@@ -1983,6 +1983,30 @@ describe("telegram store", () => {
     ]);
   });
 
+  it("clears operation errors in the same update as a successful initial chat search", async () => {
+    const transport = new MockTelegramTransport();
+    const store = createTelegramStore(transport);
+    await store.getState().initialize();
+    vi.spyOn(transport, "searchChatMessages")
+      .mockResolvedValueOnce({ messages: [], hasMore: true, nextFromMessageId: "12" })
+      .mockResolvedValueOnce({ messages: [], hasMore: false });
+    store.setState({ operationError: "previous error" });
+    const updates: [boolean, string | undefined][] = [];
+    const unsubscribe = store.subscribe((state, previous) => {
+      if (state.chatMessageSearch !== previous.chatMessageSearch || state.operationError !== previous.operationError) {
+        updates.push([state.chatMessageSearch.loading, state.operationError]);
+      }
+    });
+    await store.getState().searchChatMessages({ chatId: "chat-product", query: "needle" });
+    unsubscribe();
+
+    expect(updates).toEqual([[true, "previous error"], [false, undefined]]);
+    store.setState({ operationError: "new error" });
+    await store.getState().loadMoreChatMessages();
+    expect(transport.searchChatMessages).toHaveBeenCalledTimes(2);
+    expect(store.getState().operationError).toBe("new error");
+  });
+
   it("discards stale permissions when the message changes during the request", async () => {
     class DelayedPropertiesTransport extends MockTelegramTransport {
       private eventListener?: TelegramEventListener;

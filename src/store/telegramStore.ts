@@ -1539,6 +1539,7 @@ export const createTelegramStore = (
       transport,
       get,
       set,
+      commitInitialChatSearch: (chatMessageSearch) => set({ chatMessageSearch, operationError: undefined }),
       onError: errorMessage,
     });
 

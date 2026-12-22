@@ -10,17 +10,12 @@ import {
 import { emptyGlobalSearch, mergeGlobalSearchPage } from "./globalSearchState";
 import type { TelegramState } from "./telegramStore.types";
 
-type StoreState = Pick<
+type SearchState = Pick<
   TelegramState,
-  | "authorization"
   | "globalSearch"
   | "chatMessageSearch"
   | "searchQuery"
 >;
-
-type StoreSetter = (
-  patch: Partial<TelegramState> | ((state: TelegramState) => Partial<TelegramState>),
-) => void;
 
 export interface SearchController {
   searchChatMessages: (input: ChatMessageSearchInput) => Promise<void>;
@@ -36,21 +31,19 @@ export interface SearchController {
 }
 
 export interface SearchControllerOptions {
-  transport: TelegramTransport;
-  get: () => StoreState;
-  set: StoreSetter;
+  transport: Pick<TelegramTransport, "searchChatMessages" | "searchGlobal">;
+  get: () => Readonly<SearchState & Pick<TelegramState, "authorization">>;
+  set: (patch: Partial<SearchState>) => void;
+  commitInitialChatSearch: (result: SearchState["chatMessageSearch"]) => void;
   onError: (error: unknown, fallback: string) => string;
 }
 
-/**
- * Owns search request generations and debounce timers so the root store only
- * coordinates state and transport wiring. Every request is still guarded by
- * the same generation checks as the original implementation.
- */
+// Chat and global requests can overlap. Cancelling one must not invalidate the other.
 export const createSearchController = ({
   transport,
   get,
   set,
+  commitInitialChatSearch,
   onError,
 }: SearchControllerOptions): SearchController => {
   let chatMessageSearchGeneration = 0;
@@ -88,13 +81,7 @@ export const createSearchController = ({
         const page = await transport.searchChatMessages({ ...normalizedInput, limit: 30 });
         if (generation !== chatMessageSearchGeneration ||
           chatMessageSearchInputKey(get().chatMessageSearch.input) !== chatMessageSearchInputKey(normalizedInput)) return;
-        set({
-          chatMessageSearch: mergeChatMessageSearchPage(
-            { ...emptyChatMessageSearch(normalizedInput), loading: true },
-            page,
-          ),
-          operationError: undefined,
-        });
+        commitInitialChatSearch(mergeChatMessageSearchPage(emptyChatMessageSearch(normalizedInput), page));
       } catch (error) {
         if (generation !== chatMessageSearchGeneration) return;
         set({ chatMessageSearch: { ...emptyChatMessageSearch(normalizedInput), error: onError(error, translate("无法搜索聊天消息")) } });
@@ -123,7 +110,7 @@ export const createSearchController = ({
 
     cancelChatMessageSearch: () => {
       chatMessageSearchGeneration += 1;
-      set((state) => ({ chatMessageSearch: { ...state.chatMessageSearch, loading: false, loadingMore: false } }));
+      set({ chatMessageSearch: { ...get().chatMessageSearch, loading: false, loadingMore: false } });
     },
 
     clearChatMessageSearch: () => {
@@ -205,9 +192,7 @@ export const createSearchController = ({
 
     cancelGlobalSearch: () => {
       globalSearchGeneration += 1;
-      set((state) => ({
-        globalSearch: { ...state.globalSearch, loading: false, error: undefined },
-      }));
+      set({ globalSearch: { ...get().globalSearch, loading: false, error: undefined } });
     },
 
     clearGlobalSearch: () => {
