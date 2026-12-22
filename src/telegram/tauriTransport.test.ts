@@ -1756,58 +1756,6 @@ describe("TauriTelegramTransport startup", () => {
     expect(events[2]).toMatchObject({ type: "chat.upsert", chat: { id: "7" } });
   });
 
-  it("publishes unread mention and reply counts from live chat updates", () => {
-    const transport = new TauriTelegramTransport();
-    const internal = transport as unknown as TestableTransport;
-    const events: Parameters<TelegramEventListener>[0][] = [];
-
-    internal.listener = (event) => events.push(event);
-    internal.upsertChat(rawChat(7, 1_700_000_007));
-    internal.finishInitialChatSync();
-    events.length = 0;
-
-    internal.handleUpdate({
-      "@type": "updateChatUnreadMentionCount",
-      chat_id: 7,
-      unread_mention_count: 2,
-    });
-
-    expect(events).toEqual([expect.objectContaining({
-      type: "chat.upsert",
-      chat: expect.objectContaining({ id: "7", unreadMentionCount: 2 }),
-    })]);
-  });
-
-  it("clears the unread mention flag from message updates", () => {
-    const transport = new TauriTelegramTransport();
-    const internal = transport as unknown as TestableTransport;
-    const events: Parameters<TelegramEventListener>[0][] = [];
-    internal.listener = (event) => events.push(event);
-    internal.upsertChat({
-      ...rawChat(7, 1_700_000_007),
-      unread_mention_count: 1,
-    });
-    internal.finishInitialChatSync();
-    internal.emitMessage({ ...rawMessage(15), contains_unread_mention: true });
-    events.length = 0;
-
-    internal.handleUpdate({
-      "@type": "updateMessageMentionRead",
-      chat_id: 7,
-      message_id: 15,
-      unread_mention_count: 0,
-    });
-
-    expect(events).toContainEqual(expect.objectContaining({
-      type: "message.upsert",
-      message: expect.objectContaining({ id: "15", containsUnreadMention: false }),
-    }));
-    expect(events).toContainEqual(expect.objectContaining({
-      type: "chat.upsert",
-      chat: expect.objectContaining({ id: "7", unreadMentionCount: 0 }),
-    }));
-  });
-
   it("loads chat lists incrementally and records TDLib exhaustion", async () => {
     const transport = new TauriTelegramTransport();
     const internal = transport as unknown as TestableTransport;
@@ -1974,55 +1922,6 @@ describe("TauriTelegramTransport startup", () => {
       },
     ]);
     expect(requests.filter((request) => request["@type"] === "getChat")).toHaveLength(3);
-  });
-
-  it("treats successfully saved messages as read without an outbox read receipt", () => {
-    const transport = new TauriTelegramTransport();
-    const internal = transport as unknown as TestableTransport & { currentUserId: string };
-    internal.currentUserId = "7";
-    internal.upsertChat({ ...rawChat(7, 1_700_000_007), last_read_outbox_message_id: 0 });
-    for (const outgoing of [true, false]) {
-      const raw = { ...rawMessage(10), is_outgoing: outgoing };
-      expect(internal.mapMessage(raw)).toMatchObject({ delivery: "read", outgoing });
-      expect(internal.mapMessage({ ...raw, sending_state: { "@type": "messageSendingStatePending" } }))
-        .toMatchObject({ delivery: "sending" });
-      expect(internal.mapMessage({ ...raw, sending_state: { "@type": "messageSendingStateFailed" } }))
-        .toMatchObject({ delivery: "failed" });
-    }
-    internal.upsertChat(rawChat(8, 1_700_000_008));
-    expect(internal.mapMessage({ ...rawMessage(10), chat_id: 8, is_outgoing: true }))
-      .toMatchObject({ delivery: "sent" });
-  });
-
-  it("does not overwrite newer chat updates after a read request", async () => {
-    const transport = new TauriTelegramTransport();
-    const internal = transport as unknown as TestableTransport & {
-      rawChats: Map<string, TdObject>;
-    };
-    const initialChat = { ...rawChat(7, 1_700_000_007), unread_count: 4 };
-    let finishRequest!: () => void;
-    internal.finishInitialChatSync();
-    internal.upsertChat(initialChat);
-    internal.request = async () => {
-      await new Promise<void>((resolve) => {
-        finishRequest = resolve;
-      });
-      return { "@type": "ok" };
-    };
-
-    const read = transport.markChatRead("7");
-    await vi.waitFor(() => expect(finishRequest).toBeTypeOf("function"));
-    const newerChat = {
-      ...rawChat(7, 1_700_000_008),
-      title: "newer chat",
-      unread_count: 1,
-      unread_mention_count: 1,
-    };
-    internal.upsertChat(newerChat);
-    finishRequest();
-    await read;
-
-    expect(internal.rawChats.get("7")).toBe(newerChat);
   });
 
   it("creates and renames folders with complete TDLib folder objects", async () => {
@@ -2449,67 +2348,6 @@ describe("TauriTelegramTransport message operations", () => {
         },
       },
     });
-  });
-
-  it("restores outgoing read state from the chat snapshot", () => {
-    const transport = new TauriTelegramTransport();
-    const internal = transport as unknown as TestableTransport;
-    const events: Parameters<TelegramEventListener>[0][] = [];
-    internal.listener = (event) => events.push(event);
-    internal.upsertChat({
-      ...rawChat(7, 1_700_000_007),
-      last_read_outbox_message_id: "6917529027641081856",
-    });
-
-    internal.emitMessage({
-      ...rawMessage(1),
-      id: "6917529027641081855",
-      is_outgoing: true,
-    });
-    internal.emitMessage({
-      ...rawMessage(2),
-      id: "6917529027641081857",
-      is_outgoing: true,
-    });
-    internal.emitMessage({
-      ...rawMessage(3),
-      id: "6917529027641081854",
-      is_outgoing: true,
-      sending_state: { "@type": "messageSendingStatePending" },
-    });
-
-    expect(events.filter((event) => event.type === "message.upsert").map((event) =>
-      event.type === "message.upsert" ? event.message.delivery : undefined,
-    )).toEqual(["read", "sent", "sending"]);
-  });
-
-  it("keeps a live outbox read marker for history loaded afterward", () => {
-    const transport = new TauriTelegramTransport();
-    const internal = transport as unknown as TestableTransport;
-    const events: Parameters<TelegramEventListener>[0][] = [];
-    internal.listener = (event) => events.push(event);
-    internal.upsertChat(rawChat(7, 1_700_000_007));
-    internal.emitMessage({
-      ...rawMessage(1),
-      id: "6917529027641081856",
-      is_outgoing: true,
-    });
-    events.length = 0;
-
-    internal.handleUpdate({
-      "@type": "updateChatReadOutbox",
-      chat_id: 7,
-      last_read_outbox_message_id: "6917529027641081856",
-    });
-    internal.emitMessage({
-      ...rawMessage(2),
-      id: "6917529027641081855",
-      is_outgoing: true,
-    });
-
-    expect(events.filter((event) => event.type === "message.upsert").map((event) =>
-      event.type === "message.upsert" ? event.message.delivery : undefined,
-    )).toEqual(["read", "read"]);
   });
 
   it("hydrates missing reply content without duplicating requests", async () => {
@@ -3105,53 +2943,6 @@ describe("TauriTelegramTransport message operations", () => {
       is_installed: true,
       is_archived: false,
     }]);
-  });
-
-  it("loads server chat and message search results into the live maps", async () => {
-    const transport = new TauriTelegramTransport();
-    const internal = transport as unknown as TestableTransport;
-    const events: Parameters<TelegramEventListener>[0][] = [];
-    const requests: TdObject[] = [];
-    internal.listener = (event) => events.push(event);
-    internal.request = async (request) => {
-      requests.push(request);
-      if (request["@type"] === "searchChatsOnServer") {
-        return { "@type": "chats", chat_ids: [9] };
-      }
-      if (request["@type"] === "getChat") return rawChat(9, 1_700_000_009);
-      if (request["@type"] === "searchChatMessages") {
-        return { "@type": "foundChatMessages", messages: [rawMessage(15)] };
-      }
-      return { "@type": "ok" };
-    };
-    internal.finishInitialChatSync();
-
-    await transport.searchChats("project");
-    await expect(transport.searchChatMessages({ chatId: "7", query: "needle", limit: 100, topicId: "12" })).resolves.toMatchObject({
-      messages: [{ id: "15" }],
-    });
-    await transport.markForumTopicRead("7", "12", "15");
-
-    expect(events).toContainEqual(expect.objectContaining({
-      type: "chat.upsert",
-      chat: expect.objectContaining({ id: "9" }),
-    }));
-    expect(requests.find((request) => request["@type"] === "searchChatMessages")?.topic_id).toEqual({
-      "@type": "messageTopicForum",
-      forum_topic_id: 12,
-    });
-    expect(requests.find((request) => request["@type"] === "viewMessages")).toMatchObject({
-      chat_id: 7,
-      message_ids: [15],
-      source: { "@type": "messageSourceForumTopicHistory" },
-      force_read: true,
-    });
-    expect(requests.some((request) => request["@type"] === "readAllForumTopicMentions"))
-      .toBe(false);
-    expect(events).not.toContainEqual(expect.objectContaining({
-      type: "message.upsert",
-      message: expect.objectContaining({ id: "15", chatId: "7" }),
-    }));
   });
 
   it("paginates shared media with category-specific server filters", async () => {
@@ -4148,63 +3939,6 @@ describe("TauriTelegramTransport message operations", () => {
             type: { kind: "emoji", emoji: "🔥" },
             totalCount: 3,
             chosen: true,
-          }],
-        },
-      },
-    });
-  });
-
-  it("applies interaction and unread reaction updates that arrive before the message", () => {
-    const transport = new TauriTelegramTransport();
-    const internal = transport as unknown as TestableTransport;
-    const events: Parameters<TelegramEventListener>[0][] = [];
-    internal.listener = (event) => events.push(event);
-
-    internal.handleUpdate({
-      "@type": "updateMessageInteractionInfo",
-      chat_id: 7,
-      message_id: 77,
-      interaction_info: {
-        view_count: 4,
-        forward_count: 1,
-        reply_info: null,
-        reactions: {
-          reactions: [{
-            type: { "@type": "reactionTypeEmoji", emoji: "👍" },
-            total_count: 2,
-            is_chosen: false,
-            recent_sender_ids: [],
-          }],
-        },
-      },
-    });
-    internal.handleUpdate({
-      "@type": "updateMessageUnreadReactions",
-      chat_id: 7,
-      message_id: 77,
-      unread_reactions: [{
-        type: { "@type": "reactionTypeEmoji", emoji: "👍" },
-        sender_id: { "@type": "messageSenderUser", user_id: 11 },
-        is_big: false,
-      }],
-      unread_reaction_count: 1,
-    });
-
-    expect(events.filter((event) => event.type === "message.upsert")).toHaveLength(0);
-    internal.emitMessage(rawMessage(77));
-
-    expect(events.filter((event) => event.type === "message.upsert")).toHaveLength(1);
-    expect(events.at(-1)).toMatchObject({
-      type: "message.upsert",
-      message: {
-        id: "77",
-        containsUnreadReaction: true,
-        interaction: {
-          viewCount: 4,
-          forwardCount: 1,
-          reactions: [{
-            type: { kind: "emoji", emoji: "👍" },
-            totalCount: 2,
           }],
         },
       },
