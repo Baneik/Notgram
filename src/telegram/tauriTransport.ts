@@ -335,6 +335,8 @@ export class TauriTelegramTransport implements TelegramTransport {
   readonly kind = "tauri" as const;
   readonly label = "TDLib";
 
+  constructor(private readonly isReadReceiptBlocked: () => boolean = () => false) {}
+
   private listener?: TelegramEventListener;
   private accountStorage = new TauriAccountStorage();
   private updateStream?: TdUpdateStream;
@@ -2568,7 +2570,7 @@ export class TauriTelegramTransport implements TelegramTransport {
   }
 
   private async request(request: TdObject, timeoutMs?: number) {
-    assertReadReceiptAllowed(request);
+    assertReadReceiptAllowed(request, this.isReadReceiptBlocked);
     const generation = this.sessionGeneration;
     const response = await this.requestBroker.request(request, timeoutMs);
     if (generation !== this.sessionGeneration) throw new TdSessionSupersededError();

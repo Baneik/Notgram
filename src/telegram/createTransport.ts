@@ -38,9 +38,9 @@ const mockReactionPreview = () =>
   typeof window !== "undefined" &&
   new URLSearchParams(window.location.search).has("reactionPreview");
 
-export const createTelegramTransport = (): TelegramTransport => {
+export const createTelegramTransport = (isReadReceiptBlocked: () => boolean): TelegramTransport => {
   if (import.meta.env.VITE_TELEGRAM_TRANSPORT === "tauri") {
-    return new TauriTelegramTransport();
+    return new TauriTelegramTransport(isReadReceiptBlocked);
   }
   return new MockTelegramTransport({
     authFlow:

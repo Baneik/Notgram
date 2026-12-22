@@ -1,18 +1,6 @@
 import path from "node:path";
 import { scanImports } from "./source-imports.mjs";
 
-// Each exception covers one static declaration. Remove it with the corresponding B3 migration.
-const exceptions = new Map([
-  ["telegram/localReadState.ts -> ../store/accountMetadata",
-    "B3: inject account metadata reads and writes for local read cursors."],
-  ["telegram/localReadTransport.ts -> ../store/accountMetadata",
-    "B3: inject metadata flushing for local read persistence and account changes."],
-  ["telegram/localReadTransport.ts -> ../store/preferencesStore",
-    "B3: inject the read receipt preference and its change subscription."],
-  ["telegram/readReceiptPolicy.ts -> ../store/preferencesStore",
-    "B3: inject a live preference check immediately before sending a read receipt."],
-]);
-
 function targetPath(file, specifier) {
   const target = specifier.replaceAll("\\", "/").split(/[?#]/, 1)[0];
   const resolved = target.startsWith(".")
@@ -21,8 +9,7 @@ function targetPath(file, specifier) {
   return resolved.replace(/^\//, "");
 }
 
-export function boundaryProblems(files, allowed = exceptions) {
-  const unused = new Map(allowed);
+export function boundaryProblems(files) {
   const problems = [];
   for (const { file, imports } of files) {
     const layer = file.split("/")[0].toLowerCase();
@@ -39,12 +26,9 @@ export function boundaryProblems(files, allowed = exceptions) {
         ? /^src\/(?:(?:app|components|contextMenu|hooks|styles|windows)(?:\/|$)|main(?:\.|$))/i.test(target)
         : /^src\/store(?:\/|$)/i.test(target);
       if (!forbidden) continue;
-      const key = `${file} -> ${specifier}`;
-      if (kind === "runtime" && unused.delete(key)) continue;
       problems.push(`${location} forbidden ${kind} dependency on ${target} (${specifier})`);
     }
   }
-  for (const [key, reason] of unused) problems.push(`Remove obsolete exception: ${key} (${reason})`);
   return problems;
 }
 
@@ -54,6 +38,6 @@ if (import.meta.main) {
     console.error(problems.join("\n"));
     process.exitCode = 1;
   } else {
-    console.log(`Import boundaries passed (${exceptions.size} tracked exceptions).`);
+    console.log("Import boundaries passed without exceptions.");
   }
 }

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import policy from "../../src-tauri/src/telegram/security.rs?raw";
+import { localReadDependencies } from "../store/localReadDependencies";
 import { preferencesStore } from "../store/preferencesStore";
 import { withLocalReadState } from "./localReadTransport";
 import { TauriTelegramTransport } from "./tauriTransport";
@@ -17,7 +18,7 @@ const message = (id = 31, topic = false): TdObject => ({
   content: { "@type": "messageText", text: { "@type": "formattedText", text: "Hello", entities: [] } },
 });
 const setup = (respond: (request: TdObject) => TdObject = () => message()) => {
-  const base = new TauriTelegramTransport();
+  const base = new TauriTelegramTransport(localReadDependencies.isBlocked);
   const requests: TdObject[] = [];
   let broker: TdRequestBroker;
   broker = new TdRequestBroker(async (command, args) => {
@@ -28,7 +29,7 @@ const setup = (respond: (request: TdObject) => TdObject = () => message()) => {
     broker.settle({ ...respond(request), "@extra": request["@extra"] });
   });
   (base as unknown as { requestBroker: TdRequestBroker }).requestBroker = broker;
-  return { base, transport: withLocalReadState(base, () => undefined), requests };
+  return { base, transport: withLocalReadState(base, localReadDependencies, () => undefined), requests };
 };
 beforeEach(() => {
   const values = new Map<string, string>();

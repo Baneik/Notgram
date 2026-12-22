@@ -3,8 +3,8 @@ import test from "node:test";
 import { importsIn } from "./source-imports.mjs";
 import { boundaryProblems } from "./verify-import-boundaries.mjs";
 
-function check(file, source, allowed = new Map()) {
-  return boundaryProblems([{ file, imports: importsIn(file, source) }], allowed);
+function check(file, source) {
+  return boundaryProblems([{ file, imports: importsIn(file, source) }]);
 }
 
 test("allow forward dependencies, unrelated packages and explicit type-only references", () => {
@@ -45,13 +45,18 @@ test("reject protocol to Store dependencies and uncheckable runtime paths", () =
   assert.match(problems[5], /computed module path/);
 });
 
-test("an exception covers only one matching static import and must be retired when unused", () => {
-  const file = "telegram/client.ts";
-  const allowed = new Map([["telegram/client.ts -> ../store/state", "B3: inject preferences"]]);
-  const statement = 'import "../store/state";';
-  assert.deepEqual(check(file, statement, allowed), []);
-  assert.equal(check(file, statement + statement, allowed).length, 1);
-  assert.equal(check(file, statement + 'import("../store/state");', allowed).length, 1);
-  assert.match(check(file, "", allowed)[0], /obsolete exception.*B3/);
-  assert.equal(check("telegram/other.ts", statement, allowed).length, 2);
+test("reject all seven former exceptions at their original import sites", () => {
+  for (const [file, source] of [
+    ["store/telegramStore.ts", "../components/conversationMessages"],
+    ["telegram/tauriMessageMediaService.ts", "../store/nativeBlobs"],
+    ["telegram/tdRequestBroker.ts", "../store/nativeBlobs"],
+    ["telegram/localReadState.ts", "../store/accountMetadata"],
+    ["telegram/localReadTransport.ts", "../store/accountMetadata"],
+    ["telegram/localReadTransport.ts", "../store/preferencesStore"],
+    ["telegram/readReceiptPolicy.ts", "../store/preferencesStore"],
+  ]) {
+    const problems = check(file, `import "${source}";`);
+    assert.equal(problems.length, 1, `${file} -> ${source}`);
+    assert.match(problems[0], /forbidden runtime dependency/);
+  }
 });

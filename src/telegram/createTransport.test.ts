@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTelegramTransport } from "./createTransport";
+import { ReadReceiptPolicyChanged } from "./readReceiptPolicy";
 
 const accountStateKey = "notgram:accounts:v1";
 
@@ -31,7 +32,7 @@ describe("Telegram transport factory", () => {
       removeItem: (key: string) => values.delete(key),
     });
 
-    const transport = createTelegramTransport();
+    const transport = createTelegramTransport(() => false);
     const snapshot = await transport.connect(() => undefined);
 
     expect(transport.kind).toBe("mock");
@@ -44,12 +45,20 @@ describe("Telegram transport factory", () => {
       location: { search: "?connection=waitingForNetwork" },
     });
 
-    const transport = createTelegramTransport();
+    const transport = createTelegramTransport(() => false);
     let status: string | undefined;
     await transport.connect((event) => {
       if (event.type === "connection.changed") status = event.status;
     });
 
     expect(status).toBe("waitingForNetwork");
+  });
+
+  it("passes the live receipt preference to the native transport", async () => {
+    vi.stubEnv("VITE_TELEGRAM_TRANSPORT", "tauri");
+    let blocked = false;
+    const transport = createTelegramTransport(() => blocked);
+    blocked = true;
+    await expect(transport.markMessageAttentionRead("7", ["31"])).rejects.toThrow(ReadReceiptPolicyChanged);
   });
 });

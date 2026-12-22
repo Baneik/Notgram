@@ -1,7 +1,6 @@
-import { flushAccountMetadata } from "../store/accountMetadata";
-import { preferencesStore } from "../store/preferencesStore";
 import { ReadReceiptPolicyChanged } from "./readReceiptPolicy";
-import { atReadCursor, compareReadCursors, LocalReadState, readCursor, type ReadCursor, type ReadCountSource } from "./localReadState";
+import { TdSessionSupersededError } from "./tdSession";
+import { atReadCursor, compareReadCursors, LocalReadState, readCursor, type LocalReadMetadata, type ReadCursor, type ReadCountSource } from "./localReadState";
 import type { TelegramEventListener, TelegramTransport } from "./transport";
 import type { Chat, ForumTopic, Message, TelegramEvent, TelegramSnapshot } from "./types";
 
@@ -20,9 +19,19 @@ const resultMethods = new Set<keyof TelegramTransport>([
   "searchChatMessages", "searchGlobal", "searchSharedMedia",
 ]);
 
+export interface LocalReadDependencies {
+  metadata: LocalReadMetadata & { flush: () => Promise<void> };
+  isBlocked: () => boolean;
+  subscribeToBlocking: (onEnabled: () => void) => () => void;
+}
+
 /** Projects local reads at the transport boundary; TDLib retains its original state. */
-export const withLocalReadState = (base: TelegramTransport, onPolicyChanged: () => void): TelegramTransport => {
-  const state = new LocalReadState();
+export const withLocalReadState = (
+  base: TelegramTransport,
+  { metadata, isBlocked: blocked, subscribeToBlocking }: LocalReadDependencies,
+  onBlockingEnabled: () => void,
+): TelegramTransport => {
+  const state = new LocalReadState(metadata);
   const chats = new Map<string, Chat>();
   const topics = new Map<string, ReadCountSource & { chatId: string }>();
   const publishedChatCounts = new Map<string, string>();
@@ -32,13 +41,18 @@ export const withLocalReadState = (base: TelegramTransport, onPolicyChanged: () 
   const active = new Set<string>();
   let generation = 0;
   let accountId: string | undefined;
-  let connected = false;
   let online = false;
-  let settingsOnly = false;
-  let listener: TelegramEventListener | undefined;
-  let unsubscribe: (() => void) | undefined;
+  let connection: { listener: TelegramEventListener; settingsOnly: boolean; unsubscribe?: () => void } | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const blocked = () => preferencesStore.getState().blockReadReceipts;
+  const stopConnection = () => {
+    online = false;
+    generation++;
+    connection?.unsubscribe?.();
+    connection = undefined;
+    clearTimeout(timer);
+    timer = undefined;
+    active.clear();
+  };
   const routeRead = async (send: () => Promise<void>, local?: (owner: number) => Promise<void>) => {
     const owner = generation;
     if (!blocked()) {
@@ -54,6 +68,7 @@ export const withLocalReadState = (base: TelegramTransport, onPolicyChanged: () 
   const projectTopic = <T extends ReadCountSource>(topic: T) => state.project(topic, topic.id);
 
   const publish = (chatId: string) => {
+    const listener = connection?.listener;
     const chat = chats.get(chatId);
     if (chat) {
       const projected = state.project(chat);
@@ -78,16 +93,16 @@ export const withLocalReadState = (base: TelegramTransport, onPolicyChanged: () 
         unreadMentionCount: effective.unreadMentionCount, unreadReactionCount: effective.unreadReactionCount ?? 0 } });
     }
   };
-  const persist = async () => { state.save(); await flushAccountMetadata(); };
+  const persist = async () => { state.save(); await metadata.flush(); };
   const schedule = (chatId: string) => {
-    if (!state.has(chatId) || settingsOnly) return;
+    if (!state.has(chatId) || connection?.settingsOnly) return;
     pending.add(chatId);
-    if (!timer && online && connected) timer = setTimeout(() => { timer = undefined; drain(); }, 40);
+    if (!timer && online && connection) timer = setTimeout(() => { timer = undefined; drain(); }, 40);
   };
   const recount = async (chatId: string) => {
     const owner = generation;
     const revision = revisions.get(chatId);
-    const valid = () => owner === generation && revision === revisions.get(chatId) && online && connected;
+    const valid = () => owner === generation && revision === revisions.get(chatId) && online && connection !== undefined;
     const chat = chats.get(chatId);
     if (!chat) return;
     const scopes = state.scopes(chatId);
@@ -154,7 +169,7 @@ export const withLocalReadState = (base: TelegramTransport, onPolicyChanged: () 
     if (valid()) publish(chatId);
   };
   const drain = () => {
-    if (!online || !connected) return;
+    if (!online || !connection || connection.settingsOnly) return;
     for (const chatId of pending) {
       if (active.size >= 2) break;
       if (active.has(chatId)) continue;
@@ -206,6 +221,7 @@ export const withLocalReadState = (base: TelegramTransport, onPolicyChanged: () 
     return result;
   };
   const receive = (event: TelegramEvent) => {
+    const listener = connection?.listener;
     if (event.type === "connection.changed") {
       online = event.status === "online";
       if (online) { for (const chatId of chats.keys()) schedule(chatId); drain(); }
@@ -277,7 +293,7 @@ export const withLocalReadState = (base: TelegramTransport, onPolicyChanged: () 
     for (const message of messages) {
       if (!message || message.chatId !== chatId) continue;
       state.acknowledge(message, reactionsOnly);
-      listener?.({ type: "message.upsert", message: projectMessage(message) });
+      connection?.listener({ type: "message.upsert", message: projectMessage(message) });
     }
     const root = state.ensure(chatId);
     const chat = chats.get(chatId);
@@ -293,14 +309,17 @@ export const withLocalReadState = (base: TelegramTransport, onPolicyChanged: () 
       return account;
     },
     selectAccount: async nextAccountId => {
-      await flushAccountMetadata(); const account = await base.selectAccount(nextAccountId);
-      loadAccount(account.activeAccountId); accountId = account.activeAccountId; return account;
+      await metadata.flush();
+      const account = await base.selectAccount(nextAccountId);
+      loadAccount(account.activeAccountId);
+      accountId = account.activeAccountId;
+      return account;
     },
     removeAccount: async removedId => {
       // Startup can resume a pending cleanup before getAccountState loads the shared records.
       if (accountId === undefined) state.load(removedId);
       state.removeAccount(removedId);
-      await flushAccountMetadata();
+      await metadata.flush();
       return base.removeAccount(removedId);
     },
     loadCachedSnapshot: async () => {
@@ -312,23 +331,28 @@ export const withLocalReadState = (base: TelegramTransport, onPolicyChanged: () 
         forumTopics: snapshot.forumTopics?.map(entry => ({ ...entry, topics: entry.topics.map(projectTopic) })) };
     },
     connect: async (nextListener, options) => {
-      listener = nextListener;
-      settingsOnly = options?.settingsOnly === true;
-      connected = true;
-      unsubscribe?.();
-      unsubscribe = preferencesStore.subscribe((next, previous) => {
-        if (next.blockReadReceipts && !previous.blockReadReceipts && !settingsOnly) onPolicyChanged();
-      });
-      const snapshot = await base.connect(receive, options);
-      return mapResult(snapshot) as TelegramSnapshot;
+      if (connection) stopConnection();
+      const settingsOnly = options?.settingsOnly === true;
+      const current = {
+        listener: nextListener, settingsOnly,
+        unsubscribe: settingsOnly ? undefined : subscribeToBlocking(onBlockingEnabled),
+      };
+      connection = current;
+      try {
+        const snapshot = await base.connect(event => {
+          if (connection === current) receive(event);
+        }, options);
+        if (connection !== current) throw new TdSessionSupersededError();
+        return mapResult(snapshot) as TelegramSnapshot;
+      } catch (error) {
+        if (connection === current) stopConnection();
+        throw error;
+      }
     },
     disconnect: async () => {
-      connected = false; online = false; generation++;
-      unsubscribe?.(); unsubscribe = undefined;
-      clearTimeout(timer); timer = undefined;
-      await flushAccountMetadata();
+      stopConnection();
+      await metadata.flush();
       await base.disconnect();
-      listener = undefined;
     },
     markChatRead: chatId => routeRead(() => base.markChatRead(chatId), async owner => {
       const page = await base.loadReadStatePage(chatId);
@@ -359,7 +383,7 @@ export const withLocalReadState = (base: TelegramTransport, onPolicyChanged: () 
         if (owner !== generation) return;
         for (const message of page.messages) {
           state.acknowledge(message, true);
-          listener?.({ type: "message.upsert", message: projectMessage(message) });
+          connection?.listener({ type: "message.upsert", message: projectMessage(message) });
         }
         if (!page.hasMore) break;
         if (!page.nextFromMessageId || page.nextFromMessageId === from) throw new Error("Reaction pagination stalled");

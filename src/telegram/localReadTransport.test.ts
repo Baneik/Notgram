@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { localReadDependencies } from "../store/localReadDependencies";
 import { preferencesStore } from "../store/preferencesStore";
 import { createTelegramStore } from "../store/telegramStore";
 import { mockSnapshot } from "./mockData";
@@ -6,6 +7,7 @@ import { MockTelegramTransport } from "./mockTransport";
 import { compareReadCursors, LOCAL_READ_STATE_KEY, LocalReadState, readCursor } from "./localReadState";
 import { withLocalReadState } from "./localReadTransport";
 import { assertReadReceiptAllowed, ReadReceiptPolicyChanged } from "./readReceiptPolicy";
+import { TdSessionSupersededError } from "./tdSession";
 import type { TelegramEventListener } from "./transport";
 import type { Chat, ForumTopic, Message, TelegramEvent, TelegramSnapshot } from "./types";
 
@@ -60,7 +62,7 @@ class ReadingTransport extends MockTelegramTransport {
 
 const instances: Array<ReturnType<typeof withLocalReadState>> = [];
 const open = async (raw: ReadingTransport, counts: number[] = []) => {
-  const wrapped = withLocalReadState(raw, () => undefined);
+  const wrapped = withLocalReadState(raw, localReadDependencies, () => undefined);
   instances.push(wrapped);
   await wrapped.getAccountState();
   const snapshot = await wrapped.connect(event => { if (event.type === "chat.upsert") counts.push(event.chat.unreadCount); });
@@ -171,7 +173,7 @@ it("projects stale topic updates before raw topics are loaded after restart", as
   await wrapped.markForumTopicRead("7", "12", "5");
   await wrapped.markMessageAttentionRead("7", ["5"]);
   await wrapped.disconnect();
-  const restarted = withLocalReadState(raw, () => undefined);
+  const restarted = withLocalReadState(raw, localReadDependencies, () => undefined);
   instances.push(restarted);
   const updates: unknown[] = [];
   await restarted.getAccountState();
@@ -191,14 +193,14 @@ it("keeps locally dismissed mentions dismissed in stale history and preserves un
   await wrapped.disconnect();
   const restarted = await open(raw);
   await vi.waitFor(async () => {
-    const state = new LocalReadState(); state.load("default");
+    const state = new LocalReadState(localReadDependencies.metadata); state.load("default");
     expect(state.project(raw.rawChat).unreadMentionCount).toBe(2);
   });
   raw.rows[0].containsUnreadMention = false;
   raw.rows.push(message(4, { containsUnreadMention: true }));
   raw.update({ unreadMentionCount: 3 });
   await vi.waitFor(async () => {
-    const state = new LocalReadState(); state.load("default");
+    const state = new LocalReadState(localReadDependencies.metadata); state.load("default");
     expect(state.project(raw.rawChat).unreadMentionCount).toBe(3);
   });
   expect(await restarted.getMessage("7", "1")).toMatchObject({ containsUnreadMention: false });
@@ -214,7 +216,7 @@ it("recognizes a new reaction on an already locally acknowledged message", async
   raw.rows[0].unreadReactions = [{ senderId: "b", type: { kind: "emoji", emoji: "🔥" } }];
   raw.feed?.({ type: "message.upsert", message: structuredClone(raw.rows[0]) });
   await vi.waitFor(async () => {
-    const state = new LocalReadState(); state.load("default");
+    const state = new LocalReadState(localReadDependencies.metadata); state.load("default");
     expect(state.project(raw.rawChat).unreadReactionCount).toBe(1);
   });
   expect((await wrapped.getMessage("7", "1"))?.containsUnreadReaction).toBe(true);
@@ -229,6 +231,88 @@ it("does not upload suppressed receipts when switching the setting off", async (
   expect(send).not.toHaveBeenCalled();
   await wrapped.markChatRead("7");
   expect(send).toHaveBeenCalledOnce();
+});
+
+it("subscribes only the current main connection to newly enabled blocking", async () => {
+  const raw = new ReadingTransport();
+  const enabled = vi.fn();
+  const subscribe = vi.fn(localReadDependencies.subscribeToBlocking);
+  const wrapped = withLocalReadState(raw, { ...localReadDependencies, subscribeToBlocking: subscribe }, enabled);
+  const toggle = () => {
+    preferencesStore.setState({ blockReadReceipts: false });
+    preferencesStore.setState({ blockReadReceipts: true });
+    preferencesStore.setState({ blockReadReceipts: true });
+  };
+  await wrapped.connect(() => undefined, { settingsOnly: true });
+  expect(subscribe).not.toHaveBeenCalled();
+  toggle();
+  expect(enabled).not.toHaveBeenCalled();
+  await wrapped.connect(() => undefined);
+  await wrapped.connect(() => undefined);
+  toggle();
+  expect(enabled).toHaveBeenCalledOnce();
+  await wrapped.disconnect();
+  toggle();
+  expect(enabled).toHaveBeenCalledOnce();
+  vi.spyOn(raw, "connect").mockRejectedValueOnce(new Error("offline"));
+  await expect(wrapped.connect(() => undefined)).rejects.toThrow("offline");
+  toggle();
+  expect(enabled).toHaveBeenCalledOnce();
+});
+
+it("ignores an old connection's events and snapshot without releasing a newer subscription", async () => {
+  const raw = new ReadingTransport();
+  const listener = vi.fn();
+  const enabled = vi.fn();
+  const wrapped = withLocalReadState(raw, localReadDependencies, enabled);
+  const first = wrapped.connect(listener);
+  const staleFeed = raw.feed!;
+  await wrapped.connect(listener);
+  await expect(first).rejects.toThrow(TdSessionSupersededError);
+  listener.mockClear();
+  staleFeed({ type: "chat.upsert", chat: chat(4) });
+  expect(listener).not.toHaveBeenCalled();
+  preferencesStore.setState({ blockReadReceipts: false });
+  preferencesStore.setState({ blockReadReceipts: true });
+  expect(enabled).toHaveBeenCalledOnce();
+  await wrapped.disconnect();
+});
+
+it("waits for injected metadata writes before publishing, disconnecting, switching or removing an account", async () => {
+  const raw = new ReadingTransport();
+  raw.rawChat = chat(1);
+  raw.rows = [message(1)];
+  let records: string | null = null;
+  let release!: () => void;
+  const flush = vi.fn(() => new Promise<void>(resolve => { release = resolve; }));
+  const wrapped = withLocalReadState(raw, {
+    metadata: { read: () => records, write: value => { records = value; }, flush },
+    isBlocked: () => true,
+    subscribeToBlocking: () => () => undefined,
+  }, () => undefined);
+  await wrapped.getAccountState();
+  const listener = vi.fn();
+  await wrapped.connect(listener);
+  listener.mockClear();
+  const read = wrapped.markChatRead("7");
+  await vi.waitFor(() => expect(flush).toHaveBeenCalledOnce());
+  expect(records).toContain('"accountId":"default"');
+  expect(listener).not.toHaveBeenCalled();
+  release();
+  await read;
+  expect(listener).toHaveBeenCalledWith(expect.objectContaining({ type: "chat.upsert" }));
+  for (const method of ["disconnect", "selectAccount", "removeAccount"] as const) {
+    const operation = vi.spyOn(raw, method);
+    flush.mockClear();
+    const pending = method === "disconnect" ? wrapped.disconnect() : wrapped[method](method === "selectAccount" ? "second" : "default");
+    expect(flush).toHaveBeenCalledOnce();
+    expect(operation).not.toHaveBeenCalled();
+    release();
+    await pending;
+    expect(operation).toHaveBeenCalledOnce();
+  }
+  expect(records).toBe("[]");
+  expect(localStorage.getItem(LOCAL_READ_STATE_KEY)).toBeNull();
 });
 
 it("clears every topic locally when reading the whole forum without a topic read leaking out", async () => {
@@ -252,14 +336,14 @@ it("does not apply a delayed old-account read to the new account", async () => {
   await wrapped.selectAccount("second");
   release({ messages: [message(1)], hasMore: false, nextFromMessageId: "1" });
   await reading;
-  const state = new LocalReadState(); state.load("second");
+  const state = new LocalReadState(localReadDependencies.metadata); state.load("second");
   expect(state.has("7")).toBe(false);
 });
 
 it("preserves other accounts when resuming cleanup before the first account load", async () => {
   const survivor = { accountId: "default", chatId: "7", through: readCursor(message(5)) };
   localStorage.setItem(LOCAL_READ_STATE_KEY, JSON.stringify([survivor, { ...survivor, accountId: "removed" }]));
-  const wrapped = withLocalReadState(new ReadingTransport(), () => undefined);
+  const wrapped = withLocalReadState(new ReadingTransport(), localReadDependencies, () => undefined);
   await wrapped.removeAccount("removed");
   expect(JSON.parse(localStorage.getItem(LOCAL_READ_STATE_KEY)!)).toEqual([survivor]);
   await wrapped.getAccountState();
@@ -271,7 +355,7 @@ it("does not replace damaged records during startup cleanup", async () => {
   localStorage.setItem(LOCAL_READ_STATE_KEY, "{broken");
   const raw = new ReadingTransport();
   const remove = vi.spyOn(raw, "removeAccount");
-  const wrapped = withLocalReadState(raw, () => undefined);
+  const wrapped = withLocalReadState(raw, localReadDependencies, () => undefined);
   await expect(wrapped.removeAccount("removed")).rejects.toThrow();
   expect(localStorage.getItem(LOCAL_READ_STATE_KEY)).toBe("{broken");
   expect(remove).not.toHaveBeenCalled();
@@ -300,22 +384,30 @@ it("retires an asynchronously prepared remote read when blocking becomes enabled
   let release!: () => void;
   vi.spyOn(raw, "markChatRead").mockImplementation(async () => {
     await new Promise<void>(resolve => { release = resolve; });
-    assertReadReceiptAllowed({ "@type": "viewMessages", force_read: true });
+    assertReadReceiptAllowed({ "@type": "viewMessages", force_read: true }, localReadDependencies.isBlocked);
   });
   const wrapped = await open(raw);
   const reading = wrapped.markChatRead("7");
   preferencesStore.setState({ blockReadReceipts: true });
   release(); await reading;
-  const state = new LocalReadState(); state.load("default");
+  const state = new LocalReadState(localReadDependencies.metadata); state.load("default");
   expect(state.isRead(message(1))).toBe(true);
   expect(raw.rawChat.unreadCount).toBe(1);
 });
 
 it.each(["viewMessages", "openMessageContent", "readAllChatReactions", "readAllForumTopicReactions",
   "readAllChatMentions", "readAllForumTopicMentions"])("guards %s at dispatch even when force_read is false", type => {
-  expect(() => assertReadReceiptAllowed({ "@type": type, force_read: false })).toThrow(ReadReceiptPolicyChanged);
-  expect(() => assertReadReceiptAllowed({ "@type": "getChatHistory" })).not.toThrow();
-  expect(() => assertReadReceiptAllowed({ "@type": "openChat" })).not.toThrow();
+  expect(() => assertReadReceiptAllowed({ "@type": type, force_read: false }, localReadDependencies.isBlocked)).toThrow(ReadReceiptPolicyChanged);
+  expect(() => assertReadReceiptAllowed({ "@type": "getChatHistory" }, localReadDependencies.isBlocked)).not.toThrow();
+  expect(() => assertReadReceiptAllowed({ "@type": "openChat" }, localReadDependencies.isBlocked)).not.toThrow();
+});
+
+it("allows marking a chat unread while blocking the inverse request", () => {
+  const toggle = (unread: boolean) => assertReadReceiptAllowed({
+    "@type": "toggleChatIsMarkedAsUnread", is_marked_as_unread: unread,
+  }, () => true);
+  expect(() => toggle(true)).not.toThrow();
+  expect(() => toggle(false)).toThrow(ReadReceiptPolicyChanged);
 });
 
 it("reconciles deletions without treating a new message or a duplicate update as two unreads", async () => {
@@ -354,7 +446,7 @@ it("preserves the last complete count if offline reconciliation fails or stalls"
   const fail = vi.spyOn(raw, "loadReadStatePage").mockRejectedValue(new Error("offline"));
   raw.update({ unreadCount: 20 });
   await new Promise(resolve => setTimeout(resolve, 100));
-  const state = new LocalReadState(); state.load("default");
+  const state = new LocalReadState(localReadDependencies.metadata); state.load("default");
   expect(state.project(raw.rawChat).unreadCount).toBe(0);
   fail.mockRestore();
   raw.rows.push(message(2)); raw.update({ unreadCount: 2 });
@@ -362,7 +454,7 @@ it("preserves the last complete count if offline reconciliation fails or stalls"
 });
 
 it("isolates account cursors and rejects corrupted records without overwriting them", async () => {
-  const state = new LocalReadState(); state.load("one"); state.read("7", readCursor(message(5))); state.save();
+  const state = new LocalReadState(localReadDependencies.metadata); state.load("one"); state.read("7", readCursor(message(5))); state.save();
   state.load("two"); expect(state.isRead(message(5))).toBe(false);
   state.read("7", readCursor(message(3))); state.save();
   state.load("one"); expect(state.isRead(message(5))).toBe(true);
@@ -388,7 +480,7 @@ it("identifies local topic projections without asking the server to refresh them
   raw.rawChat = chat(1, { kind: "group", isForum: true });
   raw.rawTopics = [topic("12", 1)];
   raw.rows = [message(1, { topicId: "12" })];
-  const wrapped = withLocalReadState(raw, () => undefined);
+  const wrapped = withLocalReadState(raw, localReadDependencies, () => undefined);
   instances.push(wrapped);
   const events: TelegramEvent[] = [];
   await wrapped.getAccountState();
@@ -416,7 +508,7 @@ it("does not republish unchanged counts after reply metadata updates", async () 
 });
 
 it("writes durable read state only when its stored value changes", () => {
-  const state = new LocalReadState();
+  const state = new LocalReadState(localReadDependencies.metadata);
   state.load("unchanged-state");
   state.read("7", readCursor(message(1)));
   state.save();

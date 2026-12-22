@@ -18,6 +18,7 @@ import { MessageFileIndex } from "./messageFileIndex";
 import { IncomingMediaAlbums } from "./incomingMediaAlbums";
 import { ForumUnreadState } from "./forumUnreadState";
 import { withLocalReadState } from "../telegram/localReadTransport";
+import { localReadDependencies } from "./localReadDependencies";
 import { bindMessageFile, matchesFileIdentity, messageFileCacheChanged, updateMessageFile } from "../telegram/messageFileState";
 import { MediaFileRestorer } from "./mediaFileRestorer";
 import { SyncRetryQueue } from "../telegram/syncRetryQueue";
@@ -254,7 +255,7 @@ export const createTelegramStore = (
   reloadApplication: () => void = reloadCurrentApplication,
 ) =>
   createStore<TelegramState>((set, get) => {
-    transport = withLocalReadState(transport, () => {
+    transport = withLocalReadState(transport, localReadDependencies, () => {
       forumUnreadState.reset();
       void get().markActiveChatRead();
     });
@@ -5792,7 +5793,7 @@ export const createTelegramStore = (
     };
   });
 
-export const telegramStore = createTelegramStore(createTelegramTransport());
+export const telegramStore = createTelegramStore(createTelegramTransport(localReadDependencies.isBlocked));
 
 export const useTelegramStore = <T,>(selector: (state: TelegramState) => T) =>
   useStore(telegramStore, selector);

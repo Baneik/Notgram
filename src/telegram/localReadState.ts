@@ -1,7 +1,10 @@
-import { readAccountMetadata, writeAccountMetadata } from "../store/accountMetadata";
 import type { Chat, Message } from "./types";
 
 export const LOCAL_READ_STATE_KEY = "notgram:local-read-state:v1";
+export interface LocalReadMetadata {
+  read: () => string | null;
+  write: (value: string) => void;
+}
 export interface ReadCursor { id: string; sentAt: string }
 interface AttentionRead { id: string; topicId?: string; signature?: string }
 export interface LocalReadRecord {
@@ -37,8 +40,10 @@ export class LocalReadState {
   private records: LocalReadRecord[] = [];
   private accountId = "default";
 
+  constructor(private readonly metadata: LocalReadMetadata) {}
+
   load(accountId: string) {
-    const value: unknown = JSON.parse(readAccountMetadata(LOCAL_READ_STATE_KEY) ?? "[]");
+    const value: unknown = JSON.parse(this.metadata.read() ?? "[]");
     if (!Array.isArray(value) || value.some(record => !record || typeof record !== "object" ||
       typeof record.accountId !== "string" || typeof record.chatId !== "string" ||
       (record.topicId !== undefined && typeof record.topicId !== "string") ||
@@ -56,7 +61,7 @@ export class LocalReadState {
 
   save() {
     const value = JSON.stringify(this.records);
-    if (value !== readAccountMetadata(LOCAL_READ_STATE_KEY)) writeAccountMetadata(LOCAL_READ_STATE_KEY, value);
+    if (value !== this.metadata.read()) this.metadata.write(value);
   }
   removeAccount(accountId: string) {
     this.records = this.records.filter(record => record.accountId !== accountId);
