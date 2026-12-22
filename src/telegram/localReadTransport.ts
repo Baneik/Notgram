@@ -39,13 +39,16 @@ export const withLocalReadState = (base: TelegramTransport, onPolicyChanged: () 
   let unsubscribe: (() => void) | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const blocked = () => preferencesStore.getState().blockReadReceipts;
-  const sendRemote = async (send: () => Promise<void>) => {
-    if (blocked()) return false;
-    try { await send(); return true; }
-    catch (error) {
-      if (error instanceof ReadReceiptPolicyChanged && blocked()) return false;
-      throw error;
+  const routeRead = async (send: () => Promise<void>, local?: (owner: number) => Promise<void>) => {
+    const owner = generation;
+    if (!blocked()) {
+      try { await send(); return; }
+      catch (error) {
+        if (!(error instanceof ReadReceiptPolicyChanged) || !blocked()) throw error;
+      }
     }
+    // A queued request can be retired after the account has already changed.
+    if (owner === generation) await local?.(owner);
   };
   const bump = (chatId: string) => revisions.set(chatId, (revisions.get(chatId) ?? 0) + 1);
   const projectTopic = <T extends ReadCountSource>(topic: T) => state.project(topic, topic.id);
@@ -249,6 +252,14 @@ export const withLocalReadState = (base: TelegramTransport, onPolicyChanged: () 
     publishedChatCounts.clear(); publishedTopicCounts.clear();
     state.load(accountId);
   };
+  const commitRead = async (chatId: string) => {
+    const owner = generation;
+    bump(chatId);
+    await persist();
+    if (owner !== generation) return;
+    publish(chatId);
+    schedule(chatId);
+  };
   const localRead = async (chatId: string, cursor: ReadCursor, topicId?: string) => {
     const chat = chats.get(chatId);
     const topic = topicId ? topics.get(topicKey(chatId, topicId)) : undefined;
@@ -257,10 +268,7 @@ export const withLocalReadState = (base: TelegramTransport, onPolicyChanged: () 
     if (!topicId) for (const record of state.scopes(chatId)) record.unreadCount = 0;
     const root = state.ensure(chatId);
     root.unreadCount = topicId ? Math.max(0, (chat ? state.project(chat).unreadCount : 0) - previous) : 0;
-    bump(chatId);
-    await persist();
-    publish(chatId);
-    schedule(chatId);
+    await commitRead(chatId);
   };
   const acknowledge = async (chatId: string, ids: string[], reactionsOnly = false) => {
     const owner = generation;
@@ -275,8 +283,7 @@ export const withLocalReadState = (base: TelegramTransport, onPolicyChanged: () 
     const chat = chats.get(chatId);
     root.mentionCount = Math.max(0, (chat?.unreadMentionCount ?? 0) - (root.mentions?.length ?? 0));
     root.reactionCount = Math.max(0, (chat?.unreadReactionCount ?? 0) - (root.reactions?.length ?? 0));
-    bump(chatId);
-    await persist(); publish(chatId); schedule(chatId);
+    await commitRead(chatId);
   };
   const overrides: Partial<TelegramTransport> = {
     usesLocalReadState: chatId => blocked() || state.has(chatId),
@@ -289,7 +296,13 @@ export const withLocalReadState = (base: TelegramTransport, onPolicyChanged: () 
       await flushAccountMetadata(); const account = await base.selectAccount(nextAccountId);
       loadAccount(account.activeAccountId); accountId = account.activeAccountId; return account;
     },
-    removeAccount: async accountId => { state.removeAccount(accountId); await flushAccountMetadata(); return base.removeAccount(accountId); },
+    removeAccount: async removedId => {
+      // Startup can resume a pending cleanup before getAccountState loads the shared records.
+      if (accountId === undefined) state.load(removedId);
+      state.removeAccount(removedId);
+      await flushAccountMetadata();
+      return base.removeAccount(removedId);
+    },
     loadCachedSnapshot: async () => {
       const snapshot = await base.loadCachedSnapshot();
       if (!snapshot) return undefined;
@@ -317,17 +330,13 @@ export const withLocalReadState = (base: TelegramTransport, onPolicyChanged: () 
       await base.disconnect();
       listener = undefined;
     },
-    markChatRead: async chatId => {
-      if (await sendRemote(() => base.markChatRead(chatId))) return;
-      const owner = generation;
+    markChatRead: chatId => routeRead(() => base.markChatRead(chatId), async owner => {
       const page = await base.loadReadStatePage(chatId);
       if (owner !== generation) return;
       const latest = page.messages.reduce<Message | undefined>((last, message) => !last || compareReadCursors(readCursor(message), readCursor(last)) > 0 ? message : last, undefined);
       if (latest) await localRead(chatId, readCursor(latest));
-    },
-    markForumTopicRead: async (chatId, topicId, messageId) => {
-      if (await sendRemote(() => base.markForumTopicRead(chatId, topicId, messageId))) return;
-      const owner = generation;
+    }),
+    markForumTopicRead: (chatId, topicId, messageId) => routeRead(() => base.markForumTopicRead(chatId, topicId, messageId), async owner => {
       // The switch can be enabled after topics were loaded without local projection.
       if (!topics.has(topicKey(chatId, topicId))) {
         const topic = await base.getForumTopic(chatId, topicId);
@@ -336,22 +345,14 @@ export const withLocalReadState = (base: TelegramTransport, onPolicyChanged: () 
       }
       const message = await base.getMessage(chatId, messageId);
       if (owner === generation && message?.chatId === chatId && message.topicId === topicId) await localRead(chatId, readCursor(message), topicId);
-    },
-    markMessageThreadRead: async (chatId, ids) => {
-      if (await sendRemote(() => base.markMessageThreadRead(chatId, ids))) return;
-      await acknowledge(chatId, ids);
-    },
-    viewChannelMessages: async (chatId, ids) => {
-      // force_read=false still reads ChatHistory in TDLib. Keep openChat subscription separately.
-      await sendRemote(() => base.viewChannelMessages(chatId, ids));
-    },
-    markMessageAttentionRead: async (chatId, ids) => {
-      if (await sendRemote(() => base.markMessageAttentionRead(chatId, ids))) return;
-      await acknowledge(chatId, ids);
-    },
-    markAllChatReactionsRead: async chatId => {
-      if (await sendRemote(() => base.markAllChatReactionsRead(chatId))) return;
-      const owner = generation;
+    }),
+    markMessageThreadRead: (chatId, ids) => routeRead(
+      () => base.markMessageThreadRead(chatId, ids), () => acknowledge(chatId, ids)),
+    // force_read=false still reads ChatHistory in TDLib. Keep openChat subscription separately.
+    viewChannelMessages: (chatId, ids) => routeRead(() => base.viewChannelMessages(chatId, ids)),
+    markMessageAttentionRead: (chatId, ids) => routeRead(
+      () => base.markMessageAttentionRead(chatId, ids), () => acknowledge(chatId, ids)),
+    markAllChatReactionsRead: chatId => routeRead(() => base.markAllChatReactionsRead(chatId), async owner => {
       let from: string | undefined;
       do {
         const page = await base.loadReadStatePage(chatId, undefined, from, "reaction");
@@ -366,8 +367,8 @@ export const withLocalReadState = (base: TelegramTransport, onPolicyChanged: () 
       } while (owner === generation);
       state.ensure(chatId).reactionCount = 0;
       for (const record of state.scopes(chatId)) record.reactionCount = 0;
-      bump(chatId); await persist(); publish(chatId); schedule(chatId);
-    },
+      await commitRead(chatId);
+    }),
   };
   return new Proxy(base, {
     get(target, key) {

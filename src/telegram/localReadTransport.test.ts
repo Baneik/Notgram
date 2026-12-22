@@ -256,6 +256,44 @@ it("does not apply a delayed old-account read to the new account", async () => {
   expect(state.has("7")).toBe(false);
 });
 
+it("preserves other accounts when resuming cleanup before the first account load", async () => {
+  const survivor = { accountId: "default", chatId: "7", through: readCursor(message(5)) };
+  localStorage.setItem(LOCAL_READ_STATE_KEY, JSON.stringify([survivor, { ...survivor, accountId: "removed" }]));
+  const wrapped = withLocalReadState(new ReadingTransport(), () => undefined);
+  await wrapped.removeAccount("removed");
+  expect(JSON.parse(localStorage.getItem(LOCAL_READ_STATE_KEY)!)).toEqual([survivor]);
+  await wrapped.getAccountState();
+  expect((await wrapped.connect(() => undefined)).chats[0].lastReadInboxMessageId).toBe("5");
+  await wrapped.disconnect();
+});
+
+it("does not replace damaged records during startup cleanup", async () => {
+  localStorage.setItem(LOCAL_READ_STATE_KEY, "{broken");
+  const raw = new ReadingTransport();
+  const remove = vi.spyOn(raw, "removeAccount");
+  const wrapped = withLocalReadState(raw, () => undefined);
+  await expect(wrapped.removeAccount("removed")).rejects.toThrow();
+  expect(localStorage.getItem(LOCAL_READ_STATE_KEY)).toBe("{broken");
+  expect(remove).not.toHaveBeenCalled();
+});
+
+it("drops a retired remote read instead of starting a local read in the next account", async () => {
+  preferencesStore.setState({ blockReadReceipts: false });
+  const raw = new ReadingTransport();
+  raw.rows = [message(1)];
+  const lookup = vi.spyOn(raw, "loadReadStatePage");
+  let retire!: (error: Error) => void;
+  vi.spyOn(raw, "markChatRead").mockImplementation(() => new Promise((_, reject) => { retire = reject; }));
+  const wrapped = await open(raw);
+  const reading = wrapped.markChatRead("7");
+  await wrapped.selectAccount("second");
+  preferencesStore.setState({ blockReadReceipts: true });
+  retire(new ReadReceiptPolicyChanged());
+  await reading;
+  expect(lookup).not.toHaveBeenCalled();
+  expect(localStorage.getItem(LOCAL_READ_STATE_KEY)).toBeNull();
+});
+
 it("retires an asynchronously prepared remote read when blocking becomes enabled", async () => {
   const raw = new ReadingTransport(); raw.rawChat = chat(1); raw.rows = [message(1)];
   preferencesStore.setState({ blockReadReceipts: false });
