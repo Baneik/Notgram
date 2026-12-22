@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-20T00:33:55Z",
-  "updated_at": "2026-12-22T07:15:32Z",
+  "updated_at": "2026-12-22T07:34:41Z",
   "files": {
     ".env.example": {
       "role": "index",
@@ -47,9 +47,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "5092f0fd49d23cc49380f45ee37ac6f93675d3888119c4de4c133b0a399e5c9b",
-      "size": 140955,
-      "normalized_sha256": "5092f0fd49d23cc49380f45ee37ac6f93675d3888119c4de4c133b0a399e5c9b"
+      "sha256": "171faf4974def69e4a02e67fc47d415a5d713fab322dcf2153276992bef5db2a",
+      "size": 142572,
+      "normalized_sha256": "171faf4974def69e4a02e67fc47d415a5d713fab322dcf2153276992bef5db2a"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -131,9 +131,9 @@
     },
     "docs/refactoring-plan.md": {
       "role": "index",
-      "sha256": "e739db62330931733f351226acd769b37827f9d7ddc8525b412b7e3b3a0e4bd2",
-      "size": 28000,
-      "normalized_sha256": "e739db62330931733f351226acd769b37827f9d7ddc8525b412b7e3b3a0e4bd2"
+      "sha256": "56005c60a3533b5a98dc616504b0c93307c3f94cd63f66fbe7a08b55a9981a20",
+      "size": 30052,
+      "normalized_sha256": "56005c60a3533b5a98dc616504b0c93307c3f94cd63f66fbe7a08b55a9981a20"
     },
     "docs/release-versioning.md": {
       "role": "index",
@@ -335,15 +335,15 @@
     },
     "scripts/verify-import-boundaries.mjs": {
       "role": "index",
-      "sha256": "413782d2b3aaa26b4be782ca2e1b00a1a022825a11889d4f6b6c5b1c772a5967",
-      "size": 2529,
-      "normalized_sha256": "413782d2b3aaa26b4be782ca2e1b00a1a022825a11889d4f6b6c5b1c772a5967"
+      "sha256": "31f39016c0facafa78342f8cb3426e2dafded8bca8790588974fb482864a336c",
+      "size": 1531,
+      "normalized_sha256": "31f39016c0facafa78342f8cb3426e2dafded8bca8790588974fb482864a336c"
     },
     "scripts/verify-import-boundaries.test.mjs": {
       "role": "index",
-      "sha256": "c79a2a0f321b3dfcfe55f91c68b7c0aaeecc2f2b7451795ce6d5a52a20369a38",
-      "size": 2704,
-      "normalized_sha256": "c79a2a0f321b3dfcfe55f91c68b7c0aaeecc2f2b7451795ce6d5a52a20369a38"
+      "sha256": "e736823fca049dc1f2ef7311c33d76c3b927e41cb54cf0f2bc90d52cf097bbbc",
+      "size": 2808,
+      "normalized_sha256": "e736823fca049dc1f2ef7311c33d76c3b927e41cb54cf0f2bc90d52cf097bbbc"
     },
     "scripts/verify-motion-contract.mjs": {
       "role": "index",
@@ -2457,6 +2457,12 @@
       "size": 3920,
       "normalized_sha256": "82a10d137e9bb030462139fd1bd20285e96b91965fcfe1689ccca9d4a0b11543"
     },
+    "src/store/localReadDependencies.ts": {
+      "role": "index",
+      "sha256": "aebeb89c0a4aec3281091f2dd74d8a359b07d1850d9a22493e124fe5a6d05738",
+      "size": 781,
+      "normalized_sha256": "aebeb89c0a4aec3281091f2dd74d8a359b07d1850d9a22493e124fe5a6d05738"
+    },
     "src/store/localUserBlocks.test.ts": {
       "role": "observe",
       "sha256": "8e934086e883b5affef36c7bda3f3baf4c2fc6967d139eebae32f5d5814d39fb",
@@ -2801,9 +2807,9 @@
     },
     "src/store/telegramStore.ts": {
       "role": "index",
-      "sha256": "24587460e1247d9d6646b1189c297a1784a474a0465ed3c7718a2dcb2fff385a",
-      "size": 279333,
-      "normalized_sha256": "64f49b38c9afc71f4f1ba95a59c24b527cca15cf5cef585744ff84a75b054c33"
+      "sha256": "3bd352f036ea2d125e27d0f846a64a2145eb733b091f9d5dde63cec454fb4247",
+      "size": 279453,
+      "normalized_sha256": "8d9a231ba9e0b8943d189fcd166df0b05cbcaa566db542cad5cabca3d6977cf3"
     },
     "src/store/telegramStore.types.ts": {
       "role": "index",
@@ -2927,15 +2933,15 @@
     },
     "src/telegram/createTransport.test.ts": {
       "role": "observe",
-      "sha256": "27fc2874ae23ef6ddb05618a3967b6017a03b0ce8a22f147d575e9ff31095cd1",
-      "size": 1774,
-      "normalized_sha256": "27fc2874ae23ef6ddb05618a3967b6017a03b0ce8a22f147d575e9ff31095cd1"
+      "sha256": "246cf0675a4a46f36012d479fc794cd7d6894ae0bdffdc949a17efa3aaba0f5d",
+      "size": 2216,
+      "normalized_sha256": "246cf0675a4a46f36012d479fc794cd7d6894ae0bdffdc949a17efa3aaba0f5d"
     },
     "src/telegram/createTransport.ts": {
       "role": "index",
-      "sha256": "0b0c1b9b14a968a976e62e954b1ba03c564ccd985327111462d570d5857a922e",
-      "size": 1935,
-      "normalized_sha256": "0b0c1b9b14a968a976e62e954b1ba03c564ccd985327111462d570d5857a922e"
+      "sha256": "689aa2778a6450c8c1d923b786f271940dc6a81b0aac416f00663cb94468aa41",
+      "size": 1990,
+      "normalized_sha256": "689aa2778a6450c8c1d923b786f271940dc6a81b0aac416f00663cb94468aa41"
     },
     "src/telegram/deletedHistory.ts": {
       "role": "index",
@@ -3011,9 +3017,9 @@
     },
     "src/telegram/localReadBridge.test.ts": {
       "role": "observe",
-      "sha256": "a53456edb7133dc40cd420bd40fd00589aba40548f94a6111990d72ffdf50783",
-      "size": 5114,
-      "normalized_sha256": "a53456edb7133dc40cd420bd40fd00589aba40548f94a6111990d72ffdf50783"
+      "sha256": "7d422d47261200118b73f265dcd34ef781344b050ab8273ae1fb76ad5e6246ac",
+      "size": 9513,
+      "normalized_sha256": "7d422d47261200118b73f265dcd34ef781344b050ab8273ae1fb76ad5e6246ac"
     },
     "src/telegram/localReadHistory.test.ts": {
       "role": "observe",
@@ -3023,21 +3029,21 @@
     },
     "src/telegram/localReadState.ts": {
       "role": "index",
-      "sha256": "db2b38550cfb23571c90c80ef109db5b88bc7fb6e37be88bd5945d1935639163",
-      "size": 8432,
-      "normalized_sha256": "db2b38550cfb23571c90c80ef109db5b88bc7fb6e37be88bd5945d1935639163"
+      "sha256": "860c07610e1a0e80c03276c3ac6cd76bf00d96c9848cde57964b2eb544df90ef",
+      "size": 8447,
+      "normalized_sha256": "860c07610e1a0e80c03276c3ac6cd76bf00d96c9848cde57964b2eb544df90ef"
     },
     "src/telegram/localReadTransport.test.ts": {
       "role": "observe",
-      "sha256": "725a4f9bf5bf8273747e3a568e6d551f9459b2de7219fbe9cb5dee9eccb27943",
-      "size": 20998,
-      "normalized_sha256": "725a4f9bf5bf8273747e3a568e6d551f9459b2de7219fbe9cb5dee9eccb27943"
+      "sha256": "83898cc2fa985c9bf506d72de4b28e40f1047b168ffc7719563958a3c263dc00",
+      "size": 27368,
+      "normalized_sha256": "83898cc2fa985c9bf506d72de4b28e40f1047b168ffc7719563958a3c263dc00"
     },
     "src/telegram/localReadTransport.ts": {
       "role": "index",
-      "sha256": "4160829229c685aa7a7144b0f6bae88ebe4b08681c621014b86240b541ab1bb6",
-      "size": 20012,
-      "normalized_sha256": "4160829229c685aa7a7144b0f6bae88ebe4b08681c621014b86240b541ab1bb6"
+      "sha256": "759ecc63a19ab9661602774f2ed845c5c916e68bf30d4b1ce6e99af08cdd679a",
+      "size": 20783,
+      "normalized_sha256": "759ecc63a19ab9661602774f2ed845c5c916e68bf30d4b1ce6e99af08cdd679a"
     },
     "src/telegram/mediaCopy.ts": {
       "role": "index",
@@ -3155,9 +3161,9 @@
     },
     "src/telegram/readReceiptPolicy.ts": {
       "role": "index",
-      "sha256": "aca40d1054e3913b2eccc296a66ebb853e73d54e6fa1cd36bd2f1801a331c75f",
-      "size": 777,
-      "normalized_sha256": "aca40d1054e3913b2eccc296a66ebb853e73d54e6fa1cd36bd2f1801a331c75f"
+      "sha256": "0abf358e8b97163c338183c2f11789f5f98bdc4229a1d23c093c9cc7e2ea969f",
+      "size": 706,
+      "normalized_sha256": "0abf358e8b97163c338183c2f11789f5f98bdc4229a1d23c093c9cc7e2ea969f"
     },
     "src/telegram/reportLabels.ts": {
       "role": "index",
@@ -3341,15 +3347,15 @@
     },
     "src/telegram/tauriTransport.test.ts": {
       "role": "observe",
-      "sha256": "cdceffa1168df48b4e1a226dc0b160c508187414d868032c43b69e4f655ad76d",
-      "size": 186032,
-      "normalized_sha256": "d01ff8806be8db28aae1ff8b12e1491f512b267dd424622efabab1dd6a18acc1"
+      "sha256": "932a7779151d4559d4119bd3d2d93de5294b731d25581cb8d979faf02cde883f",
+      "size": 182454,
+      "normalized_sha256": "8628816eab57f30380a208ea38409e79d40b2978ca79cc3e2bbda38e8f6e9e48"
     },
     "src/telegram/tauriTransport.ts": {
       "role": "index",
-      "sha256": "4723110161cec26a1f8759307a25bd6826f1395b0efca893beac061a70f99e49",
-      "size": 181884,
-      "normalized_sha256": "4723110161cec26a1f8759307a25bd6826f1395b0efca893beac061a70f99e49"
+      "sha256": "5bd390b029e379158003b319f8534acf748c7ce9fd8d32680d4400310ed6ef69",
+      "size": 182017,
+      "normalized_sha256": "5bd390b029e379158003b319f8534acf748c7ce9fd8d32680d4400310ed6ef69"
     },
     "src/telegram/tdFileStateCache.test.ts": {
       "role": "observe",
