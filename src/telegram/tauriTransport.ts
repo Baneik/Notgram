@@ -2234,8 +2234,11 @@ export class TauriTelegramTransport implements TelegramTransport {
     chatId: string,
     messageId: string,
   ): Promise<MessagePermissions> {
+    const generation = this.sessionGeneration;
     const properties = await this.messageMediaService.getMessageProperties(chatId, messageId);
-    const chatPinPermission = await this.chatPinPermission(chatId);
+    this.assertSessionGeneration(generation);
+    const chatPinPermission = await this.chatPinPermission(chatId, generation);
+    this.assertSessionGeneration(generation);
     return chatPinPermission === false
       ? { ...properties, canPin: false }
       : properties;
@@ -3513,7 +3516,7 @@ export class TauriTelegramTransport implements TelegramTransport {
    * still reject `pinChatMessage` when a group member lacks the chat-level
    * pin right. Keep the menu and command guard aligned with that right.
    */
-  private async chatPinPermission(chatId: string): Promise<boolean | undefined> {
+  private async chatPinPermission(chatId: string, generation: number): Promise<boolean | undefined> {
     const rawChat = this.rawChats.get(chatId);
     if (!rawChat) return undefined;
     const type = asTdObject(rawChat.type);
@@ -3533,11 +3536,13 @@ export class TauriTelegramTransport implements TelegramTransport {
         group = type["@type"] === "chatTypeBasicGroup"
           ? await this.request({ "@type": "getBasicGroup", basic_group_id: numericId(groupId) })
           : await this.request({ "@type": "getSupergroup", supergroup_id: numericId(groupId) });
-        if (type["@type"] === "chatTypeBasicGroup") this.upsertBasicGroup(group);
-        else this.upsertSupergroup(group);
-      } catch {
+      } catch (error) {
+        if (error instanceof TdSessionSupersededError) throw error;
         return undefined;
       }
+      this.assertSessionGeneration(generation);
+      if (type["@type"] === "chatTypeBasicGroup") this.upsertBasicGroup(group);
+      else this.upsertSupergroup(group);
     }
     const status = asTdObject(group?.status);
     if (status?.["@type"] === "chatMemberStatusCreator") return true;

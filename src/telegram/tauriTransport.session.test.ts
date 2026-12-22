@@ -169,6 +169,104 @@ const channelReply = {
   type: { "@type": "chatTypeSupergroup", supergroup_id: 91, is_channel: true },
 };
 
+const pinnedMessage = (id: number) => ({
+  "@type": "message", id, chat_id: 7, date: 1_700_000_000 + id, is_pinned: true,
+  sender_id: { "@type": "messageSenderUser", user_id: 11 },
+  content: { "@type": "messageText", text: { "@type": "formattedText", text: "Pinned", entities: [] } },
+});
+
+it.each(["next page", "empty page", "failed search", "pin", "unpin", "properties"])(
+  "retires a pinned message %s after the broker reply and before its use", async action => {
+    const { transport, broker } = setup();
+    await transport.connect(vi.fn());
+    const request = vi.spyOn(broker, "request");
+    if (action === "failed search") request.mockRejectedValueOnce(new Error("search unavailable"));
+    else request.mockResolvedValueOnce(action === "next page"
+      ? { messages: [pinnedMessage(12)], next_from_message_id: 10 }
+      : { "@type": "ok" });
+    const pending = action === "pin"
+      ? transport.pinMessage({ chatId: "7", messageId: "12", onlyForSelf: false, disableNotification: true })
+      : action === "unpin" ? transport.unpinMessage("7", "12")
+      : action === "properties" ? transport.getMessageProperties("7", "12")
+      : transport.getPinnedMessages("7");
+    await Promise.resolve();
+    const [result] = await Promise.all([pending.catch(error => error), transport.connect(vi.fn())]);
+    expect(request.mock.calls.slice(1).map(([value]) => value["@type"])).toEqual(["getAuthorizationState"]);
+    expect(result).toBeInstanceOf(TdSessionSupersededError);
+  },
+);
+
+it("discards a late pinned message fallback without publishing detached history", async () => {
+  const { transport, broker } = setup();
+  await transport.connect(vi.fn());
+  let reply!: (raw: TdObject) => void;
+  const request = vi.spyOn(broker, "request").mockRejectedValueOnce(new Error("search unavailable"))
+    .mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }));
+  const old = transport.getPinnedMessages("7");
+  await vi.waitFor(() => expect(reply).toBeDefined());
+  expect(request.mock.calls[1][0]["@type"]).toBe("getChatPinnedMessage");
+  reply(pinnedMessage(12));
+  await Promise.resolve();
+  const current = vi.fn();
+  await Promise.all([expect(old).rejects.toBeInstanceOf(TdSessionSupersededError), transport.connect(current)]);
+  expect(current).not.toHaveBeenCalledWith(expect.objectContaining({ type: "message.upsert" }));
+});
+
+it("does not cache the old group's pin permission after reconnecting", async () => {
+  const { transport, broker } = setup();
+  await transport.connect(vi.fn());
+  const request = vi.spyOn(broker, "request");
+  const loadChatWithoutGroup = async () => {
+    request.mockResolvedValueOnce(channelReply).mockRejectedValueOnce(new Error("group unavailable"));
+    await expect(transport.refreshChatMembership("-72")).rejects.toThrow("group unavailable");
+  };
+  await loadChatWithoutGroup();
+  let reply!: (raw: TdObject) => void;
+  request.mockResolvedValueOnce({ can_be_pinned: true })
+    .mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }));
+  const old = transport.getMessageProperties("-72", "12");
+  await vi.waitFor(() => expect(reply).toBeDefined());
+  reply({ "@type": "supergroup", id: 91, status: { "@type": "chatMemberStatusLeft" } });
+  await Promise.resolve();
+  const [result] = await Promise.all([old.catch(error => error), transport.connect(vi.fn())]);
+  await loadChatWithoutGroup();
+  request.mockClear().mockResolvedValueOnce({ can_be_pinned: true })
+    .mockResolvedValueOnce({ "@type": "supergroup", id: 91, status: { "@type": "chatMemberStatusCreator" } });
+  await expect(transport.getMessageProperties("-72", "12")).resolves.toMatchObject({ canPin: true });
+  expect(request.mock.calls.map(([value]) => value["@type"])).toEqual(["getMessageProperties", "getSupergroup"]);
+  expect(result).toBeInstanceOf(TdSessionSupersededError);
+});
+
+it("uses the current session's latest pin only when a pinned search is unavailable", async () => {
+  const { transport, broker } = setup();
+  await transport.connect(vi.fn());
+  const request = vi.spyOn(broker, "request").mockRejectedValueOnce(new Error("search unavailable"))
+    .mockResolvedValueOnce(pinnedMessage(12));
+  await expect(transport.getPinnedMessages("7")).resolves.toMatchObject([{ id: "12", isPinned: true }]);
+  expect(request.mock.calls.map(([value]) => value["@type"])).toEqual(["searchChatMessages", "getChatPinnedMessage"]);
+  request.mockClear().mockRejectedValueOnce(new TdSessionSupersededError());
+  await expect(transport.getPinnedMessages("7")).rejects.toBeInstanceOf(TdSessionSupersededError);
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it("continues pinned pagination through a sync reset without publishing detached messages", async () => {
+  const { transport, broker } = setup();
+  const listener = vi.fn();
+  await transport.connect(listener);
+  listener.mockClear();
+  const request = vi.spyOn(broker, "request")
+    .mockResolvedValueOnce({ messages: [pinnedMessage(12)], next_from_message_id: 10 })
+    .mockResolvedValueOnce({ messages: [pinnedMessage(10)], next_from_message_id: 0 });
+  const list = transport.getPinnedMessages("7");
+  transport.resetSyncState();
+  await expect(list).resolves.toMatchObject([{ id: "12", isPinned: true }, { id: "10", isPinned: true }]);
+  expect(request.mock.calls.map(([value]) => value)).toMatchObject([0, 10].map(cursor => ({
+    "@type": "searchChatMessages", chat_id: 7, from_message_id: cursor,
+    filter: { "@type": "searchMessagesFilterPinned" },
+  })));
+  expect(listener).not.toHaveBeenCalled();
+});
+
 it.each(["read", "block", "unblock"])("retires a block list %s between the broker reply and its use", async action => {
   const { transport, broker } = setup();
   await transport.connect(vi.fn());

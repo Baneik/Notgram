@@ -254,6 +254,10 @@ export class TauriMessageMediaService {
 
   constructor(private readonly context: TauriMessageMediaServiceContext) {}
 
+  private assertSessionGeneration(generation: number) {
+    if (generation !== this.context.sessionGeneration()) throw new TdSessionSupersededError();
+  }
+
   async getMessageContext(chatId: string, messageId: string, limit = 31) {
     const boundedLimit = Math.max(1, Math.min(limit, 100));
     const newerCount = Math.min(49, Math.floor((boundedLimit - 1) / 2));
@@ -410,6 +414,7 @@ export class TauriMessageMediaService {
   }
 
   async getPinnedMessages(chatId: string) {
+    const generation = this.context.sessionGeneration();
     const known = [...(this.context.rawMessages.get(chatId)?.values() ?? [])]
       .filter((raw) => raw.is_pinned === true)
       .map((raw) => this.context.mapMessage(raw))
@@ -430,6 +435,7 @@ export class TauriMessageMediaService {
           limit: 100,
           filter: { "@type": "searchMessagesFilterPinned" },
         });
+        this.assertSessionGeneration(generation);
         for (const raw of asTdObjects(result.messages)) {
           const pinnedRaw = { ...raw, is_pinned: true };
           const message = this.context.mapMessage(pinnedRaw);
@@ -441,7 +447,9 @@ export class TauriMessageMediaService {
         seenCursors.add(nextFromMessageId);
         fromMessageId = nextFromMessageId;
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof TdSessionSupersededError) throw error;
+      this.assertSessionGeneration(generation);
       // Fall back to the latest pinned message on older TDLib deployments.
     }
     if (pinnedById.size === 0) try {
@@ -449,11 +457,14 @@ export class TauriMessageMediaService {
         "@type": "getChatPinnedMessage",
         chat_id: numericId(chatId),
       });
+      this.assertSessionGeneration(generation);
       const pinned = this.context.mapMessage(raw);
       if (pinned && pinned.chatId === chatId) {
         pinnedById.set(pinned.id, { ...pinned, isPinned: true });
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof TdSessionSupersededError) throw error;
+      this.assertSessionGeneration(generation);
       // Chats without a pinned message return an ordinary TDLib error.
     }
     return [...pinnedById.values()]
@@ -461,6 +472,7 @@ export class TauriMessageMediaService {
   }
 
   async pinMessage(input: PinMessageInput) {
+    const generation = this.context.sessionGeneration();
     await this.context.request({
       "@type": "pinChatMessage",
       chat_id: numericId(input.chatId),
@@ -468,15 +480,18 @@ export class TauriMessageMediaService {
       disable_notification: input.disableNotification,
       only_for_self: input.onlyForSelf,
     });
+    this.assertSessionGeneration(generation);
     this.context.patchMessage(input.chatId, input.messageId, { is_pinned: true });
   }
 
   async unpinMessage(chatId: string, messageId: string) {
+    const generation = this.context.sessionGeneration();
     await this.context.request({
       "@type": "unpinChatMessage",
       chat_id: numericId(chatId),
       message_id: numericId(messageId),
     });
+    this.assertSessionGeneration(generation);
     this.context.patchMessage(chatId, messageId, { is_pinned: false });
   }
 
