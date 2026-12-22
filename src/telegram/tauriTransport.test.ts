@@ -2711,91 +2711,6 @@ describe("TauriTelegramTransport message operations", () => {
     }]);
   });
 
-  it("adds and removes emoji reactions through typed TDLib requests", async () => {
-    const transport = new TauriTelegramTransport();
-    const internal = transport as unknown as TestableTransport;
-    const requests: TdObject[] = [];
-    internal.request = async (request) => {
-      requests.push(request);
-      return { "@type": "ok" };
-    };
-
-    await transport.setMessageReaction({
-      chatId: "7",
-      messageId: "12",
-      emoji: "👍",
-      chosen: true,
-    });
-    await transport.setMessageReaction({
-      chatId: "7",
-      messageId: "12",
-      emoji: "👍",
-      chosen: false,
-    });
-
-    expect(requests).toEqual([
-      {
-        "@type": "addMessageReaction",
-        chat_id: 7,
-        message_id: 12,
-        reaction_type: { "@type": "reactionTypeEmoji", emoji: "👍" },
-        is_big: false,
-        update_recent_reactions: true,
-      },
-      {
-        "@type": "removeMessageReaction",
-        chat_id: 7,
-        message_id: 12,
-        reaction_type: { "@type": "reactionTypeEmoji", emoji: "👍" },
-      },
-    ]);
-  });
-
-  it("submits poll positions and refreshes the message from TDLib", async () => {
-    const transport = new TauriTelegramTransport();
-    const internal = transport as unknown as TestableTransport;
-    const requests: TdObject[] = [];
-    const events: Parameters<TelegramEventListener>[0][] = [];
-    internal.listener = (event) => events.push(event);
-    internal.request = async (request) => {
-      requests.push(request);
-      if (request["@type"] === "getMessage") {
-        return {
-          ...rawMessage(12),
-          content: {
-            "@type": "messagePoll",
-            poll: {
-              id: 91,
-              question: { text: "Choose", entities: [] },
-              options: [{
-                id: "a",
-                text: { text: "A", entities: [] },
-                voter_count: 1,
-                vote_percentage: 100,
-                is_chosen: true,
-              }],
-              total_voter_count: 1,
-              type: { "@type": "pollTypeRegular" },
-              allows_revoting: true,
-            },
-          },
-        };
-      }
-      return { "@type": "ok" };
-    };
-
-    await transport.setPollAnswer({ chatId: "7", messageId: "12", optionPositions: [1, 0, 1] });
-
-    expect(requests).toEqual([
-      { "@type": "setPollAnswer", chat_id: 7, message_id: 12, option_ids: [0, 1] },
-      { "@type": "getMessage", chat_id: 7, message_id: 12 },
-    ]);
-    expect(events.at(-1)).toMatchObject({
-      type: "message.upsert",
-      message: { id: "12", content: { kind: "poll", pollId: "91" } },
-    });
-  });
-
   it("pins, unpins, and configures auto-delete through typed TDLib requests", async () => {
     const transport = new TauriTelegramTransport();
     const internal = transport as unknown as TestableTransport;
@@ -3275,45 +3190,6 @@ describe("TauriTelegramTransport message operations", () => {
         },
       },
     });
-  });
-
-  it("loads reaction senders through the paged TDLib API", async () => {
-    const transport = new TauriTelegramTransport();
-    const internal = transport as unknown as TestableTransport;
-    const requests: TdObject[] = [];
-    internal.request = async (request) => {
-      requests.push(request);
-      return {
-        "@type": "addedReactions",
-        total_count: 1,
-        reactions: [{
-          type: { "@type": "reactionTypeEmoji", emoji: "👍" },
-          sender_id: { "@type": "messageSenderUser", user_id: 11 },
-          is_outgoing: false,
-          date: 1_700_000_000,
-        }],
-        next_offset: "",
-      };
-    };
-
-    await expect(transport.getMessageReactionSenders({
-      chatId: "7",
-      messageId: "12",
-      type: { kind: "emoji", emoji: "👍" },
-      offset: "",
-      limit: 50,
-    })).resolves.toMatchObject({
-      totalCount: 1,
-      senders: [{ senderId: "11", type: { kind: "emoji", emoji: "👍" } }],
-    });
-    expect(requests).toEqual([{
-      "@type": "getMessageAddedReactions",
-      chat_id: 7,
-      message_id: 12,
-      reaction_type: { "@type": "reactionTypeEmoji", emoji: "👍" },
-      offset: "",
-      limit: 50,
-    }]);
   });
 
   it("writes, clears, and publishes chat drafts through the current TDLib schema", async () => {

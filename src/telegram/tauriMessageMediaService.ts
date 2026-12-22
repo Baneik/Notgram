@@ -360,6 +360,7 @@ export class TauriMessageMediaService {
   }
 
   async setMessageReaction(input: SetMessageReactionInput) {
+    const generation = this.context.sessionGeneration();
     const request = {
       "@type": input.chosen ? "addMessageReaction" : "removeMessageReaction",
       chat_id: numericId(input.chatId),
@@ -371,12 +372,14 @@ export class TauriMessageMediaService {
       request.update_recent_reactions = true;
     }
     await this.context.request(request);
+    this.assertSessionGeneration(generation);
   }
 
   async getMessageReactionSenders(input: GetMessageReactionSendersInput) {
     if (input.type.kind === "paid") {
       throw new Error(translate("付费回应不提供成员列表"));
     }
+    const generation = this.context.sessionGeneration();
     const limit = Math.max(1, Math.min(input.limit ?? 100, 100));
     const reactionType = input.type.kind === "emoji"
       ? { "@type": "reactionTypeEmoji", emoji: input.type.emoji }
@@ -389,10 +392,12 @@ export class TauriMessageMediaService {
       offset: input.offset ?? "",
       limit,
     });
+    this.assertSessionGeneration(generation);
     return mapTdMessageReactionSenders(result);
   }
 
   async setPollAnswer(input: SetPollAnswerInput) {
+    const generation = this.context.sessionGeneration();
     const optionPositions = [...new Set(input.optionPositions)].sort((left, right) => left - right);
     if (optionPositions.length > 100 || optionPositions.some(
       (position) => !Number.isSafeInteger(position) || position < 0 || position > 99,
@@ -403,11 +408,14 @@ export class TauriMessageMediaService {
       message_id: numericId(input.messageId),
       option_ids: optionPositions,
     });
+    // The follow-up read must never start on a replacement connection.
+    this.assertSessionGeneration(generation);
     const refreshed = await this.context.request({
       "@type": "getMessage",
       chat_id: numericId(input.chatId),
       message_id: numericId(input.messageId),
     });
+    this.assertSessionGeneration(generation);
     if (tdId(refreshed.chat_id) === input.chatId && tdId(refreshed.id) === input.messageId) {
       this.context.emitMessage(refreshed);
     }

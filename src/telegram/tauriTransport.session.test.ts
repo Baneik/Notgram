@@ -175,6 +175,121 @@ const pinnedMessage = (id: number) => ({
   content: { "@type": "messageText", text: { "@type": "formattedText", text: "Pinned", entities: [] } },
 });
 
+const pollMessage: TdObject = {
+  "@type": "message", id: 12, chat_id: 7, date: 1_700_000_000,
+  sender_id: { "@type": "messageSenderUser", user_id: 11 },
+  content: {
+    "@type": "messagePoll",
+    poll: {
+      id: 91, question: { text: "Choose", entities: [] },
+      options: [{
+        id: "a", text: { text: "A", entities: [] },
+        voter_count: 1, vote_percentage: 100, is_chosen: true,
+      }],
+      total_voter_count: 1, type: { "@type": "pollTypeRegular" }, allows_revoting: true,
+    },
+  },
+};
+const interactionTarget = { chatId: "7", messageId: "12" };
+const emojiType = { kind: "emoji", emoji: "👍" } as const;
+
+it.each(["add", "remove", "senders", "vote"])(
+  "rejects a late %s result when a new session starts after the broker reply", async action => {
+    const { transport, broker } = setup();
+    await transport.connect(vi.fn());
+    const request = vi.spyOn(broker, "request").mockResolvedValueOnce({ "@type": "ok" });
+    const old = action === "vote"
+      ? transport.setPollAnswer({ ...interactionTarget, optionPositions: [1] })
+      : action === "senders"
+        ? transport.getMessageReactionSenders({ ...interactionTarget, type: emojiType })
+        : transport.setMessageReaction({ ...interactionTarget, emoji: emojiType.emoji, chosen: action === "add" });
+    await Promise.resolve();
+    const [result] = await Promise.all([old.catch(error => error), transport.connect(vi.fn())]);
+    expect(request.mock.calls.slice(1).map(([value]) => value["@type"])).toEqual(["getAuthorizationState"]);
+    expect(result).toBeInstanceOf(TdSessionSupersededError);
+  },
+);
+
+it("never publishes a poll refreshed by the previous session", async () => {
+  const { transport, broker } = setup();
+  await transport.connect(vi.fn());
+  let reply!: (value: TdObject) => void;
+  vi.spyOn(broker, "request").mockResolvedValueOnce({ "@type": "ok" })
+    .mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }));
+  const vote = transport.setPollAnswer({ ...interactionTarget, optionPositions: [] });
+  await vi.waitFor(() => expect(reply).toBeDefined());
+  reply(pollMessage);
+  await Promise.resolve();
+  const current = vi.fn();
+  const [result] = await Promise.all([vote.catch(error => error), transport.connect(current)]);
+  expect(current).not.toHaveBeenCalledWith(expect.objectContaining({ type: "message.upsert" }));
+  expect(result).toBeInstanceOf(TdSessionSupersededError);
+});
+
+it("submits sorted poll positions and refreshes only the original message across sync resets", async () => {
+  const { transport, broker } = setup();
+  const listener = vi.fn();
+  await transport.connect(listener);
+  const request = vi.spyOn(broker, "request").mockResolvedValueOnce({ "@type": "ok" })
+    .mockResolvedValueOnce(pollMessage);
+  const vote = transport.setPollAnswer({ ...interactionTarget, optionPositions: [1, 0, 1] });
+  transport.resetSyncState();
+  await vote;
+  expect(request.mock.calls.map(([value]) => value)).toEqual([
+    { "@type": "setPollAnswer", chat_id: 7, message_id: 12, option_ids: [0, 1] },
+    { "@type": "getMessage", chat_id: 7, message_id: 12 },
+  ]);
+  expect(listener).toHaveBeenCalledWith(expect.objectContaining({
+    type: "message.upsert", message: expect.objectContaining({
+      id: "12", chatId: "7", content: expect.objectContaining({ kind: "poll", pollId: "91" }),
+    }),
+  }));
+  listener.mockClear();
+  request.mockResolvedValueOnce({ "@type": "ok" }).mockResolvedValueOnce({ ...pollMessage, chat_id: 9 });
+  await transport.setPollAnswer({ ...interactionTarget, optionPositions: [] });
+  expect(request.mock.calls[2][0]).toMatchObject({ "@type": "setPollAnswer", option_ids: [] });
+  expect(listener).not.toHaveBeenCalledWith(expect.objectContaining({ type: "message.upsert" }));
+});
+
+it("adds and removes emoji reactions exactly once through a sync reset", async () => {
+  const { transport, broker } = setup();
+  await transport.connect(vi.fn());
+  const request = vi.spyOn(broker, "request").mockResolvedValue({ "@type": "ok" });
+  const input = { ...interactionTarget, emoji: emojiType.emoji };
+  const add = transport.setMessageReaction({ ...input, chosen: true });
+  transport.resetSyncState();
+  await add;
+  await transport.setMessageReaction({ ...input, chosen: false });
+  const target = { chat_id: 7, message_id: 12, reaction_type: { "@type": "reactionTypeEmoji", emoji: "👍" } };
+  expect(request.mock.calls.map(([value]) => value)).toEqual([
+    { "@type": "addMessageReaction", ...target, is_big: false, update_recent_reactions: true },
+    { "@type": "removeMessageReaction", ...target },
+  ]);
+});
+
+it("loads paged reaction senders across a sync reset and keeps paid senders private", async () => {
+  const { transport, broker } = setup();
+  await transport.connect(vi.fn());
+  const request = vi.spyOn(broker, "request").mockResolvedValueOnce({
+    "@type": "addedReactions", total_count: 1, next_offset: "more",
+    reactions: [{
+      type: { "@type": "reactionTypeEmoji", emoji: "👍" },
+      sender_id: { "@type": "messageSenderUser", user_id: 11 },
+      is_outgoing: false, date: 1_700_000_000,
+    }],
+  });
+  const page = transport.getMessageReactionSenders({ ...interactionTarget, type: emojiType, offset: "", limit: 50 });
+  transport.resetSyncState();
+  await expect(page).resolves.toMatchObject({
+    totalCount: 1, nextOffset: "more", senders: [{ senderId: "11", type: emojiType }],
+  });
+  await expect(transport.getMessageReactionSenders({ ...interactionTarget, type: { kind: "paid" } })).rejects.toThrow();
+  expect(request.mock.calls.map(([value]) => value)).toEqual([{
+    "@type": "getMessageAddedReactions", chat_id: 7, message_id: 12,
+    reaction_type: { "@type": "reactionTypeEmoji", emoji: "👍" }, offset: "", limit: 50,
+  }]);
+});
+
 it.each(["next page", "empty page", "failed search", "pin", "unpin", "properties"])(
   "retires a pinned message %s after the broker reply and before its use", async action => {
     const { transport, broker } = setup();
