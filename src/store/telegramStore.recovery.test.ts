@@ -37,6 +37,8 @@ class RecoveryTransport extends MockTelegramTransport {
 }
 
 describe("account switch recovery", () => {
+  afterEach(() => vi.useRealTimers());
+
   const setup = async () => {
     const transport = new RecoveryTransport();
     const reload = vi.fn();
@@ -131,6 +133,57 @@ describe("account switch recovery", () => {
     await old;
     expect(store.getState().messages.get("chat-product")?.map(item => item.id)).toEqual(["new"]);
     expect(store.getState().histories.get("chat-product")?.hasMore).toBe(false);
+  });
+
+  it.each([true, false])("retires group lookups across a switch attempt (saved: %s)", async saved => {
+    const { store, transport } = await setup();
+    const data = await transport.getChatManagement("chat-product");
+    const load = vi.spyOn(transport, "getChatManagement");
+    let finish!: () => void;
+    let finishCurrent!: () => void;
+    load.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(data); }));
+    load.mockImplementationOnce(() => new Promise(resolve => { finishCurrent = () => resolve(data); }));
+    const old = store.getState().loadChatManagement("chat-product");
+    transport.events?.({ type: "sync.required" });
+    expect(store.getState().loadChatManagement("chat-product")).toBe(old);
+    if (!saved) vi.spyOn(transport, "saveCachedSnapshot").mockRejectedValueOnce(new Error("save failed"));
+    expect(await store.getState().switchAccount("secondary")).toBe(saved);
+    const current = store.getState().loadChatManagement("chat-product");
+    finish();
+    expect(await old).toBeUndefined();
+    expect(store.getState().loadChatManagement("chat-product")).toBe(current);
+    finishCurrent();
+    expect(await current).toMatchObject({ chatId: "chat-product" });
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(store.getState().groupManagementLoading).toBe(false);
+  });
+
+  it("starts a fresh management page when returning to an already superseded offset", async () => {
+    const { store, transport } = await setup();
+    const data = await transport.getChatManagement("chat-product");
+    let finish!: () => void;
+    vi.spyOn(transport, "getChatManagement").mockImplementationOnce(() =>
+      new Promise(resolve => { finish = () => resolve(data); }));
+    const old = store.getState().loadChatManagement("chat-product");
+    await store.getState().loadChatManagement("chat-product", 50);
+    const current = store.getState().loadChatManagement("chat-product");
+    finish();
+    expect(await old).toBeUndefined();
+    expect(await current).toMatchObject({ chatId: "chat-product", memberOffset: 0 });
+  });
+
+  it("cancels an old removal timer without publishing a change in the new account", async () => {
+    vi.useFakeTimers();
+    const { store, transport } = await setup();
+    transport.events?.({
+      type: "message.remove", chatId: "chat-product", messageId: "before-sleep", permanent: true, source: "local",
+    });
+    expect(store.getState().removingMessages.get("chat-product")).toHaveLength(1);
+    expect(await store.getState().switchAccount("secondary")).toBe(true);
+    const cleared = store.getState().removingMessages;
+    expect(cleared.size).toBe(0);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(store.getState().removingMessages).toBe(cleared);
   });
 });
 

@@ -330,8 +330,17 @@ export const createTelegramStore = (
     const topicReadRequests = new Map<string, Promise<boolean>>();
     const forumTopicsRefreshedAt = new Map<string, number>();
     const forumRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
-    const groupManagementLoads = new Map<string, Promise<ChatManagement | undefined>>();
+    // Only the latest page can populate the single management view.
+    let groupManagementLoad: {
+      chatId: string;
+      memberOffset: number;
+      promise: Promise<ChatManagement | undefined>;
+    } | undefined;
     let groupManagementLoadRevision = 0;
+    const invalidateGroupManagementLoad = () => {
+      groupManagementLoadRevision += 1;
+      groupManagementLoad = undefined;
+    };
     const chatAdministratorLabelLoads = new Map<string, Promise<Record<string, string>>>();
     const chatAdministratorLabelsUpdatedAt = new Map<string, number>();
     let chatAdministratorLabelsGeneration = 0;
@@ -1148,6 +1157,7 @@ export const createTelegramStore = (
       chatJoinTargets.clear();
       history.clear();
       pendingPinnedReorders.clear();
+      pendingFolderReorder = undefined;
       removedMessageIds.clear();
       deletedHistory.clear();
       historyDeletionVersions.clear();
@@ -1163,6 +1173,10 @@ export const createTelegramStore = (
       savedLocalReferences = [];
       if (expiryTimer) globalThis.clearTimeout(expiryTimer);
       expiryTimer = undefined;
+      expiryMessages = undefined;
+      expiryChats = undefined;
+      for (const timer of removalTimers.values()) globalThis.clearTimeout(timer);
+      removalTimers.clear();
       sharedMediaIndex.clear();
       advanceConversationGeneration();
       transport.setConversationFocus?.();
@@ -1183,6 +1197,7 @@ export const createTelegramStore = (
       readRequestChains.clear();
       forumUnreadState.reset();
       topicReadRequests.clear();
+      invalidateGroupManagementLoad();
       chatAdministratorLabelLoads.clear();
       chatAdministratorLabelsUpdatedAt.clear();
       chatAdministratorLabelsGeneration += 1;
@@ -1806,7 +1821,7 @@ export const createTelegramStore = (
       readRequestChains.delete(fromChatId);
       forumUnreadState.discard(fromChatId);
       forumUnreadState.discard(toChatId);
-      groupManagementLoads.delete(fromChatId);
+      if (groupManagementLoad?.chatId === fromChatId) invalidateGroupManagementLoad();
       chatAdministratorLabelLoads.delete(fromChatId);
       forumTopicsRefreshedAt.delete(fromChatId);
       globalThis.clearTimeout(forumRefreshTimers.get(fromChatId));
@@ -2684,6 +2699,7 @@ export const createTelegramStore = (
       let disconnectStarted = false;
       accountTransition = true;
       accountGeneration += 1;
+      invalidateGroupManagementLoad();
       messagePermissionCache.clear();
       messagePermissionRequests.clear();
       incomingAlbums.reset();
@@ -2695,6 +2711,7 @@ export const createTelegramStore = (
       set({
         accountPending: true,
         accountSwitching,
+        groupManagementLoading: false,
         accountError: undefined,
         error: undefined,
         operationError: undefined,
@@ -4275,12 +4292,13 @@ export const createTelegramStore = (
 
       loadChatManagement: (chatId, memberOffset = 0) => {
         if (!requireManagementCapability(chatId, "canOpenManagement", translate("当前账号没有群组管理权限"))) {
+          invalidateGroupManagementLoad();
           set({ groupManagement: undefined, groupManagementLoading: false, groupManagementError: translate("当前账号没有群组管理权限") });
           return Promise.resolve(undefined);
         }
-        const key = `${chatId}:${memberOffset}`;
-        const existing = groupManagementLoads.get(key);
-        if (existing) return existing;
+        if (groupManagementLoad?.chatId === chatId && groupManagementLoad.memberOffset === memberOffset) {
+          return groupManagementLoad.promise;
+        }
         const generation = accountGeneration;
         const revision = ++groupManagementLoadRevision;
         const request = (async () => {
@@ -4317,10 +4335,10 @@ export const createTelegramStore = (
             if (generation === accountGeneration && revision === groupManagementLoadRevision) set({ groupManagementLoading: false, groupManagementError: errorMessage(error, translate("无法读取群组管理资料")) });
             return undefined;
           } finally {
-            if (generation === accountGeneration) groupManagementLoads.delete(key);
+            if (revision === groupManagementLoadRevision) groupManagementLoad = undefined;
           }
         })();
-        groupManagementLoads.set(key, request);
+        groupManagementLoad = { chatId, memberOffset, promise: request };
         return request;
       },
 
