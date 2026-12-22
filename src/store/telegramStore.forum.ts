@@ -1,18 +1,23 @@
 import { translate } from "../i18n";
 import type { TelegramTransport } from "../telegram/transport";
-import type { Chat, ForumTopic, ForumTopicPage } from "../telegram/types";
+import type { Chat, ChatDraft, ForumTopic, ForumTopicPage } from "../telegram/types";
 import { hasChatDraftContent } from "../telegram/chatDraft";
 import { canDeleteForumTopic } from "../telegram/forumTopicPermissions";
 import type { TelegramState } from "./telegramStore.types";
 
-type ForumStoreState = Pick<
-  TelegramState,
-  "chats" | "drafts" | "forumTopics" | "forumTopicsLoading"
+type ForumTransport = Pick<
+  TelegramTransport,
+  | "getForumTopics"
+  | "getForumTopic"
+  | "createForumTopic"
+  | "editForumTopic"
+  | "setForumTopicClosed"
+  | "setForumTopicPinned"
+  | "setGeneralForumTopicHidden"
+  | "deleteForumTopic"
 >;
 
-type StoreSetter = (
-  patch: Partial<TelegramState> | ((state: TelegramState) => Partial<TelegramState>),
-) => void;
+type ForumPatch = Partial<Pick<TelegramState, "drafts" | "forumTopics" | "forumTopicsLoading" | "operationError">>;
 
 export interface ForumController {
   reset: () => void;
@@ -28,9 +33,14 @@ export interface ForumController {
 }
 
 export interface ForumControllerOptions {
-  transport: TelegramTransport;
-  get: () => ForumStoreState;
-  set: StoreSetter;
+  transport: ForumTransport;
+  get: () => {
+    readonly chats: ReadonlyMap<string, Readonly<Chat>>;
+    readonly drafts: ReadonlyMap<string, ChatDraft>;
+    readonly forumTopics: ReadonlyMap<string, ForumTopic[]>;
+    readonly forumTopicsLoading: ReadonlySet<string>;
+  };
+  set: (patch: ForumPatch) => void;
   topicKey: (chatId: string, topicId?: string) => string;
   onError: (error: unknown, fallback: string) => string;
   onTopicsLoaded?: (chatId: string, query: string, page: ForumTopicPage, sourceChat: Chat | undefined,
