@@ -4,8 +4,28 @@ import { useEffect, useState } from "react";
 import { useLocalUserBlocks, type LocalUserBlockMode } from "../store/localUserBlocks";
 import { useTelegramStore } from "../store/telegramStore";
 import { useStableVisibility } from "../hooks/useStableVisibility";
-import type { DeviceSession, PrivacyRule, PrivacySettingKey } from "../telegram/types";
+import type { BlockedSender, DeviceSession, PrivacyRule, PrivacySettingKey } from "../telegram/types";
 import { Avatar } from "./Avatar";
+
+function UnblockSenderButton({ sender }: { sender: BlockedSender }) {
+  const setBlocked = useTelegramStore((state) => state.setMessageSenderBlocked);
+  const [pending, setPending] = useState(false);
+  return (
+    <button
+      className="dialog-secondary"
+      type="button"
+      disabled={pending}
+      onClick={async () => {
+        setPending(true);
+        await setBlocked(sender.id, sender.kind, false);
+        setPending(false);
+      }}
+    >
+      {pending ? <LoaderCircle className="spin" size={14} /> : <UserRoundX size={14} />}
+      {translate("解除屏蔽")}
+    </button>
+  );
+}
 
 export function SafetySettings() {
   const activeAccountId = useTelegramStore((state) => state.activeAccountId);
@@ -17,8 +37,7 @@ export function SafetySettings() {
   const loading = useTelegramStore((state) => state.blockedSendersLoading);
   const showLoading = useStableVisibility(loading);
   const load = useTelegramStore((state) => state.loadBlockedSenders);
-  const setBlocked = useTelegramStore((state) => state.setMessageSenderBlocked);
-  const [pending, setPending] = useState<string>();
+  const canLoad = useTelegramStore((state) => state.authorization.kind === "ready" && !state.accountPending);
   const [privacyPending, setPrivacyPending] = useState<PrivacySettingKey>();
   const [privacyError, setPrivacyError] = useState<string>();
   const getSessions = useTelegramStore((state) => state.getActiveSessions);
@@ -32,10 +51,12 @@ export function SafetySettings() {
     { key: "showStatus", label: translate("最后上线与在线状态") }, { key: "showPhoneNumber", label: translate("手机号码") }, { key: "showProfilePhoto", label: translate("头像") }, { key: "allowCalls", label: translate("来电") }, { key: "allowChatInvites", label: translate("新聊天邀请") }, { key: "allowSecretChats", label: translate("秘密聊天") },
   ];
   useEffect(() => {
-    void load();
+    if (canLoad) void load();
+  }, [canLoad, activeAccountId, load]);
+  useEffect(() => {
     void getSessions().then(setSessions);
     void Promise.all(privacySettings.map(async ({ key }) => [key, await getPrivacyRules(key)] as const)).then((entries) => setPrivacyRulesState(Object.fromEntries(entries)));
-  }, [getPrivacyRules, getSessions, load]);
+  }, [getPrivacyRules, getSessions]);
   const refreshSessions = async () => setSessions(await getSessions());
   const updatePrivacy = async (key: PrivacySettingKey, value: PrivacyRule["kind"]) => {
     if (privacyPending) return;
@@ -104,25 +125,13 @@ export function SafetySettings() {
           ) : blockedSenders.length === 0 ? (
             <p className="settings-empty">{translate("暂无屏蔽对象")}</p>
           ) : blockedSenders.map((sender) => (
-            <div className="blocked-sender-row" key={`${sender.kind}:${sender.id}`}>
+            <div className="blocked-sender-row" key={`${activeAccountId}:${sender.kind}:${sender.id}`}>
               <Avatar avatar={sender.avatar} size="small" />
               <span>
                 <strong>{sender.title}</strong>
                 <small>{sender.kind === "user" ? translate("用户") : translate("频道")}</small>
               </span>
-              <button
-                className="dialog-secondary"
-                type="button"
-                disabled={pending === sender.id}
-                onClick={async () => {
-                  setPending(sender.id);
-                  await setBlocked(sender.id, sender.kind, false);
-                  setPending(undefined);
-                }}
-              >
-                {pending === sender.id
-                  ? <LoaderCircle className="spin" size={14} />
-                  : <UserRoundX size={14} />}{translate("解除屏蔽")}</button>
+              {canLoad && <UnblockSenderButton sender={sender} />}
             </div>
           ))}
         </div>

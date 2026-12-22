@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { MockTelegramTransport } from "../telegram/mockTransport";
 import { mockSnapshot } from "../telegram/mockData";
 import type { TelegramEventListener } from "../telegram/transport";
-import type { Chat, ChatHistoryPage, Message, NewChatKind } from "../telegram/types";
+import type { BlockedSender, Chat, ChatHistoryPage, Message, NewChatKind } from "../telegram/types";
 import { createTelegramStore } from "./telegramStore";
 import { pendingCachedIdsAfterConfirmation, reachedCachedHistoryBoundary } from "./telegramStore.messages";
 
@@ -260,6 +260,166 @@ describe("account switch recovery", () => {
         ]),
       }));
     }
+  });
+
+  describe("Telegram block list", () => {
+    const sender = (title: string, kind: BlockedSender["kind"] = "user"): BlockedSender => ({
+      id: "42", kind, title, avatar: { label: title, color: "#73808c" },
+    });
+    const deferred = <T,>() => {
+      let resolve!: (value: T) => void;
+      let reject!: (error: Error) => void;
+      const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+      return { promise, resolve, reject };
+    };
+
+    it.each(["switched", "save failed", "disconnect failed", "logout failed", "closed"])(
+      "retires the list and unconfirmed changes on %s", async outcome => {
+        const { store, transport, disconnect } = await setup();
+        const list = deferred<BlockedSender[]>();
+        const change = deferred<void>();
+        const read = vi.spyOn(transport, "getBlockedSenders").mockReturnValueOnce(list.promise);
+        const write = vi.spyOn(transport, "setMessageSenderBlocked")
+          .mockReturnValueOnce(change.promise).mockReturnValueOnce(change.promise);
+        const { loadBlockedSenders, setMessageSenderBlocked, switchAccount, logOutCurrentAccount } = store.getState();
+        const oldList = loadBlockedSenders();
+        const block = setMessageSenderBlocked("42", "chat", true);
+        const unblock = setMessageSenderBlocked("42", "user", false);
+        if (outcome === "save failed") vi.spyOn(transport, "saveCachedSnapshot").mockRejectedValueOnce(new Error(outcome));
+        if (outcome === "disconnect failed") disconnect.mockRejectedValueOnce(new Error(outcome));
+        if (outcome === "logout failed") vi.spyOn(transport, "logOut").mockRejectedValueOnce(new Error(outcome));
+        if (outcome === "closed") transport.events?.({ type: "authorization.changed", state: { kind: "closed" } });
+        const switching = outcome === "closed" ? false : outcome === "logout failed" ? logOutCurrentAccount() : switchAccount("secondary");
+        expect(store.getState().blockedSendersLoading).toBe(false);
+        await loadBlockedSenders();
+        expect(await setMessageSenderBlocked("42", "chat", true)).toBe(false);
+        expect(write).toHaveBeenCalledTimes(2);
+        expect(await switching).toBe(outcome === "switched");
+        store.setState({ blockedSenders: [sender("Current")], operationError: "current" });
+        change.resolve();
+        list.resolve([sender("Old")]);
+        await oldList;
+        expect(await Promise.all([block, unblock])).toEqual([false, false]);
+        expect(read).toHaveBeenCalledTimes(1);
+        expect(store.getState()).toMatchObject({
+          blockedSenders: [sender("Current")], blockedSendersLoading: false, operationError: "current",
+        });
+      },
+    );
+
+    it.each([[true, true], [true, false], [false, true], [false, false]])(
+      "protects a new read from an old post-block refresh (switched: %s, old read failed: %s)", async (switched, failed) => {
+        const { store, transport } = await setup();
+        const old = deferred<BlockedSender[]>();
+        const current = deferred<BlockedSender[]>();
+        const read = vi.spyOn(transport, "getBlockedSenders")
+          .mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise);
+        vi.spyOn(transport, "setMessageSenderBlocked").mockResolvedValue(undefined);
+        const block = store.getState().setMessageSenderBlocked("42", "user", true);
+        await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+        if (!switched) vi.spyOn(transport, "saveCachedSnapshot").mockRejectedValueOnce(new Error("save failed"));
+        expect(await store.getState().switchAccount("secondary")).toBe(switched);
+        store.setState({ operationError: "current" });
+        const loading = store.getState().loadBlockedSenders();
+        if (failed) old.reject(new Error("old error"));
+        else old.resolve([sender("Old")]);
+        expect(await block).toBe(false);
+        expect(store.getState()).toMatchObject({ blockedSenders: [], blockedSendersLoading: true, operationError: "current" });
+        current.resolve([sender("Current")]);
+        await loading;
+        expect(store.getState()).toMatchObject({
+          blockedSenders: [sender("Current")], blockedSendersLoading: false, operationError: "current",
+        });
+      },
+    );
+
+    it("ignores old list and write failures while the same sender is pending in the next account", async () => {
+      const { store, transport } = await setup();
+      const list = deferred<BlockedSender[]>();
+      const old = deferred<void>();
+      const next = deferred<void>();
+      vi.spyOn(transport, "getBlockedSenders").mockReturnValueOnce(list.promise);
+      vi.spyOn(transport, "setMessageSenderBlocked").mockReturnValueOnce(old.promise).mockReturnValueOnce(next.promise);
+      const { loadBlockedSenders, setMessageSenderBlocked, switchAccount } = store.getState();
+      const loading = loadBlockedSenders();
+      const first = setMessageSenderBlocked("42", "user", false);
+      expect(await switchAccount("secondary")).toBe(true);
+      store.setState({ blockedSenders: [sender("Current")], operationError: "current" });
+      const second = setMessageSenderBlocked("42", "user", false);
+      list.reject(new Error("old list"));
+      old.reject(new Error("old write"));
+      await loading;
+      expect(await first).toBe(false);
+      expect(store.getState().operationError).toBe("current");
+      next.resolve();
+      expect(await second).toBe(true);
+      expect(store.getState()).toMatchObject({ blockedSenders: [], operationError: undefined });
+    });
+
+    it("keeps the latest read and a confirmed unblock of a user sharing a channel ID", async () => {
+      const { store, transport } = await setup();
+      const first = deferred<BlockedSender[]>();
+      const second = deferred<BlockedSender[]>();
+      vi.spyOn(transport, "getBlockedSenders").mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+      vi.spyOn(transport, "setMessageSenderBlocked").mockResolvedValue(undefined);
+      const { loadBlockedSenders, setMessageSenderBlocked } = store.getState();
+      const older = loadBlockedSenders();
+      const latest = loadBlockedSenders();
+      first.reject(new Error("stale"));
+      await older;
+      expect(store.getState()).toMatchObject({ blockedSendersLoading: true, operationError: undefined });
+      expect(await setMessageSenderBlocked("42", "user", false)).toBe(true);
+      second.resolve([sender("User"), sender("Channel", "chat")]);
+      await latest;
+      expect(store.getState()).toMatchObject({ blockedSenders: [sender("Channel", "chat")], blockedSendersLoading: false });
+    });
+
+    it("only refreshes for the latest change to a sender and reports a current refresh failure", async () => {
+      const { store, transport } = await setup();
+      const first = deferred<void>();
+      vi.spyOn(transport, "setMessageSenderBlocked").mockResolvedValue(undefined).mockReturnValueOnce(first.promise);
+      const read = vi.spyOn(transport, "getBlockedSenders").mockRejectedValue(new Error("refresh failed"));
+      const { setMessageSenderBlocked } = store.getState();
+      const older = setMessageSenderBlocked("42", "user", true);
+      expect(await setMessageSenderBlocked("42", "user", false)).toBe(true);
+      first.resolve();
+      expect(await older).toBe(false);
+      expect(read).not.toHaveBeenCalled();
+      expect(await setMessageSenderBlocked("42", "chat", true)).toBe(false);
+      expect(store.getState()).toMatchObject({ blockedSendersLoading: false, operationError: "refresh failed" });
+    });
+
+    it.each([true, false])("keeps current reads and changes through network recovery (failure: %s)", async failed => {
+      vi.useFakeTimers();
+      const { store, transport } = await setup();
+      const list = deferred<BlockedSender[]>();
+      const change = deferred<void>();
+      const read = vi.spyOn(transport, "getBlockedSenders").mockReturnValueOnce(list.promise)
+        .mockResolvedValueOnce([sender("Blocked")]);
+      const write = vi.spyOn(transport, "setMessageSenderBlocked").mockReturnValueOnce(change.promise);
+      const loading = store.getState().loadBlockedSenders();
+      const block = store.getState().setMessageSenderBlocked("42", "user", true);
+      transport.setConnectionStatus("waitingForNetwork");
+      transport.setConnectionStatus("online");
+      transport.events?.({ type: "sync.required" });
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(store.getState().blockedSendersLoading).toBe(true);
+      if (failed) list.reject(new Error("list failed"));
+      else list.resolve([sender("Initial")]);
+      await loading;
+      expect(store.getState()).toMatchObject({
+        blockedSendersLoading: false, blockedSenders: failed ? [] : [sender("Initial")],
+        operationError: failed ? "list failed" : undefined,
+      });
+      if (failed) change.reject(new Error("block failed"));
+      else change.resolve();
+      expect(await block).toBe(!failed);
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(read).toHaveBeenCalledTimes(failed ? 1 : 2);
+      expect(store.getState()).toMatchObject({
+        blockedSenders: failed ? [] : [sender("Blocked")], operationError: failed ? "block failed" : undefined,
+      });
+    });
   });
 
   it.each([true, false])("retires group lookups across a switch attempt (saved: %s)", async saved => {

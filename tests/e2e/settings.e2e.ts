@@ -245,6 +245,10 @@ test("desktop messaging, context actions, and preferences remain usable", { tag:
   expect(blockedListHeight).toBeLessThanOrEqual(185);
   await expect.poll(() => blockedList.evaluate((element) => element.scrollHeight > element.clientHeight))
     .toBe(true);
+  const firstSender = blockedList.locator(".blocked-sender-row", { hasText: "屏蔽用户 1" });
+  await firstSender.getByRole("button", { name: "解除屏蔽" }).click();
+  await expect(firstSender).toHaveCount(0);
+  await expect(blockedList.locator(".blocked-sender-row")).toHaveCount(7);
   expect(await horizontalOverflow(page)).toBe(false);
   await page.reload();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "notgram-dark");

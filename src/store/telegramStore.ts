@@ -101,6 +101,7 @@ import { createOutboxController, outboxRetryState } from "./telegramStore.outbox
 import { RetryableSendError } from "../telegram/sendErrors";
 import { createForumController } from "./telegramStore.forum";
 import { createSessionController } from "./telegramStore.session";
+import { createBlockedSendersController } from "./telegramStore.blockedSenders";
 import { createEmojiPickerController } from "./telegramStore.emoji";
 import { SharedMediaIndex } from "./sharedMediaIndex";
 import { registerMemoryCache } from "../media/memoryCacheBudget";
@@ -1257,7 +1258,7 @@ export const createTelegramStore = (
         groupManagementLoading: false,
         groupManagementError: undefined,
         blockedSenders: [],
-        blockedSendersLoading: false,
+        ...blockedSendersController.reset(),
         folderManagementPending: false,
         chatFilter: "main",
         cacheHealth: clearSnapshot ? "empty" : get().cacheHealth,
@@ -2723,6 +2724,7 @@ export const createTelegramStore = (
         accountPending: true,
         accountSwitching,
         ...retireChatCreation(),
+        ...blockedSendersController.reset(),
         groupManagementLoading: false,
         accountError: undefined,
         error: undefined,
@@ -2968,6 +2970,13 @@ export const createTelegramStore = (
     };
     const sessionController = createSessionController({
       transport,
+      set,
+      onError: errorMessage,
+    });
+    const blockedSendersController = createBlockedSendersController({
+      transport,
+      canStart: () => !accountTransition && get().authorization.kind === "ready",
+      get,
       set,
       onError: errorMessage,
     });
@@ -3420,6 +3429,7 @@ export const createTelegramStore = (
           accountPending: true,
           accountSwitching: false,
           ...retireChatCreation(),
+          ...blockedSendersController.reset(),
           accountError: undefined,
           error: undefined,
           operationError: undefined,
@@ -4684,20 +4694,8 @@ export const createTelegramStore = (
         catch (error) { set({ operationError: errorMessage(error, translate("无法启动机器人")) }); return false; }
       },
 
-      loadBlockedSenders: async () => {
-        set({ blockedSendersLoading: true });
-        try { set({ blockedSenders: await transport.getBlockedSenders(), blockedSendersLoading: false }); }
-        catch (error) { set({ blockedSendersLoading: false, operationError: errorMessage(error, translate("无法读取黑名单")) }); }
-      },
-
-      setMessageSenderBlocked: async (senderId, kind, blocked) => {
-        try {
-          await transport.setMessageSenderBlocked(senderId, kind, blocked);
-          const blockedSenders = blocked ? await transport.getBlockedSenders() : get().blockedSenders.filter((sender) => !(sender.id === senderId && sender.kind === kind));
-          set({ blockedSenders, operationError: undefined });
-          return true;
-        } catch (error) { set({ operationError: errorMessage(error, blocked ? translate("无法屏蔽对象") : translate("无法解除屏蔽")) }); return false; }
-      },
+      loadBlockedSenders: blockedSendersController.loadBlockedSenders,
+      setMessageSenderBlocked: blockedSendersController.setMessageSenderBlocked,
 
       getChatReportOptions: async (chatId, messageIds) => {
         return get().reportChat({ chatId, messageIds, optionId: "", text: "" });
