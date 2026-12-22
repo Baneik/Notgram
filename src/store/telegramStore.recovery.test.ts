@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { MockTelegramTransport } from "../telegram/mockTransport";
 import { mockSnapshot } from "../telegram/mockData";
 import type { TelegramEventListener } from "../telegram/transport";
-import type { ChatHistoryPage, Message } from "../telegram/types";
+import type { Chat, ChatHistoryPage, Message, NewChatKind } from "../telegram/types";
 import { createTelegramStore } from "./telegramStore";
 import { pendingCachedIdsAfterConfirmation, reachedCachedHistoryBoundary } from "./telegramStore.messages";
 
@@ -133,6 +133,133 @@ describe("account switch recovery", () => {
     await old;
     expect(store.getState().messages.get("chat-product")?.map(item => item.id)).toEqual(["new"]);
     expect(store.getState().histories.get("chat-product")?.hasMore).toBe(false);
+  });
+
+  const createChats = (store: ReturnType<typeof createTelegramStore>, kind: NewChatKind) =>
+    Promise.all([
+      store.getState().startPrivateChat("u-jules"),
+      store.getState().createChat({ kind, title: "New chat", memberUserIds: [] }),
+    ]);
+
+  const delayCreation = (transport: RecoveryTransport, kind: NewChatKind) => {
+    let finish!: (fail?: boolean) => void;
+    const gate = new Promise<void>((resolve, reject) => {
+      finish = fail => fail ? reject(new Error("creation failed")) : resolve();
+    });
+    const result = async (id: string, type: Chat["kind"]): Promise<Chat> => {
+      await gate;
+      return { ...mockSnapshot.chats[0], id, kind: type, title: "New chat" };
+    };
+    vi.spyOn(transport, "createPrivateChat").mockImplementationOnce(() => result("private", "direct"));
+    vi.spyOn(transport, "createChat").mockImplementationOnce(() => result("created", kind === "channel" ? "channel" : "group"));
+    return finish;
+  };
+
+  it.each([
+    ["basicGroup", "switched"], ["channel", "save failed"], ["supergroup", "disconnect failed"],
+  ] as const)("retires private and %s creation when the account switch ends with %s", async (kind, outcome) => {
+    vi.useFakeTimers();
+    const { store, transport, disconnect } = await setup();
+    const save = vi.spyOn(transport, "saveCachedSnapshot");
+    const finish = delayCreation(transport, kind);
+    const old = createChats(store, kind);
+    if (outcome === "save failed") save.mockRejectedValueOnce(new Error(outcome));
+    if (outcome === "disconnect failed") disconnect.mockRejectedValueOnce(new Error(outcome));
+    const switching = store.getState().switchAccount("secondary");
+    expect(store.getState()).toMatchObject({ chatCreationPending: false, contactPendingUserId: undefined });
+    expect(await createChats(store, kind)).toEqual([undefined, undefined]);
+    expect(transport.createPrivateChat).toHaveBeenCalledTimes(1);
+    expect(transport.createChat).toHaveBeenCalledTimes(1);
+    expect(await switching).toBe(outcome === "switched");
+    await vi.advanceTimersByTimeAsync(15_000);
+    save.mockClear();
+    store.setState({ chatFilter: "archive", contactsError: "current", operationError: "current" });
+    const before = store.getState();
+    finish();
+    expect(await old).toEqual([undefined, undefined]);
+    expect(store.getState()).toBe(before);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [true, true], [true, false], [false, true], [false, false],
+  ])("protects replacement requests (switched: %s, old requests failed: %s)", async (switched, failed) => {
+    const { store, transport } = await setup();
+    const finishOld = delayCreation(transport, "channel");
+    const old = createChats(store, "channel");
+    if (!switched) vi.spyOn(transport, "saveCachedSnapshot").mockRejectedValueOnce(new Error("save failed"));
+    expect(await store.getState().switchAccount("secondary")).toBe(switched);
+    const finishNew = delayCreation(transport, "supergroup");
+    const current = createChats(store, "supergroup");
+    finishOld(failed);
+    expect(await old).toEqual([undefined, undefined]);
+    expect(store.getState()).toMatchObject({
+      contactPendingUserId: "u-jules", chatCreationPending: true, contactsError: undefined, operationError: undefined,
+    });
+    finishNew();
+    expect(await current).toEqual(["private", "created"]);
+    expect(store.getState().activeChatId).toBe("created");
+  });
+
+  it("only returns the latest private chat for navigation without replacing a group submission", async () => {
+    const { store, transport } = await setup();
+    const finish = delayCreation(transport, "basicGroup");
+    const first = createChats(store, "basicGroup");
+    const latest = await store.getState().startPrivateChat("u-mia");
+    expect(latest).toBeDefined();
+    expect(await store.getState().createChat({ kind: "channel", title: "Duplicate", memberUserIds: [] })).toBeUndefined();
+    expect(transport.createChat).toHaveBeenCalledTimes(1);
+    finish();
+    expect(await first).toEqual([undefined, "created"]);
+    expect(store.getState().chats.has("private")).toBe(false);
+    expect(store.getState().chats.has(latest!)).toBe(true);
+  });
+
+  it.each(["logout failed", "closed"])("retires chat creation on %s", async outcome => {
+    const { store, transport } = await setup();
+    const finish = delayCreation(transport, "basicGroup");
+    const old = createChats(store, "basicGroup");
+    if (outcome === "closed") {
+      transport.events?.({ type: "authorization.changed", state: { kind: "closed" } });
+      expect(await createChats(store, "channel")).toEqual([undefined, undefined]);
+    } else {
+      vi.spyOn(transport, "logOut").mockRejectedValueOnce(new Error(outcome));
+      expect(await store.getState().logOutCurrentAccount()).toBe(false);
+    }
+    expect(store.getState()).toMatchObject({ contactPendingUserId: undefined, chatCreationPending: false });
+    const before = store.getState();
+    finish();
+    expect(await old).toEqual([undefined, undefined]);
+    expect(store.getState()).toBe(before);
+  });
+
+  it.each([true, false])("keeps private and channel requests through network recovery (failed: %s)", async failed => {
+    vi.useFakeTimers();
+    const { store, transport } = await setup();
+    const finish = delayCreation(transport, "channel");
+    const current = createChats(store, "channel");
+    transport.setConnectionStatus("waitingForNetwork");
+    transport.setConnectionStatus("online");
+    transport.events?.({ type: "sync.required" });
+    await vi.advanceTimersByTimeAsync(15_000);
+    const save = vi.spyOn(transport, "saveCachedSnapshot");
+    expect(store.getState()).toMatchObject({ contactPendingUserId: "u-jules", chatCreationPending: true });
+    finish(failed);
+    expect(await current).toEqual(failed ? [undefined, undefined] : ["private", "created"]);
+    expect(store.getState()).toMatchObject({ contactPendingUserId: undefined, chatCreationPending: false });
+    await vi.advanceTimersByTimeAsync(15_000);
+    if (failed) {
+      expect(store.getState()).toMatchObject({ contactsError: "creation failed", operationError: "creation failed" });
+      expect(save).not.toHaveBeenCalled();
+    } else {
+      expect(store.getState().messages.get("created")).toEqual([]);
+      expect(save).toHaveBeenCalledWith(expect.objectContaining({
+        activeChatId: "created", chatFilter: "main", chats: expect.arrayContaining([
+          expect.objectContaining({ id: "private" }), expect.objectContaining({ id: "created", kind: "channel" }),
+        ]),
+      }));
+    }
   });
 
   it.each([true, false])("retires group lookups across a switch attempt (saved: %s)", async saved => {

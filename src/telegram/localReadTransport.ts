@@ -401,10 +401,12 @@ export const withLocalReadState = (
       const value = Reflect.get(target, key);
       if (typeof value !== "function") return value;
       if (resultMethods.has(key as keyof TelegramTransport)) return (...args: unknown[]) => {
+        const owner = generation;
         const result = value.apply(target, args);
         // Preserve the ordinary transport's completion timing while the feature is unused.
         if (!blocked() && !state.hasAny()) return result;
-        return Promise.resolve(result).then(mapResult);
+        // Projection also records raw chats and topics for later local read events.
+        return Promise.resolve(result).then(value => owner === generation ? mapResult(value) : value);
       };
       return value.bind(target);
     },

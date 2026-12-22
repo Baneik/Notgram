@@ -340,6 +340,29 @@ it("does not apply a delayed old-account read to the new account", async () => {
   expect(state.has("7")).toBe(false);
 });
 
+it.each(["createPrivateChat", "createChat"] as const)(
+  "does not republish a retired %s result when reading the same chat in a new account", async method => {
+    const raw = new ReadingTransport();
+    const wrapped = await open(raw);
+    let finish!: (value: Chat) => void;
+    const pending = new Promise<Chat>(resolve => { finish = resolve; });
+    vi.spyOn(raw, method).mockReturnValueOnce(pending);
+    const old = method === "createPrivateChat"
+      ? wrapped.createPrivateChat("7")
+      : wrapped.createChat({ kind: "channel", title: "Old", memberUserIds: [] });
+    await wrapped.disconnect();
+    await wrapped.selectAccount("second");
+    raw.rawChat = chat(1, { title: "Current" });
+    raw.rows = [message(1)];
+    const received: Chat[] = [];
+    await wrapped.connect(event => { if (event.type === "chat.upsert") received.push(event.chat); });
+    finish(chat(1, { title: "Old" }));
+    await old;
+    await wrapped.markChatRead("7");
+    expect(received).toMatchObject([{ title: "Current", unreadCount: 0 }]);
+  },
+);
+
 it("preserves other accounts when resuming cleanup before the first account load", async () => {
   const survivor = { accountId: "default", chatId: "7", through: readCursor(message(5)) };
   localStorage.setItem(LOCAL_READ_STATE_KEY, JSON.stringify([survivor, { ...survivor, accountId: "removed" }]));

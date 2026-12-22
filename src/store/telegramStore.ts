@@ -266,6 +266,18 @@ export const createTelegramStore = (
     let cacheWrite = Promise.resolve();
     let accountTransition = false;
     let accountGeneration = 0;
+    // A private-chat lookup can supersede another without cancelling a group or channel submission.
+    const chatCreationRevisions = { private: 0, group: 0 };
+    const beginChatCreation = (kind: keyof typeof chatCreationRevisions) => {
+      if (accountTransition || get().authorization.kind !== "ready") return;
+      const revision = ++chatCreationRevisions[kind];
+      return () => revision === chatCreationRevisions[kind];
+    };
+    const retireChatCreation = () => {
+      chatCreationRevisions.private++;
+      chatCreationRevisions.group++;
+      return { contactPendingUserId: undefined, chatCreationPending: false };
+    };
     const messagePermissionCache = new Map<string, { revision: string; permissions: MessagePermissions; expiresAt: number }>();
     const messagePermissionRequests = new Map<string, {
       revision: string;
@@ -1238,7 +1250,7 @@ export const createTelegramStore = (
         contacts: [],
         contactsLoading: false,
         contactsError: undefined,
-        contactPendingUserId: undefined,
+        ...retireChatCreation(),
         chatManagementPending: new Set(),
         chatJoinStates: new Map(),
         groupManagement: undefined,
@@ -1247,7 +1259,6 @@ export const createTelegramStore = (
         blockedSenders: [],
         blockedSendersLoading: false,
         folderManagementPending: false,
-        chatCreationPending: false,
         chatFilter: "main",
         cacheHealth: clearSnapshot ? "empty" : get().cacheHealth,
       });
@@ -2711,6 +2722,7 @@ export const createTelegramStore = (
       set({
         accountPending: true,
         accountSwitching,
+        ...retireChatCreation(),
         groupManagementLoading: false,
         accountError: undefined,
         error: undefined,
@@ -3407,6 +3419,7 @@ export const createTelegramStore = (
         set({
           accountPending: true,
           accountSwitching: false,
+          ...retireChatCreation(),
           accountError: undefined,
           error: undefined,
           operationError: undefined,
@@ -4246,15 +4259,19 @@ export const createTelegramStore = (
       loadContacts: profileController.loadContacts,
 
       startPrivateChat: async (userId) => {
+        const isCurrent = beginChatCreation("private");
+        if (!isCurrent) return undefined;
         set({ contactPendingUserId: userId, contactsError: undefined });
         try {
           const chat = await transport.createPrivateChat(userId);
+          if (!isCurrent()) return undefined;
           const chats = new Map(get().chats);
           chats.set(chat.id, chat);
           set({ chats, contactPendingUserId: undefined });
           scheduleCacheWrite();
           return chat.id;
         } catch (error) {
+          if (!isCurrent()) return undefined;
           set({
             contactPendingUserId: undefined,
             contactsError: errorMessage(error, translate("无法发起私聊")),
@@ -4265,9 +4282,12 @@ export const createTelegramStore = (
 
       createChat: async (input) => {
         if (get().chatCreationPending) return undefined;
+        const isCurrent = beginChatCreation("group");
+        if (!isCurrent) return undefined;
         set({ chatCreationPending: true, operationError: undefined });
         try {
           const chat = await transport.createChat(input);
+          if (!isCurrent()) return undefined;
           const chats = new Map(get().chats);
           chats.set(chat.id, chat);
           const messages = new Map(get().messages);
@@ -4282,6 +4302,7 @@ export const createTelegramStore = (
           scheduleCacheWrite();
           return chat.id;
         } catch (error) {
+          if (!isCurrent()) return undefined;
           set({
             chatCreationPending: false,
             operationError: errorMessage(error, translate("无法创建群组或频道")),
