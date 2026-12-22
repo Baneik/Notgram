@@ -4,7 +4,7 @@ import type { ChatProfile } from "../telegram/types";
 import { emptyProfileState } from "./profileState";
 import type { TelegramState } from "./telegramStore.types";
 
-type ProfileStoreState = Pick<
+export type ProfileStoreState = Pick<
   TelegramState,
   | "accountProfile"
   | "contacts"
@@ -13,9 +13,16 @@ type ProfileStoreState = Pick<
   | "profile"
 >;
 
-type StoreSetter = (
-  patch: Partial<TelegramState> | ((state: TelegramState) => Partial<TelegramState>),
-) => void;
+type ProfileTransport = Pick<
+  TelegramTransport,
+  | "getCurrentUserProfile"
+  | "updateCurrentUserProfile"
+  | "setCurrentUserAvatar"
+  | "getChatProfile"
+  | "getChatProfileMembers"
+  | "getUserProfile"
+  | "getContacts"
+>;
 
 export interface ProfileController {
   getCachedProfiles: () => ChatProfile[];
@@ -23,7 +30,7 @@ export interface ProfileController {
   reset: () => void;
   loadCurrentUserProfile: () => Promise<void>;
   updateCurrentUserProfile: (
-    input: Parameters<TelegramTransport["updateCurrentUserProfile"]>[0],
+    input: Parameters<ProfileTransport["updateCurrentUserProfile"]>[0],
   ) => Promise<boolean>;
   changeCurrentUserAvatar: (file?: File) => Promise<boolean>;
   loadChatProfile: (chatId: string) => Promise<void>;
@@ -34,9 +41,9 @@ export interface ProfileController {
 }
 
 export interface ProfileControllerOptions {
-  transport: TelegramTransport;
-  get: () => ProfileStoreState;
-  set: StoreSetter;
+  transport: ProfileTransport;
+  get: () => Readonly<Pick<ProfileStoreState, "profile" | "accountProfile">>;
+  set: (patch: Partial<ProfileStoreState>) => void;
   scheduleCacheWrite: () => void;
   registerCurrentAccount: () => Promise<unknown>;
   onError: (error: unknown, fallback: string) => string;
