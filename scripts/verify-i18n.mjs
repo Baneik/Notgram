@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { parse } from "@babel/parser";
+import { childNodes, parseModule } from "./source-ast.mjs";
 
 const root = process.cwd();
 const sourceRoot = path.join(root, "src");
@@ -26,19 +26,6 @@ const collectSourceFiles = (directory) => {
   }
 };
 
-const childNodes = (node) => {
-  const children = [];
-  for (const [key, value] of Object.entries(node)) {
-    if (["loc", "start", "end", "extra", "leadingComments", "innerComments", "trailingComments"].includes(key)) continue;
-    if (Array.isArray(value)) {
-      for (const item of value) if (item && typeof item.type === "string") children.push(item);
-    } else if (value && typeof value.type === "string") {
-      children.push(value);
-    }
-  }
-  return children;
-};
-
 const locationFor = (filePath, node) =>
   `${path.relative(root, filePath)}:${node.loc?.start.line ?? 1}:${node.loc?.start.column ?? 0}`;
 
@@ -49,10 +36,7 @@ collectSourceFiles(sourceRoot);
 
 for (const filePath of sourceFiles) {
   const source = fs.readFileSync(filePath, "utf8");
-  const ast = parse(source, {
-    sourceType: "module",
-    plugins: ["typescript", ...(filePath.endsWith(".tsx") ? ["jsx"] : [])],
-  });
+  const program = parseModule(filePath, source);
 
   const visit = (node, ancestors = []) => {
     const parent = ancestors.at(-1);
@@ -107,7 +91,7 @@ for (const filePath of sourceFiles) {
     for (const child of childNodes(node)) visit(child, nextAncestors);
   };
 
-  visit(ast.program);
+  visit(program);
 }
 
 for (const key of dynamicTranslationKeys) sourceKeys.add(key);

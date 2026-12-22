@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "imports:stats": "node scripts/source-imports.mjs",
     "build": "tsc -b && vite build",
     "build:portable": "node scripts/build-portable.mjs",
     "i18n:check": "node scripts/verify-i18n.mjs",
