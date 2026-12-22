@@ -1,10 +1,10 @@
 # Notgram 重构与优化计划
 
-**状态**　阶段 A 进行中 · **审查基线**　`main@d4ff186`（`0.5.0-rc.5`）· **适用范围**　Windows 桌面客户端
+**状态**　阶段 A 已完成，下一项 B1 · **审查基线**　`main@d4ff186`（`0.5.0-rc.5`）· **适用范围**　Windows 桌面客户端
 
 优先降低一次业务变更需要理解和修改的模块数量。保留 React、Zustand、Tauri、TDLib 和现有多窗口架构，逐个划清业务规则、状态写入和资源释放的责任。以行为回归、依赖范围和真实交互成本衡量收益。
 
-**从 A1 开始。** 先固定现有行为，再以搜索控制器 B1 验证接口收窄的收益。完成试点后再推广到其他模块。滚动协调器和耐久数据迁移分别验收，避免与其他重构合并交付。
+**下一步执行 B1。** 对照 [A1 工作基线](#a1-工作基线)，以搜索控制器验证接口收窄的收益。完成试点后再推广到其他模块。滚动协调器和耐久数据迁移分别验收，避免与其他重构合并交付。
 
 ## 1. 起点与成果指标
 
@@ -73,7 +73,7 @@ P0 优先建立约束并缩小依赖面。P1 调整状态所有权和交互。P2
 
 - [x] **A1　建立可比较的起点。** 记录工作提交、工具版本、受影响测试、已有失败和跳过项。用[项目已有的 Babel 解析器](../package.json)统计静态运行时导入，单列类型导入与动态加载。保留复现命令和[模块级摘要](#a1-工作基线)。
 - [x] **A2　约束新增反向依赖。** 在现有 `scripts/` 检查体系中加入规则，优先检查 Store 对 UI 和协议适配层对应用状态实现的依赖。已有例外逐条登记原因与移除任务。给检查器加入允许、拒绝和类型导入样例，再接入 [check.ps1](../scripts/check.ps1)。
-- [ ] **A3　建立兼容清单。** 按第 4 节核对生产调用者、测试、持久化数据及最低支持版本。先记录证据，拆除旧路径单独提交。
+- [x] **A3　建立兼容清单。** 按第 4 节核对生产调用者、测试、持久化数据及最低支持版本。先记录证据，拆除旧路径单独提交。
 
 **阶段验收**　同一提交重复统计得到相同依赖结果。新增反向导入样例能被拦截，现有例外可追踪。基线失败与本次引入的回归可以区分。
 
@@ -119,13 +119,24 @@ P0 优先建立约束并缩小依赖面。P1 调整状态所有权和交互。P2
 
 ## 4. 兼容代码的退出条件
 
-| 候选 | 当前证据 | 允许移除前应满足的条件 |
+**A3 结论为全部保留。** [发布策略](../release-policy.json)规定最低兼容版本为 `0.5.0-rc.1`，当前缓存格式为 4，仅允许前向修复。下表对照 rc.1、rc.2 的版本提交 `d972ca1`、`a5014c0` 以及 `v0.5.0-rc.3` 至 `v0.5.0-rc.5` 标签。源码能确认各版本使用的接口和格式，实机升级仍待验收。
+
+| 候选 | 生产调用与持久化边界 | 已有测试与退出条件 |
 | --- | --- | --- |
-| 普通聊天与论坛的隐式分页游标 | 主 Store 显式传入请求，[历史传输测试](../src/telegram/historyWindows.transport.test.ts) 仍覆盖省略请求的路径 | 核对实际调用者，迁移 Mock、Tauri 与测试。验证最新刷新、双向翻页、休眠会话淘汰和恢复后，再收紧接口并清理旧游标 |
-| 独立视频窗口入口 | [VideoWindow](../src/components/VideoWindow.tsx) 明确保留升级兼容，部分桥接函数仍供当前界面使用 | 核对支持版本及原生窗口升级场景。分清旧路由与仍在使用的预览、尺寸和播放请求。同步验证 HTML、Vite、Rust 和能力配置 |
-| 历史快照与旧附件数据 | [缓存迁移](../src/store/telegramStore.cache.ts) 和[附件发件箱](../src/store/attachmentOutbox.ts) 涉及用户数据 | 对照[兼容策略](../release-policy.json)验证旧版本升级、异常中断和重复恢复。保留归属未知或仅有一份的未发送内容，另行审查数据迁移 |
+| 普通聊天与论坛隐式游标 | rc.1/2 普通聊天、rc.3/4 普通聊天与论坛接口均无 `HistoryPageRequest` 参数。当前 [ConversationHistory](../src/store/conversationHistory.ts) 经[主 Store](../src/store/telegramStore.ts) 显式传入 `HistoryPageRequest`，本地已读代理透传。省略参数才使用 Tauri 普通聊天及论坛服务的 `historyCursors`、耗尽集合或 Mock 的 `historyOffsets`。这些是内存状态，快照另存 `historyContexts` | [历史窗口](../src/telegram/historyWindows.transport.test.ts)、[连接恢复](../src/telegram/tauriTransport.recovery.test.ts)和[话题服务](../src/telegram/tauriForumTopicService.test.ts)仍有省略参数的用例。先迁移这些调用及其他传输测试，在两套适配器复验刷新、双向翻页、请求去重、休眠淘汰和恢复，再收紧接口 |
+| 独立视频窗口 | rc.3/4 调用原生命令打开根路径 `video-window.html`。当前 [Vite](../vite.config.ts) 和 [Rust](../src-tauri/src/video_window.rs) 指向 `windows/video-window.html`，[VideoWindow](../src/components/VideoWindow.tsx) 转接共享查看器。当前前端生产代码未直接调用旧窗口的打开和关闭命令。URL 携带窗口 ID，无独立视频数据迁移。[桥接](../src/media/videoWindowBridge.ts)仍服务于编辑器预览、播放器尺寸、讨论区请求与预览监听 | [路由与尺寸](../src/media/videoWindowBridge.test.ts)、[窗口分类](../src/utils/performanceMonitor.test.ts)只验证函数。需实测旧窗口跨升级存续、重载和关闭，特别核对根路径差异。确认无调用后再一并处理 HTML、Vite、Rust 注册和 [video-player-* 能力](../src-tauri/capabilities/video-window.json)，保留在用桥接 |
+| 历史快照 | rc.1/2 写 v2，rc.3/4 写 v3，rc.5 写 v4。[缓存迁移](../src/store/telegramStore.cache.ts) 接受 v1–4，旧版普通消息、预览和话题列表重建，v1 发件箱置空。启动时独立读取的耐久草稿、附件草稿、发件箱优先，发送中断转为失败待核对 | [迁移](../src/store/telegramStore.modules.test.ts)、[生命周期](../src/store/storageLifecycle.test.ts)与[损坏恢复](../src/store/telegramStore.storageRecovery.test.ts)覆盖部分版本和异常。移除前需核对有效 v2 等历史样本、跨版本升级、中断重启和重复恢复，确认未发送内容完整且不会自动重发 |
+| 旧附件批次 | rc.3/4 使用 IndexedDB v1 的无账号批次。当前[附件发件箱](../src/store/attachmentOutbox.ts)使用库 v2、批次格式 v1。启动时 `claimLegacy` 仅按附件草稿和发件箱引用认领无主批次。原生可用时读取同账号批次，核验文件指纹，原生缺失时先写入再删除对应 IndexedDB 项 | [附件测试](../src/store/attachmentOutbox.test.ts)覆盖账号隔离和指纹。仍须以旧库验证跨账号归属、写入失败、写后删前中断和重复认领。保留归属未知或仅有一份的未发送内容，数据迁移单独审查与提交 |
 
 证据不足时保留旧路径并记录缺口。数据格式变更独立规划，不能夹带在目录整理、接口收窄或视口重构中。
+
+以下命令可复跑 A3 的兼容性单测。
+
+```powershell
+npm test -- src/telegram/historyWindows.transport.test.ts src/telegram/tauriForumTopicService.test.ts src/telegram/tauriTransport.recovery.test.ts `
+  src/store/conversationHistory.test.ts src/store/telegramStore.retention.test.ts src/media/videoWindowBridge.test.ts src/utils/performanceMonitor.test.ts `
+  src/store/telegramStore.modules.test.ts src/store/storageLifecycle.test.ts src/store/telegramStore.storageRecovery.test.ts src/store/attachmentOutbox.test.ts
+```
 
 ## 5. 验证与交接
 
@@ -145,7 +156,8 @@ P0 优先建立约束并缩小依赖面。P1 调整状态所有权和交互。P2
 | 任务 | 验证基线或实现提交 | 已验证结果 | 未验证范围与下一步 |
 | --- | --- | --- | --- |
 | 初始架构审查 | `d4ff186` | 前端 2,003 项通过，Rust 194 项通过、1 项按配置忽略 | 未运行完整 E2E、真实账号及安装升级验收。下一步执行 A1 |
-| A1 | `8d0c5eb`，测试修正 `d4a189b` | `npm run check` 通过，前端 2,003、Rust 194 项通过。B1 两组单测 16 项通过。按上表运行搜索 E2E，首次 25 通过、1 失败，单跑 `search-profile.e2e.ts:184` 复现。按 `f10e8e0` 修正资料提及前缀断言并校验链接后 26/26 通过。导入明细两次一致 | Rust 的 `native_recovery_requests_reach_tdlib` 需本地运行库和 API 配置，按原规则忽略。已有 Vite 大分块和 Windows 链接器输出警告。未跑全量 E2E、真实账号及升级验收 |
-| A2 | `cc561fa` | `npm run check` 新增 6 项脚本测试通过，7 条例外匹配。隔离目录实测纯类型样例退出 0，两种反向导入均报文件和行号、退出 1。前端和 Rust 结果与 A1 一致 | B3 迁移对应调用时逐条撤销例外 |
+| A1 | `8d0c5eb` → `cc561fa`，测试修正 `d4a189b` | `npm run check` 通过，前端 2,003、Rust 194 项通过。B1 两组单测 16 项通过。按上表运行搜索 E2E，首次 25 通过、1 失败，单跑 `search-profile.e2e.ts:184` 复现。按 `f10e8e0` 修正资料提及前缀断言并校验链接后 26/26 通过。导入明细两次一致 | Rust 的 `native_recovery_requests_reach_tdlib` 需本地运行库和 API 配置，按原规则忽略。已有 Vite 大分块和 Windows 链接器输出警告。未跑全量 E2E、真实账号及升级验收 |
+| A2 | `cc561fa` → `38a0a98` | `npm run check` 新增 6 项脚本测试通过，7 条例外匹配。隔离目录实测纯类型样例退出 0，两种反向导入均报文件和行号、退出 1。前端和 Rust 结果与 A1 一致 | B3 迁移对应调用时逐条撤销例外 |
+| A3 | `38a0a98` | 核对最低兼容版本至 rc.5 的源码与生产调用。第 4 节 11 个测试文件、149 项通过 | 全部保留。原生窗口升级、历史数据中断与重复恢复待实机验证。下一步执行 B1 |
 
 **出现回归时**，停止继续迁移，保留复现用例，先用相同环境对照变更前的提交。未发布变更只回退受影响的独立改动，保护其他工作和用户数据。已发布版本遵循前向修复策略，使用更高版本交付修复，禁止降级覆盖数据或移动已发布标签。

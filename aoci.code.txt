@@ -9,7 +9,7 @@ CHANGELOG.md[SB6M]: F:记录 Notgram 候选版本的新增、变更和修复，�
 LICENSE[SZ3T]: F:声明 Notgram 源码及文档按 MIT License 授权的版权和责任条款 | R:- | A:MIT License,copyright,permission,warranty | S:-
 README.md[SB7M]: F:说明 Notgram 桌面 Telegram 客户端的产品范围、技术架构、运行方式和验证边界 | R:code:package.json,code:src/app/App.tsx,code:src-tauri/src/lib.rs,code:docs/testing.md | A:React,TypeScript,Zustand,Tauri,TDLib,Mock | S:-
 index.html[EU4T]: F:提供 Vite 主应用的 HTML 入口和 React 挂载根节点 | R:code:src/main.tsx,code:vite.config.ts | A:#root,module-script | S:-
-package.json[FV7T]: F:声明前端、Tauri、Markdown、媒体和测试依赖，并提供开发、检查、构建、发布和 E2E 入口 | R:code:package-lock.json,code:vite.config.ts,code:scripts/check.ps1,code:src-tauri/Cargo.toml | A:dev,build,test,check,tauri,e2e | S:生产前端构建由 TypeScript 项目构建和 Vite 构建共同完成
+package.json[FV7T]: F:声明桌面前端与开发依赖，提供开发、导入统计、质量检查、构建和发布命令 | R:code:package-lock.json,code:vite.config.ts,code:scripts/check.ps1,code:scripts/source-imports.mjs,code:scripts/verify-import-boundaries.mjs | A:dev,build,imports:stats,imports:check,test,check | S:导入样例由 Node 测试运行器执行，独立于仅收集 src 测试的 Vitest
 playwright.config.ts[FQ6T]: F:配置 Mock 浏览器 E2E 的套件筛选、快照路径、超时、诊断、服务和 Chromium 运行参数 | R:code:docs/testing.md,code:tests/e2e/helpers.ts | A:suite,grep,workers,webServer,snapshots | S:固定单 worker、headless Chromium 和 --mute-audio 以保持几何与时序测试可比
 release-policy.json[FC7T]: F:机器化声明 Notgram 版本兼容、缓存 schema、发布渠道、降级策略和保留回滚窗口 | R:code:version.json,code:docs/release-versioning.md,code:scripts/verify-release-policy.mjs | A:minVersion,cacheSchema,channels,rollback | S:自动和安装器降级被关闭，回滚只能以前向更高版本发布替代
 tsconfig.app.json[FQ4T]: F:配置前端源码的 ES2022、DOM、严格类型检查和 Bundler 模块解析 | R:code:tsconfig.json,code:package.json | A:compilerOptions,include | S:前端类型检查不生成 JavaScript
@@ -32,7 +32,7 @@ release-versioning.md[SV7T]: F:规定版本同步、干净提交、签名凭据�
 settings-backup.md[SC7T]: F:定义设置备份与 WebDAV 恢复的隐私边界、版本合并、ETag 写入和请求代际生命周期 | R:code:src/backup/settingsBackup.ts,code:src/backup/settingsSync.ts,code:src/backup/webdavBridge.ts,code:tests/e2e/settings-backup.e2e.ts | A:allowlist,revision,ETag,generation,WebDAV | S:云端只同步允许列表设置，诊断和系统动效等非备份状态必须被忽略
 testing.md[SQ6T]: F:说明 Vitest、Mock Playwright、视觉与性能套件的选择和诊断证据 | R:code:package.json,code:playwright.config.ts,code:docs/native-smoke.md | A:unit,smoke,regression,visual,performance,diagnostics | S:浏览器套件默认无头静音且单 worker，原生验收单独执行
 theme-system.md[SC8T]: F:规定主题注册表、语义颜色 token、data-theme 选择、迁移和对比度资格审查 | R:code:src/theme/theme.ts,code:src/styles/themes.css,code:tests/e2e/visual.e2e.ts | A:ThemeId,data-theme,THEME_COLOR_TOKENS,color-scheme | S:组件只能使用语义 token，不能直接选择明暗色值或依赖主题专用 class
-refactoring-plan.md[SQ7S]: F:安排桌面客户端渐进重构的任务顺序、所有权约束、兼容退出条件与验收记录 | R:code:src/store/telegramStore.search.ts,code:src/store/telegramStore.ts,code:src/telegram/tauriTransport.ts,code:src/hooks/useConversationScroll.ts,code:docs/testing.md | A:A1,B1,C1,D4,E3 | S:先固定基线再以搜索控制器试点。滚动决策与耐久数据迁移独立验收，审查基线不代表各项重构完成
+refactoring-plan.md[SQ7S]: F:跟踪渐进重构顺序、导入基线、兼容路径退出条件和各阶段验收证据 | R:code:scripts/source-imports.mjs,code:scripts/verify-import-boundaries.mjs,code:release-policy.json,code:src/store/telegramStore.search.ts,code:docs/testing.md | A:A1,A2,A3,B1,B3,D4 | S:阶段 A 已建立门禁，下一步只试点搜索控制器。旧分页、视频入口、快照和附件均保留，原生升级需另行验收
 
 ===/<repository>/docs/archive/===
 channel-discussion-coverage-audit-2026-08-30.md[SB6S]: F:审计频道帖子讨论区的展示、操作、消息路由、发送和自动化覆盖范围 | R:code:src/components/ChannelDiscussionPanel.tsx,code:src/store/telegramStore.ts,code:tests/e2e/channel-discussion.e2e.ts | A:coverage,TDLib-limit,discussion-chatId,validation | S:频道和讨论组可能复用同一 messageId，评论操作必须按讨论组 chatId 路由
@@ -41,7 +41,7 @@ project-analysis-2026-08-11.md[SB8M]: F:汇总项目架构、功能模块、状�
 ===/<repository>/scripts/===
 build-portable.mjs[XV6T]: F:加载本机开发环境并调用 Windows 脚本构建带提交标识的便携制品目录 | R:code:.env.example,code:scripts/publish-portable.ps1,code:package.json | A:build:portable | S:发布子进程移除继承的 PSModulePath，并使用单独的制品目录
 build-tdlib.ps1[XV8S]: F:按固定 TDLib 提交使用 Visual Studio、CMake 和 vcpkg 构建 tdjson 并复制运行库和许可证 | R:code:scripts/tdlib/version.json,code:scripts/tdlib/vcpkg.json,code:src-tauri/tdlib/README.md | A:Jobs | S:已有源码目录必须处于元数据指定的提交
-check.ps1[XQ8T]: F:串联版本、发布策略、主题、动效、翻译、前端测试构建、E2E 类型、Rust 格式、Clippy 和测试门禁 | R:code:package.json,code:scripts/verify-theme-contract.mjs,code:src-tauri/Cargo.toml | A:version,policy,theme-motion,i18n,frontend,rust | S:Release 模式在常规门禁后额外执行路径重映射和 Tauri 无 bundle 构建
+check.ps1[XQ8T]: F:串联版本、发布策略、导入边界、主题动效、翻译、前端测试构建、E2E 类型及 Rust 格式、Clippy 和测试门禁 | R:code:package.json,code:scripts/verify-import-boundaries.mjs,code:scripts/verify-theme-contract.mjs,code:src-tauri/Cargo.toml | A:Release,imports:check,test,build,test:e2e:types,cargo | S:常规检查仅验证浏览器测试类型。Release 追加路径重映射与 Tauri 无安装包构建
 fetch-tdlib.ps1[XV7S]: F:校验并安装固定版本的预构建 TDLib Windows 运行时和许可证文件 | R:code:scripts/verify-tdlib.ps1,code:scripts/tdlib/version.json,code:src-tauri/tdlib/README.md | A:ArchivePath,Force | S:预构建归档和每个运行库均需匹配固定 SHA-256
 generate-dependency-report.mjs[XV5T]: F:从 package-lock 和 Cargo 元数据生成包含版本、许可证和来源的依赖报告 | R:code:package-lock.json,code:src-tauri/Cargo.toml,code:src-tauri/Cargo.lock | A:--output,npm,cargo,license | S:Cargo 元数据使用 --locked 和 Windows x64 目标筛选，输出路径相对仓库根解析
 native-smoke.ps1[OH7M]: F:准备或验证 Clean 与 Existing Tauri 原生冒烟运行并生成受控清单与证据 | R:code:docs/native-smoke.md,code:src-tauri/src/lib.rs | A:Prepare,Verify,Clean,Existing,Launch,RunDirectory | S:清单明确禁止记录凭据、账号或聊天标识，运行目录必须受脚本边界保护
@@ -57,13 +57,18 @@ sync-version.mjs[XV6S]: F:把 version.json 的 SemVer 同步到 npm、Cargo 和 
 test-e2e.ps1[XQ6S]: F:按套件、诊断和透传参数启动 Playwright Mock 浏览器测试 | R:code:playwright.config.ts,code:docs/testing.md | A:Suite,Diagnostics,PlaywrightArgs | S:进程环境变量在结束时恢复
 test-release-lifecycle.ps1[XQ8M]: F:验证安装器和便携包的启动、迁移、升级、回滚、卸载和证据 | R:code:scripts/publish-installer.ps1,code:scripts/publish-portable.ps1,code:docs/release-versioning.md | A:InstallerPath,PortableArchive,PreviousVersion,ExecuteInstaller,EvidencePath | S:真实安装器需显式开关且证据需哈希
 test-session-switch-performance.mjs[XP6T]: F:生成生产测试入口并运行会话切换基准 | R:code:tests/e2e/session-switch-performance.e2e.ts,code:vite.config.ts | A:NOTGRAM_BENCHMARK_ROOT,test:performance:switch | S:基准通过独立制品目录启动 Vite 预览
-verify-i18n.mjs[XQ6S]: F:扫描源码和本地化文件校验翻译键、占位符和受保护字面量 | R:code:src/i18n/index.ts,code:src/i18n/locales/en.ts,code:src/i18n/locales/ja.ts,code:src/i18n/locales/zh-CN.ts | A:sourceKeys,locales,placeholders,protectedTokens,errors | S:允许的本地化字面量不应误报
+verify-i18n.mjs[XQ6S]: F:检查界面源码中的翻译键、未翻译文字、三语资源及占位符一致性 | R:code:scripts/source-ast.mjs,code:src/i18n/index.ts,code:src/i18n/locales/en.ts,code:src/i18n/locales/ja.ts | A:i18n:check,sourceKeys,locales,placeholders | S:翻译扫描排除本地化和指定模拟数据文件。仅指定位置允许预设标签动态翻译
 verify-motion-contract.mjs[XQ5T]: F:校验全局样式的动效声明、keyframe、时长和 reduced-motion 合同 | R:code:src/styles/global.css,code:docs/motion-system.md | A:keyframes,duration,easing,reduced-motion,failures | S:契约缺失时返回非零
 verify-release-policy.mjs[XQ6T]: F:校验版本、生命周期配置、缓存 schema、渠道和前向回滚规则 | R:code:release-policy.json,code:version.json,code:src-tauri/tauri.conf.json,code:src/store/telegramStore.cache.ts | A:SemVer,cacheVersion,channels,rollback,lifecycle | S:降级关闭且拒绝替换既有标签
 verify-release-privacy.ps1[XQ6T]: F:扫描发布文件以拒绝凭据、私钥及敏感环境值泄露 | R:code:scripts/publish-installer.ps1,code:scripts/publish-portable.ps1,code:.env.example | A:Path,sensitivePatterns,wideText,privacy | S:同时检查单字节和宽字符内容
 verify-tdlib.ps1[XQ6T]: F:验证 TDLib 运行库、许可证和哈希与 version.json 一致 | R:code:scripts/tdlib/version.json,code:scripts/fetch-tdlib.ps1,code:scripts/publish-tdlib-runtime.ps1 | A:RuntimeDirectory,RequirePinnedHashes,runtime,licenses,sha256 | S:固定哈希缺失或不匹配会阻断发布
 verify-theme-contract.mjs[XQ7T]: F:验证主题 token、palette、组件变量引用和原始颜色声明 | R:code:src/theme/theme.ts,code:src/styles/themes.css,code:src/styles/global.css,code:docs/theme-system.md | A:THEME_COLOR_TOKENS,palettes,usedTokens,rawColors,duplicates | S:组件层禁止原始颜色和未知 token
 verify-windows-signatures.ps1[XQ5T]: F:检查 Windows 文件的 Authenticode 签名、证书链和时间戳 | R:code:scripts/sign-windows-files.ps1,code:scripts/publish-installer.ps1 | A:Path,signature,certificate,timestamp | S:缺少时间戳的文件不通过
+source-ast.mjs[XQ4T]: F:为翻译校验与依赖扫描提供 Babel 模块解析和直接子节点枚举 | R:code:scripts/source-imports.mjs,code:scripts/verify-i18n.mjs | A:parseModule,childNodes | S:按文件名启用 JSX，遍历忽略注释和位置元数据
+source-imports.mjs[XQ6T]: F:按源码位置提取静态运行时、纯类型和动态依赖，输出稳定的文件明细或模块汇总 | R:code:scripts/source-ast.mjs,code:scripts/verify-import-boundaries.mjs,code:docs/refactoring-plan.md | A:importsIn,scanImports,summarize,--details | S:排除测试与声明文件，保留 Mock。混合声明计一次运行时导入，类型位置的 import() 归为纯类型
+source-imports.test.mjs[TQ5T]: F:验证类型与动态加载区分、再导出和混合声明计数，以及临时目录下扫描顺序、排除项与汇总 | R:code:scripts/source-imports.mjs,code:package.json | A:importsIn,scanImports,summarize | S:无导入文件也计入模块文件数
+verify-import-boundaries.mjs[XQ7T]: F:检查 Store 到界面及 Telegram 适配层到 Store 的直接运行时依赖，定位违规与过期例外 | R:code:scripts/source-imports.mjs,code:scripts/check.ps1,code:docs/refactoring-plan.md | A:boundaryProblems,imports:check | S:纯类型引用放行，受限层计算路径报错。B3 每条例外仅豁免原导入方和指定来源的一次静态声明
+verify-import-boundaries.test.mjs[TQ5T]: F:用源码样例验证依赖方向、类型豁免、路径归一化、静态与动态违规及例外移除约束 | R:code:scripts/verify-import-boundaries.mjs,code:scripts/source-imports.mjs,code:package.json | A:boundaryProblems,importsIn | S:例外不能转移给另一文件、第二条声明或动态加载
 
 ===/<repository>/scripts/tdlib/===
 vcpkg.json[FV4T]: F:锁定 TDLib 构建所需 gperf、OpenSSL 和 zlib 及 vcpkg 基线 | R:code:scripts/tdlib/version.json,code:scripts/build-tdlib.ps1 | A:builtin-baseline,gperf,openssl,zlib | S:依赖解析必须使用声明的 baseline
