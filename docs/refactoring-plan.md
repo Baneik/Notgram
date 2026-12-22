@@ -1,10 +1,10 @@
 # Notgram 重构与优化计划
 
-**状态**　阶段 A 已完成，下一项 B1 · **审查基线**　`main@d4ff186`（`0.5.0-rc.5`）· **适用范围**　Windows 桌面客户端
+**状态**　阶段 B 进行中，已完成 B1 搜索试点和 B2 资料控制器 · **审查基线**　`main@d4ff186`（`0.5.0-rc.5`）· **适用范围**　Windows 桌面客户端
 
 优先降低一次业务变更需要理解和修改的模块数量。保留 React、Zustand、Tauri、TDLib 和现有多窗口架构，逐个划清业务规则、状态写入和资源释放的责任。以行为回归、依赖范围和真实交互成本衡量收益。
 
-**下一步执行 B1。** 对照 [A1 工作基线](#a1-工作基线)，以搜索控制器验证接口收窄的收益。完成试点后再推广到其他模块。滚动协调器和耐久数据迁移分别验收，避免与其他重构合并交付。
+**下一步继续 B2，收窄[论坛控制器](../src/store/telegramStore.forum.ts)的接口。** 对照搜索和资料的独立测试，按实际调用区分读取、写入与传输能力。滚动协调器和耐久数据迁移分别验收，避免与其他重构合并交付。
 
 ## 1. 起点与成果指标
 
@@ -83,8 +83,10 @@ P0 优先建立约束并缩小依赖面。P1 调整状态所有权和交互。P2
 
 ### B · 缩小控制器接口与共享依赖（P0，依赖 A1）
 
-- [ ] **B1　搜索试点。** 从 [搜索控制器](../src/store/telegramStore.search.ts) 开始，保留已有的窄读取接口。用 `Pick` 限定 Transport 为 `searchChatMessages` 和 `searchGlobal`，将状态写入限于搜索字段。保持主 Store 对外动作与请求时序不变。
-- [ ] **B2　推广到独立业务。** B1 验收后，依次处理资料、论坛、表情、设备会话和发件箱。按实际调用收窄读写与传输能力，沿用现有控制器和两套适配器。先保留聚合接口作为装配入口。
+- [x] **B1　搜索试点。** [搜索控制器](../src/store/telegramStore.search.ts)仅依赖 `searchChatMessages` 和 `searchGlobal`，可读授权状态，只写全局搜索、会话消息搜索和侧栏查询。会话搜索首屏成功时由[主 Store](../src/store/telegramStore.ts)在同一次更新中提交结果并清除 `operationError`，分页和取消不清除该错误。
+- [ ] **B2　推广到独立业务。** 按实际调用收窄读写与传输能力，沿用现有控制器和两套适配器。先保留聚合接口作为装配入口。
+  - [x] [资料控制器](../src/store/telegramStore.profile.ts)使用 7 个传输方法，读取和更新账号资料与目标资料。联系人列表、加载状态和错误只需写入。
+  - [ ] 依次处理论坛、表情、设备会话和发件箱。
 - [ ] **B3　消除反向依赖。** 将 Store 和组件共同使用的发送者名称规则从 [conversationMessages.ts](../src/components/conversationMessages.ts) 移至共享消息模块。为原生附件存储明确基础设施归属，向本地已读逻辑提供所需偏好和元数据能力。逐项移除 A2 中对应例外。
 - [ ] **B4　减少测试对内部字段的依赖。** 参考 [TdUpdateStream](../src/telegram/tdUpdateStream.ts) 的可注入桥接，为本轮触及的请求、时钟或事件源提供窄接口。先确认等价行为断言，再淘汰对应的私有字段访问。
 
@@ -145,6 +147,7 @@ npm test -- src/telegram/historyWindows.transport.test.ts src/telegram/tauriForu
 | 改动 | 优先运行 | 重点观察 |
 | --- | --- | --- |
 | B1 搜索试点 | `npm test -- src/store/telegramStore.search.test.ts src/telegram/tauriSearchService.test.ts`，`npm run test:e2e -- search-pagination.e2e.ts search-profile.e2e.ts` | 旧查询不覆盖新结果，分页无重复 |
+| B2 资料 | `npm test -- src/store/telegramStore.profile.test.ts src/telegram/profileTransport.test.ts`，`npm run test:e2e -- profile-refresh.e2e.ts search-profile.e2e.ts` | 成员分页与缓存一致，切换账号或关闭资料后旧结果不干扰当前视图 |
 | C 账号、历史、发送 | `npm test`，`npm run test:e2e -- accounts.e2e.ts recovery.e2e.ts history-gap.e2e.ts history-retention.e2e.ts forum-topics.e2e.ts` | 对照第 2 节检查身份、顺序与持久化 |
 | D 消息与样式 | `npm run test:e2e -- message-actions.e2e.ts channel-discussion.e2e.ts focus.e2e.ts`，`npm run theme:check`，`npm run motion:check`，`npm run test:e2e:visual` | 检查不同主题、窗口尺寸、讨论组目标和焦点 |
 | D4 视口 | `npm run test:e2e -- history-reading-stability.e2e.ts history-scroll.e2e.ts conversation-navigation.e2e.ts`，`npm run test:e2e:performance`，`npm run test:performance:switch` | 比较锚点偏移、输入延迟和切换耗时。生产构建的[冷会话测试](../tests/e2e/session-switch-performance.e2e.ts)需额外设置 `NOTGRAM_SWITCH_COLD_TEST=1` |
@@ -159,5 +162,7 @@ npm test -- src/telegram/historyWindows.transport.test.ts src/telegram/tauriForu
 | A1 | `8d0c5eb` → `cc561fa`，测试修正 `d4a189b` | `npm run check` 通过，前端 2,003、Rust 194 项通过。B1 两组单测 16 项通过。按上表运行搜索 E2E，首次 25 通过、1 失败，单跑 `search-profile.e2e.ts:184` 复现。按 `f10e8e0` 修正资料提及前缀断言并校验链接后 26/26 通过。导入明细两次一致 | Rust 的 `native_recovery_requests_reach_tdlib` 需本地运行库和 API 配置，按原规则忽略。已有 Vite 大分块和 Windows 链接器输出警告。未跑全量 E2E、真实账号及升级验收 |
 | A2 | `cc561fa` → `38a0a98` | `npm run check` 新增 6 项脚本测试通过，7 条例外匹配。隔离目录实测纯类型样例退出 0，两种反向导入均报文件和行号、退出 1。前端和 Rust 结果与 A1 一致 | B3 迁移对应调用时逐条撤销例外 |
 | A3 | `38a0a98` | 核对最低兼容版本至 rc.5 的源码与生产调用。第 4 节 11 个测试文件、149 项通过 | 全部保留。原生窗口升级、历史数据中断与重复恢复待实机验证。下一步执行 B1 |
+| B1 | `a518368` → `b3c3749` | 搜索两组单测 19 项、Mock E2E 26 项通过。包含主 Store 的三组单测共 164 项通过，覆盖条件切换、取消后迟到响应、跨聊天分页去重及首屏提交时机 | 测试只提供两个查询方法。主 Store 对外动作和两套适配器契约保持不变 |
+| B2 资料 | `b3c3749` → `5e16ea8` | 资料两组单测 14 项通过。搜索与资料合计 33 项 Mock E2E 通过。8 个越界访问反例均被 TypeScript 拒绝。导入统计与 A1 一致。`npm run check` 通过，脚本 6 项、前端 2,010 项、Rust 194 项通过 | 原生恢复测试按 A1 配置忽略 1 项，仍有大分块及链接器提示。未跑全量 E2E、真实账号及升级验收。下一步处理论坛 |
 
 **出现回归时**，停止继续迁移，保留复现用例，先用相同环境对照变更前的提交。未发布变更只回退受影响的独立改动，保护其他工作和用户数据。已发布版本遵循前向修复策略，使用更高版本交付修复，禁止降级覆盖数据或移动已发布标签。
