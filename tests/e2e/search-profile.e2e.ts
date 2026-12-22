@@ -202,7 +202,9 @@ test("chat profiles expose compact detail pages, rich bios, profile music, and s
   await expect(profile.getByText("@mia_design", { exact: true })).toBeVisible();
   await expect(profile.getByText("u-mia", { exact: true })).toBeVisible();
   await expect(profile.getByRole("link", { name: "https://example.com" })).toBeVisible();
-  await expect(profile.getByRole("link", { name: "@Mia Chen" })).toBeVisible();
+  const bioMention = profile.getByRole("link", { name: "Mia Chen", exact: true });
+  await expect(bioMention).toBeVisible();
+  await expect(bioMention).toHaveAttribute("href", "https://t.me/mia_design");
   expect(await profile.locator(".profile-drawer-scroll").evaluate((element) => element.scrollHeight <= element.clientHeight + 1)).toBe(true);
   const avatarPopupPromise = page.waitForEvent("popup");
   await profile.getByRole("button", { name: "查看 Mia Chen 的头像和历史头像" }).click();
