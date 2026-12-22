@@ -11,6 +11,7 @@ import {
   type TdObject,
 } from "./tdlibMapper";
 import { numericId } from "./tdlibRequests";
+import { TdSessionSupersededError } from "./tdSession";
 import { resolveTdlibDataCenter } from "./fileDataCenter";
 import { identityTextField, sanitizeIdentityText } from "./identityText";
 import type {
@@ -52,6 +53,7 @@ const profileMemberRole = (value: unknown) => {
 };
 
 export interface TauriProfileServiceContext {
+  sessionGeneration: () => number;
   request: (request: TdObject) => Promise<TdObject>;
   rawChats: Map<string, TdObject>;
   rawUsers: Map<string, TdObject>;
@@ -337,7 +339,9 @@ export class TauriProfileService {
   async loadUser(userId: string): Promise<User | undefined> {
     let raw = this.context.rawUsers.get(userId);
     if (!raw) {
+      const generation = this.context.sessionGeneration();
       raw = await this.context.request({ "@type": "getUser", user_id: numericId(userId) });
+      if (generation !== this.context.sessionGeneration()) throw new TdSessionSupersededError();
       this.context.upsertUser(raw);
     }
     return mapTdUser(raw);

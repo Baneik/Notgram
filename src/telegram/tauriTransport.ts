@@ -360,6 +360,7 @@ export class TauriTelegramTransport implements TelegramTransport {
   private emittedChatMigrations = new Set<string>();
   private basicGroupLoads = new Map<string, Promise<void>>();
   private profileService = new TauriProfileService({
+    sessionGeneration: () => this.sessionGeneration,
     request: (request) => this.request(request),
     rawChats: this.rawChats,
     rawUsers: this.rawUsers,
@@ -1542,7 +1543,9 @@ export class TauriTelegramTransport implements TelegramTransport {
   }
 
   async getBlockedSenders(): Promise<BlockedSender[]> {
+    const generation = this.sessionGeneration;
     const result = await this.request({ "@type": "getBlockedMessageSenders", block_list: { "@type": "blockListMain" }, offset: 0, limit: 100 });
+    this.assertSessionGeneration(generation);
     const senders = await Promise.all(asTdObjects(result.senders).map(async (raw) => {
       const type = raw["@type"];
       if (type === "messageSenderUser") {
@@ -1553,6 +1556,7 @@ export class TauriTelegramTransport implements TelegramTransport {
       if (type === "messageSenderChat") {
         const id = tdId(raw.chat_id);
         const chat = id ? this.rawChats.get(id) ?? await this.request({ "@type": "getChat", chat_id: numericId(id) }) : undefined;
+        this.assertSessionGeneration(generation);
         const mappedChat = chat ? this.mapChat(chat) : undefined;
         return chat && id ? {
           id,
@@ -1563,13 +1567,14 @@ export class TauriTelegramTransport implements TelegramTransport {
       }
       return undefined;
     }));
+    this.assertSessionGeneration(generation);
     return senders.filter((sender): sender is BlockedSender => Boolean(sender));
   }
 
   async setMessageSenderBlocked(senderId: string, kind: "user" | "chat", blocked: boolean): Promise<void> {
     const generation = this.sessionGeneration;
     await this.request({ "@type": "setMessageSenderBlockList", sender_id: kind === "user" ? { "@type": "messageSenderUser", user_id: numericId(senderId) } : { "@type": "messageSenderChat", chat_id: numericId(senderId) }, block_list: blocked ? { "@type": "blockListMain" } : null });
-    if (generation !== this.sessionGeneration) return;
+    this.assertSessionGeneration(generation);
     for (const [chatId, raw] of this.rawChats) {
       const type = asTdObject(raw.type);
       if (kind === "chat" ? chatId === senderId :

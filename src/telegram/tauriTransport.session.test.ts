@@ -160,6 +160,67 @@ it.each(["private", "basicGroup", "channel"] as const)(
   },
 );
 
+const blockedUser = { "@type": "messageSenderUser", user_id: 42 };
+const blockedChat = { "@type": "messageSenderChat", chat_id: -72 };
+const blockList = { "@type": "messageSenders", senders: [blockedUser, blockedChat] };
+const userReply = { "@type": "user", id: 42, first_name: "Current" };
+const channelReply = {
+  "@type": "chat", id: -72, title: "Channel", positions: [],
+  type: { "@type": "chatTypeSupergroup", supergroup_id: 91, is_channel: true },
+};
+
+it.each(["read", "block", "unblock"])("retires a block list %s between the broker reply and its use", async action => {
+  const { transport, broker } = setup();
+  await transport.connect(vi.fn());
+  const request = vi.spyOn(broker, "request").mockResolvedValueOnce(action === "read" ? blockList : { "@type": "ok" });
+  const pending = action === "read" ? transport.getBlockedSenders()
+    : transport.setMessageSenderBlocked("42", "user", action === "block");
+  await Promise.resolve();
+  const [result] = await Promise.all([pending.catch(error => error), transport.connect(vi.fn())]);
+  expect(request.mock.calls.slice(1).map(([value]) => value["@type"])).toEqual(["getAuthorizationState"]);
+  expect(result).toBeInstanceOf(TdSessionSupersededError);
+});
+
+it.each(["user", "chat"])("discards late blocked %s details before filling the next session's cache", async kind => {
+  const sender = kind === "user" ? blockedUser : blockedChat;
+  const { transport, broker } = setup();
+  await transport.connect(vi.fn());
+  let reply!: (raw: TdObject) => void;
+  const request = vi.spyOn(broker, "request")
+    .mockResolvedValueOnce({ ...blockList, senders: [sender] })
+    .mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }));
+  const old = transport.getBlockedSenders();
+  await vi.waitFor(() => expect(reply).toBeDefined());
+  reply(kind === "user" ? { ...userReply, first_name: "Old" } : channelReply);
+  // The request itself has checked its generation, but the consumer has not yet resumed.
+  await Promise.resolve();
+  const [result] = await Promise.all([old.catch(error => error), transport.connect(vi.fn())]);
+  request.mockClear().mockResolvedValueOnce(blockList).mockResolvedValueOnce(userReply).mockResolvedValueOnce(channelReply);
+  await expect(transport.getBlockedSenders()).resolves.toMatchObject([
+    { id: "42", kind: "user", title: "Current" }, { id: "-72", kind: "chat", title: "Channel" },
+  ]);
+  expect(request.mock.calls.map(([value]) => value["@type"])).toEqual(["getBlockedMessageSenders", "getUser", "getChat"]);
+  expect(result).toBeInstanceOf(TdSessionSupersededError);
+});
+
+it("keeps a block acknowledgement and its list details across sync resets without resubmitting", async () => {
+  const { transport, broker } = setup();
+  await transport.connect(vi.fn());
+  const request = vi.spyOn(broker, "request").mockResolvedValueOnce({ "@type": "ok" })
+    .mockResolvedValueOnce(blockList).mockResolvedValueOnce(userReply).mockResolvedValueOnce(channelReply);
+  const block = transport.setMessageSenderBlocked("-72", "chat", true);
+  transport.resetSyncState();
+  await block;
+  const list = transport.getBlockedSenders();
+  transport.resetSyncState();
+  await expect(list).resolves.toMatchObject([
+    { id: "42", kind: "user", title: "Current" }, { id: "-72", kind: "chat", title: "Channel" },
+  ]);
+  expect(request.mock.calls.map(([value]) => value["@type"])).toEqual([
+    "setMessageSenderBlockList", "getBlockedMessageSenders", "getUser", "getChat",
+  ]);
+});
+
 it("continues channel creation across a sync reset without repeating the creation request", async () => {
   const { transport, broker } = setup();
   await transport.connect(vi.fn());
