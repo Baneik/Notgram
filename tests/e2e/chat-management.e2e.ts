@@ -141,24 +141,29 @@ test("creates a public supergroup with initial members and permissions", { tag: 
 
 test("manages member exceptions, default permissions, and audit events", async ({ page }) => {
   await page.goto("/");
-  await page.getByRole("button", { name: "查看 产品讨论 资料" }).click();
-  const profile = page.getByRole("dialog", { name: "资料" });
-  await profile.getByRole("button", { name: "管理", exact: true }).click();
+  // Member restrictions and the event log require a supergroup.
+  await page.locator('.chat-list[data-active=true] [data-chat-id="chat-forum"]').click();
+  await page.getByRole("button", { name: "管理话题", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Notgram 论坛", exact: true });
+  const categories = dialog.getByRole("navigation", { name: "管理分类" });
+  await categories.getByRole("button", { name: "成员", exact: true }).click();
+  await expect(dialog.locator(".management-person-row")).toHaveCount(4);
+  const member = dialog.locator(".management-person-row", { hasText: "Mia Chen" });
+  await member.click();
+  await dialog.getByLabel("角色与状态").selectOption("restricted");
+  await dialog.getByRole("button", { name: "保存修改" }).click();
+  await page.getByRole("dialog", { name: "移除管理员权限" }).getByRole("button", { name: "确认" }).click();
+  await expect(member).toContainText("受限成员");
 
-  const dialog = page.getByRole("dialog", { name: /管理“产品讨论”/ });
-  await expect(dialog).toBeVisible();
-  await expect(dialog.locator(".management-member-row")).toHaveCount(4);
-  await dialog.getByLabel("设置 Mia Chen 的角色").selectOption("restricted");
-  await expect(dialog.getByLabel("设置 Mia Chen 的角色")).toHaveValue("restricted");
-
-  await dialog.getByRole("button", { name: "权限" }).click();
-  const polls = dialog.getByRole("checkbox", { name: "发送投票" }).first();
+  await categories.getByRole("button", { name: "权限与安全" }).click();
+  const polls = dialog.getByRole("checkbox", { name: "发送投票", exact: true });
   await polls.uncheck();
   await dialog.getByRole("button", { name: "保存默认权限" }).click();
-  await expect(dialog.getByLabel("慢速模式间隔")).toHaveCount(0);
-  await expect(dialog.getByText("成员例外权限", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("已保存", { exact: true })).toBeVisible();
+  await expect(polls).not.toBeChecked();
 
-  await dialog.getByRole("button", { name: "审计日志" }).click();
+  await categories.getByRole("button", { name: "最近操作" }).click();
+  await expect(dialog.getByText("限制成员：Mia Chen", { exact: true })).toBeVisible();
   await expect(dialog.getByText("更新群组默认发送权限", { exact: true })).toBeVisible();
   await dialog.getByRole("button", { name: "关闭管理面板" }).click();
   await expect(dialog).toBeHidden();
@@ -168,21 +173,28 @@ test("creates and governs invite links and join requests", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "查看 产品讨论 资料" }).click();
   await page.getByRole("dialog", { name: "资料" }).getByRole("button", { name: "管理", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: /管理“产品讨论”/ });
-  await dialog.getByRole("button", { name: "邀请", exact: true }).click();
-  await expect(dialog.getByText("主邀请链接", { exact: false })).toBeVisible();
+  const dialog = page.getByRole("dialog", { name: "产品讨论", exact: true });
+  const categories = dialog.getByRole("navigation", { name: "管理分类" });
+  await categories.getByRole("button", { name: "权限与安全" }).click();
+  await expect(dialog.getByRole("heading", { name: "默认成员权限" })).toBeVisible();
+  await expect(dialog.getByLabel("慢速模式")).toHaveCount(0);
+  await expect(categories.getByRole("button", { name: "最近操作" })).toHaveCount(0);
+  await categories.getByRole("button", { name: "邀请与申请" }).click();
+  await expect(dialog.getByRole("article").filter({ hasText: "主邀请链接" })).toBeVisible();
+  await dialog.getByRole("button", { name: "新建邀请链接" }).click();
   await dialog.getByLabel("邀请链接名称").fill("QA 临时入口");
   await dialog.getByLabel("邀请链接使用人数").fill("8");
   await dialog.getByLabel("新成员需要管理员批准").check();
   await dialog.getByRole("button", { name: "创建链接" }).click();
-  const createdRow = dialog.locator(".invite-link-row", { hasText: "QA 临时入口" });
-  await expect(createdRow).toBeVisible();
+  const createdRow = dialog.getByRole("article").filter({ hasText: "QA 临时入口" });
+  await expect(createdRow).toContainText("需要审批");
   await createdRow.getByRole("button", { name: "复制 QA 临时入口" }).click();
   await createdRow.getByRole("button", { name: "编辑" }).click();
   await dialog.getByLabel("邀请链接名称").fill("QA 临时入口（已编辑）");
   await dialog.getByRole("button", { name: "保存链接" }).click();
-  await expect(dialog.getByText("QA 临时入口（已编辑）", { exact: false })).toBeVisible();
+  await expect(createdRow).toContainText("QA 临时入口（已编辑）");
   await dialog.getByRole("button", { name: "全部批准" }).click();
+  await page.getByRole("dialog", { name: "全部批准" }).getByRole("button", { name: "确认" }).click();
   await expect(dialog.getByText("暂无待处理申请", { exact: true })).toBeVisible();
   await dialog.getByRole("button", { name: "关闭管理面板" }).click();
 });
