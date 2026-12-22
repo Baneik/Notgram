@@ -2221,7 +2221,7 @@ export function Conversation({
   const confirmPin = async (disableNotification: boolean, onlyForSelf: boolean) => {
     if (!pinTarget || pinPending) return;
     setPinPending(true);
-    const succeeded = await onPinMessage(pinTarget.id, disableNotification, onlyForSelf);
+    const succeeded = await onPinMessage(pinTarget.id, disableNotification, onlyForSelf, pinTarget.chatId);
     setPinPending(false);
     if (succeeded) setPinTarget(undefined);
   };
@@ -2245,7 +2245,7 @@ export function Conversation({
     setPinPending(false);
     if (permissions?.canPin !== true) return;
     setPinnedUnpinId(message.id);
-    const succeeded = await onUnpinMessage(message.id);
+    const succeeded = await onUnpinMessage(message.id, message.chatId);
     if (succeeded) {
       removeLoadedMessage(message);
     }

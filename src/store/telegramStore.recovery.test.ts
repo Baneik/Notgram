@@ -289,16 +289,130 @@ describe("account switch recovery", () => {
     }
   });
 
+  const deferred = <T,>() => {
+    let resolve!: (value: T) => void;
+    let reject!: (error: Error) => void;
+    const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+    return { promise, resolve, reject };
+  };
+
+  describe("pinned messages", () => {
+    const chatId = "chat-product";
+    const id = "before-sleep";
+    const allowed = {
+      canReply: true, canEdit: false, canDeleteOnlyForSelf: true, canDeleteForAllUsers: false,
+      canForward: true, canPin: true,
+    };
+
+    it.each(["switched", "save failed", "disconnect failed", "logout failed", "closed"])(
+      "retires permission checks and pinned lists on %s", async outcome => {
+        const { store, transport, disconnect } = await setup();
+        const permission = deferred<typeof allowed>();
+        const list = deferred<Message[]>();
+        const properties = vi.spyOn(transport, "getMessageProperties").mockReturnValue(permission.promise);
+        const read = vi.spyOn(transport, "getPinnedMessages").mockReturnValueOnce(list.promise);
+        const pin = vi.spyOn(transport, "pinMessage").mockResolvedValue(undefined);
+        const unpin = vi.spyOn(transport, "unpinMessage").mockResolvedValue(undefined);
+        const state = store.getState();
+        const pending = Promise.all([
+          state.pinMessage(id, true, false, chatId), state.unpinMessage(id, chatId),
+          state.loadMessageProperties(chatId, id, true), state.loadPinnedMessages(chatId),
+        ]);
+        expect(properties).toHaveBeenCalledTimes(3);
+        if (outcome === "save failed") vi.spyOn(transport, "saveCachedSnapshot").mockRejectedValueOnce(new Error(outcome));
+        if (outcome === "disconnect failed") disconnect.mockRejectedValueOnce(new Error(outcome));
+        if (outcome === "logout failed") vi.spyOn(transport, "logOut").mockRejectedValueOnce(new Error(outcome));
+        if (outcome === "closed") transport.events?.({ type: "authorization.changed", state: { kind: "closed" } });
+        const switching = outcome === "closed" ? false : outcome === "logout failed"
+          ? state.logOutCurrentAccount() : state.switchAccount("secondary");
+        const during = Promise.all([state.pinMessage(id, true, false, chatId), state.loadPinnedMessages(chatId)]);
+        expect(await switching).toBe(outcome === "switched");
+        store.setState({ operationError: "current" });
+        permission.resolve(allowed);
+        list.resolve([{ ...message("old"), isPinned: true }]);
+        expect(await pending).toEqual([false, false, undefined, []]);
+        expect(await during).toEqual([false, []]);
+        expect(read).toHaveBeenCalledTimes(1);
+        expect(properties).toHaveBeenCalledTimes(3);
+        expect(pin).not.toHaveBeenCalled();
+        expect(unpin).not.toHaveBeenCalled();
+        expect(store.getState().operationError).toBe("current");
+      },
+    );
+
+    it.each([true, false])("ignores old acknowledgements for the same chat and message (pin: %s)", async pinned => {
+      vi.useFakeTimers();
+      const { store, transport } = await setup();
+      const change = deferred<void>();
+      vi.spyOn(transport, "getMessageProperties").mockResolvedValue(allowed);
+      const write = vi.spyOn(transport, pinned ? "pinMessage" : "unpinMessage").mockReturnValueOnce(change.promise);
+      const old = pinned ? store.getState().pinMessage(id, false, true, chatId) : store.getState().unpinMessage(id, chatId);
+      await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+      expect(await store.getState().switchAccount("secondary")).toBe(true);
+      await vi.advanceTimersByTimeAsync(15_000);
+      const save = vi.spyOn(transport, "saveCachedSnapshot");
+      store.setState({ operationError: "current" });
+      const before = store.getState().messages;
+      expect(before.get(chatId)?.some(item => item.id === id)).toBe(true);
+      change.resolve();
+      expect(await old).toBe(false);
+      expect(store.getState().messages).toBe(before);
+      expect(store.getState().operationError).toBe("current");
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(save).not.toHaveBeenCalled();
+    });
+
+    it("keeps the current error when old pin reads, permissions and mutations fail", async () => {
+      const { store, transport } = await setup();
+      const failure = deferred<never>();
+      const write = vi.spyOn(transport, "unpinMessage").mockReturnValueOnce(failure.promise);
+      vi.spyOn(transport, "getMessageProperties").mockResolvedValueOnce(allowed).mockReturnValueOnce(failure.promise);
+      vi.spyOn(transport, "getPinnedMessages").mockReturnValueOnce(failure.promise);
+      const state = store.getState();
+      const old = Promise.all([state.unpinMessage(id, chatId), state.pinMessage(id, true, false, chatId), state.loadPinnedMessages(chatId)]);
+      await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+      expect(await state.switchAccount("secondary")).toBe(true);
+      store.setState({ operationError: "current" });
+      failure.reject(new Error("old error"));
+      expect(await old).toEqual([false, false, []]);
+      expect(store.getState().operationError).toBe("current");
+    });
+
+    it("requires the exact chat and a still current message when permission arrives", async () => {
+      const { store, transport } = await setup();
+      const permission = deferred<typeof allowed>();
+      const properties = vi.spyOn(transport, "getMessageProperties").mockReturnValueOnce(permission.promise);
+      const write = vi.spyOn(transport, "unpinMessage");
+      expect(await store.getState().unpinMessage(id, "other-chat")).toBe(false);
+      expect(properties).not.toHaveBeenCalled();
+      const old = store.getState().unpinMessage(id, chatId);
+      transport.events?.({ type: "message.remove", chatId, messageId: id, immediate: true, permanent: true });
+      permission.resolve(allowed);
+      expect(await old).toBe(false);
+      expect(write).not.toHaveBeenCalled();
+    });
+
+    it("keeps the original chat and notification options through network recovery", async () => {
+      const { store, transport } = await setup();
+      const permission = deferred<typeof allowed>();
+      const properties = vi.spyOn(transport, "getMessageProperties").mockReturnValueOnce(permission.promise);
+      const write = vi.spyOn(transport, "pinMessage").mockResolvedValue(undefined);
+      const pin = store.getState().pinMessage(id, true, false, chatId);
+      transport.setConnectionStatus("waitingForNetwork");
+      transport.setConnectionStatus("online");
+      transport.events?.({ type: "sync.required" });
+      permission.resolve(allowed);
+      expect(await pin).toBe(true);
+      expect(write).toHaveBeenCalledExactlyOnceWith({ chatId, messageId: id, disableNotification: true, onlyForSelf: false });
+      expect(store.getState().messages.get(chatId)?.find(item => item.id === id)?.isPinned).toBe(true);
+      expect(properties).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe("Telegram block list", () => {
     const sender = (title: string, kind: BlockedSender["kind"] = "user"): BlockedSender => ({
       id: "42", kind, title, avatar: { label: title, color: "#73808c" },
     });
-    const deferred = <T,>() => {
-      let resolve!: (value: T) => void;
-      let reject!: (error: Error) => void;
-      const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
-      return { promise, resolve, reject };
-    };
 
     it.each(["switched", "save failed", "disconnect failed", "logout failed", "closed"])(
       "retires the list and unconfirmed changes on %s", async outcome => {

@@ -41,6 +41,7 @@ import type {
   Message,
   MessageFileState,
   MessagePermissions,
+  PinMessageInput,
   QueuedOutgoingMessage,
   SendEmojiAssetInput,
   TelegramEvent,
@@ -290,6 +291,20 @@ export const createTelegramStore = (
       consumers: Set<symbol>;
       promise: Promise<MessagePermissions>;
     }>();
+    // Logout and workspace cleanup retire message actions even if the account ID
+    // survives a failed transition. Network recovery keeps the same workspace.
+    let messageActionGeneration = 0;
+    const retireMessageActions = () => {
+      messageActionGeneration++;
+      messagePermissionCache.clear();
+      messagePermissionRequests.clear();
+    };
+    const beginMessageAction = () => {
+      if (accountTransition || get().authorization.kind !== "ready") return;
+      const generation = messageActionGeneration;
+      const accountId = get().activeAccountId;
+      return () => generation === messageActionGeneration && accountId === get().activeAccountId;
+    };
     const messagePermissionKey = (chatId: string, messageId: string) =>
       `${accountGeneration}:${get().activeAccountId}:${chatId}:${messageId}`;
     const permissionRevision = (message: Message) =>
@@ -487,16 +502,51 @@ export const createTelegramStore = (
       });
       return false;
     };
-    const verifyPinPermission = async (chatId: string, messageId: string) => {
+    const changeMessagePin = async (
+      chatId: string | undefined,
+      messageId: string,
+      options?: Pick<PinMessageInput, "disableNotification" | "onlyForSelf">,
+    ) => {
+      const isCurrent = beginMessageAction();
+      if (!isCurrent || !chatId) return false;
+      const target = () => findIndexedMessage(get().messages.get(chatId) ?? [], messageId);
+      const original = target();
+      if (!original || original.isRemoving || original.isLocallyDeleted) return false;
+      const revision = permissionRevision(original);
       try {
         const permissions = await transport.getMessageProperties(chatId, messageId);
-        if (permissions.canPin === true) return true;
+        if (!isCurrent()) return false;
+        const current = target();
+        if (!current || permissionRevision(current) !== revision) return false;
+        if (permissions.canPin !== true) {
+          set({ operationError: translate("当前账号没有置顶消息的权限") });
+          return false;
+        }
       } catch (error) {
-        set({ operationError: errorMessage(error, translate("无法读取置顶权限")) });
+        if (isCurrent()) set({ operationError: errorMessage(error, translate("无法读取置顶权限")) });
         return false;
       }
-      set({ operationError: translate("当前账号没有置顶消息的权限") });
-      return false;
+      try {
+        if (options) await transport.pinMessage({ chatId, messageId, ...options });
+        else await transport.unpinMessage(chatId, messageId);
+        if (!isCurrent()) return false;
+        const current = target();
+        if (current && !current.isRemoving && !current.isLocallyDeleted) {
+          const messages = new Map(get().messages);
+          messages.set(chatId, upsertMessage(messages.get(chatId) ?? [], {
+            ...current, isPinned: Boolean(options), permissions: undefined,
+          }));
+          set({ messages, operationError: undefined });
+          if (isCurrent()) scheduleCacheWrite();
+        }
+        return true;
+      } catch (error) {
+        if (isCurrent()) {
+          const fallback = options ? translate("无法置顶消息") : translate("无法取消置顶消息");
+          set({ operationError: pinOperationError(error, fallback) });
+        }
+        return false;
+      }
     };
     const pinOperationError = (error: unknown, fallback: string) => {
       const detail = error instanceof Error ? error.message : String(error ?? "");
@@ -1163,8 +1213,7 @@ export const createTelegramStore = (
     });
 
     const clearCachedData = (clearSnapshot = true) => {
-      messagePermissionCache.clear();
-      messagePermissionRequests.clear();
+      retireMessageActions();
       cachedChatIds.clear();
       incomingAlbums.reset();
       boundedMessages = undefined;
@@ -2717,8 +2766,7 @@ export const createTelegramStore = (
       accountTransition = true;
       accountGeneration += 1;
       invalidateGroupManagementLoad();
-      messagePermissionCache.clear();
-      messagePermissionRequests.clear();
+      retireMessageActions();
       incomingAlbums.reset();
       resetOutbox();
       pendingSends.reset();
@@ -3441,6 +3489,7 @@ export const createTelegramStore = (
         const accountId = get().activeAccountId;
         let disconnected = false;
         accountTransition = true;
+        retireMessageActions();
         registeredAccountKey = undefined;
         set({
           accountPending: true,
@@ -4193,10 +4242,8 @@ export const createTelegramStore = (
       },
 
       loadMessageProperties: async (chatId, messageId, force = false, signal) => {
-        if (signal?.aborted) return undefined;
-        const generation = accountGeneration;
-        const accountId = get().activeAccountId;
-        const isCurrent = () => !signal?.aborted && generation === accountGeneration && accountId === get().activeAccountId;
+        const isCurrent = beginMessageAction();
+        if (!isCurrent || signal?.aborted) return undefined;
         const requestedMessage = (get().messages.get(chatId) ?? [])
           .find((message) => message.id === messageId);
         if (!requestedMessage || requestedMessage.isLocallyDeleted || requestedMessage.isRemoving) return undefined;
@@ -4210,7 +4257,8 @@ export const createTelegramStore = (
           messagePermissionRequests.set(key, pending);
         }
         const consumer = Symbol();
-        const requestIsCurrent = () => isCurrent() && (Boolean(cached) || messagePermissionRequests.get(key) === pending);
+        const requestIsCurrent = () => !signal?.aborted && isCurrent() &&
+          (Boolean(cached) || messagePermissionRequests.get(key) === pending);
         pending?.consumers.add(consumer);
         const release = () => {
           pending?.consumers.delete(consumer);
@@ -4817,61 +4865,23 @@ export const createTelegramStore = (
       },
 
       loadPinnedMessages: async (chatId) => {
-        if (!get().chats.has(chatId)) return [];
+        const isCurrent = beginMessageAction();
+        if (!isCurrent || !get().chats.has(chatId)) return [];
         try {
           const pinned = await transport.getPinnedMessages(chatId);
+          if (!isCurrent()) return [];
           if (get().operationError) set({ operationError: undefined });
           return pinned;
         } catch (error) {
-          set({ operationError: errorMessage(error, translate("无法读取置顶消息")) });
+          if (isCurrent()) set({ operationError: errorMessage(error, translate("无法读取置顶消息")) });
           return [];
         }
       },
 
-      pinMessage: async (messageId, disableNotification, onlyForSelf, preferredChatId) => {
-        const location = messageLocation(messageId, preferredChatId ?? get().activeChatId);
-        const chatId = location?.chatId;
-        if (!chatId) return false;
-        if (!await verifyPinPermission(chatId, messageId)) return false;
-        try {
-          await transport.pinMessage({
-            chatId,
-            messageId,
-            disableNotification,
-            onlyForSelf,
-          });
-          const messages = new Map(get().messages);
-          messages.set(chatId, (messages.get(chatId) ?? []).map((message) =>
-            message.id === messageId ? { ...message, isPinned: true, permissions: undefined } : message
-          ));
-          set({ messages, operationError: undefined });
-          scheduleCacheWrite();
-          return true;
-        } catch (error) {
-          set({ operationError: pinOperationError(error, translate("无法置顶消息")) });
-          return false;
-        }
-      },
+      pinMessage: (messageId, disableNotification, onlyForSelf, chatId = get().activeChatId) =>
+        changeMessagePin(chatId, messageId, { disableNotification, onlyForSelf }),
 
-      unpinMessage: async (messageId, preferredChatId) => {
-        const location = messageLocation(messageId, preferredChatId ?? get().activeChatId);
-        const chatId = location?.chatId;
-        if (!chatId) return false;
-        if (!await verifyPinPermission(chatId, messageId)) return false;
-        try {
-          await transport.unpinMessage(chatId, messageId);
-          const messages = new Map(get().messages);
-          messages.set(chatId, (messages.get(chatId) ?? []).map((message) =>
-            message.id === messageId ? { ...message, isPinned: false, permissions: undefined } : message
-          ));
-          set({ messages, operationError: undefined });
-          scheduleCacheWrite();
-          return true;
-        } catch (error) {
-          set({ operationError: pinOperationError(error, translate("无法取消置顶消息")) });
-          return false;
-        }
-      },
+      unpinMessage: (messageId, chatId = get().activeChatId) => changeMessagePin(chatId, messageId),
 
       setChatMessageAutoDeleteTime: async (chatId, messageAutoDeleteTime) => {
         const targetChat = get().chats.get(chatId);
