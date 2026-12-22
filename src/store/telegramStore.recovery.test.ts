@@ -36,6 +36,104 @@ class RecoveryTransport extends MockTelegramTransport {
   }
 }
 
+describe("account switch recovery", () => {
+  const setup = async () => {
+    const transport = new RecoveryTransport();
+    const reload = vi.fn();
+    const store = createTelegramStore(transport, reload);
+    await store.getState().initialize();
+    const primary = store.getState().accounts[0];
+    const accounts = [primary, { ...primary, id: "secondary", userId: "second-user" }];
+    store.setState({ accounts });
+    // The default Mock has a single in-memory snapshot shared by every account.
+    vi.spyOn(transport, "loadCachedSnapshot").mockResolvedValue(undefined);
+    const select = vi.spyOn(transport, "selectAccount").mockImplementation(async activeAccountId => {
+      transport.setConnectionStatus("online");
+      return { activeAccountId, accounts };
+    });
+    const disconnect = vi.spyOn(transport, "disconnect");
+    return { store, transport, reload, select, disconnect };
+  };
+
+  it("keeps the original session live when saving its snapshot fails before disconnect", async () => {
+    const { store, transport, reload, select, disconnect } = await setup();
+    vi.spyOn(transport, "saveCachedSnapshot").mockRejectedValueOnce(new Error("save failed"));
+    const previous = store.getState();
+    expect(await previous.switchAccount("secondary")).toBe(false);
+    expect(store.getState()).toMatchObject({
+      activeAccountId: previous.activeAccountId, accountError: "save failed",
+      accountPending: false, accountSwitching: false, connectionStatus: "online",
+    });
+    expect(store.getState().messages).toBe(previous.messages);
+    expect(disconnect).not.toHaveBeenCalled();
+    expect(select).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
+    transport.setConnectionStatus("waitingForNetwork");
+    expect(store.getState().connectionStatus).toBe("waitingForNetwork");
+    expect(await store.getState().switchAccount("secondary")).toBe(true);
+  });
+
+  it.each(["disconnect", "selectAccount", "connect"] as const)(
+    "retires the previous listener and reloads if %s fails after teardown begins", async step => {
+      const { store, transport, reload, select } = await setup();
+      const previous = store.getState();
+      const events = transport.events!;
+      vi.spyOn(transport, step).mockRejectedValueOnce(new Error("switch failed"));
+      expect(await previous.switchAccount("secondary")).toBe(false);
+      events({ type: "connection.changed", status: "online" });
+      expect(store.getState()).toMatchObject({
+        activeAccountId: step === "connect" ? "secondary" : previous.activeAccountId,
+        accountPending: false, accountSwitching: false, accountError: "switch failed",
+        connectionStatus: "offline",
+      });
+      expect(select).toHaveBeenCalledTimes(step === "disconnect" ? 0 : 1);
+      expect(reload).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("publishes the new identity only after clearing old data and keeps the switch pending through history", async () => {
+    const { store, transport, reload } = await setup();
+    const previous = store.getState();
+    const previousEvents = transport.events!;
+    let firstSelected: typeof previous | undefined;
+    const unsubscribe = store.subscribe(state => {
+      if (state.activeAccountId === "secondary") firstSelected ??= state;
+    });
+    let finish!: (page: ChatHistoryPage) => void;
+    vi.spyOn(transport, "loadChatHistory").mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const switching = previous.switchAccount("secondary");
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    expect(store.getState().accountPending).toBe(true);
+    expect(await store.getState().switchAccount(previous.activeAccountId)).toBe(false);
+    previousEvents({ type: "connection.changed", status: "offline" });
+    finish({ messages: [message("new")], messageIds: ["new"], loadedCount: 1, hasMore: false });
+    expect(await switching).toBe(true);
+    unsubscribe();
+    expect(firstSelected?.messages.size).toBe(0);
+    expect(firstSelected?.chats.size).toBe(0);
+    expect(firstSelected?.currentUserId).toBeUndefined();
+    expect(store.getState()).toMatchObject({
+      activeAccountId: "secondary", connectionStatus: "online", accountPending: false, accountSwitching: false,
+    });
+    expect(store.getState().messages.get("chat-product")?.map(item => item.id)).toEqual(["new"]);
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it("drops a late page from the old account even when the chat ID is reused", async () => {
+    const { store, transport } = await setup();
+    store.setState({ histories: new Map([["chat-product", { initialized: true, loading: false, hasMore: true }]]) });
+    let finish!: (page: ChatHistoryPage) => void;
+    vi.spyOn(transport, "loadChatHistory").mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const old = store.getState().loadMoreHistory("chat-product");
+    transport.source = [message("new")];
+    expect(await store.getState().switchAccount("secondary")).toBe(true);
+    finish({ messages: [message("obsolete")], messageIds: ["obsolete"], loadedCount: 1, hasMore: true });
+    await old;
+    expect(store.getState().messages.get("chat-product")?.map(item => item.id)).toEqual(["new"]);
+    expect(store.getState().histories.get("chat-product")?.hasMore).toBe(false);
+  });
+});
+
 describe("Store recovery synchronization", () => {
   afterEach(() => vi.useRealTimers());
 

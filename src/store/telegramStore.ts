@@ -2681,7 +2681,7 @@ export const createTelegramStore = (
         previousAccountId,
         accountId,
       );
-      let disconnected = false;
+      let disconnectStarted = false;
       accountTransition = true;
       accountGeneration += 1;
       messagePermissionCache.clear();
@@ -2705,16 +2705,17 @@ export const createTelegramStore = (
           draftSync.flushPending(),
           flushCachedSnapshot(),
         ]);
+        // The read wrapper detaches before native shutdown can fail.
+        disconnectStarted = true;
         await transport.disconnect();
-        disconnected = true;
         if (discardPreviousAccount) {
           await transport.removeAccount(previousAccountId);
         }
-        applyAccountState(await transport.selectAccount(accountId));
-        // Reconnect the selected TDLib database in the existing Store. Keeping the
-        // WebView mounted avoids a full-page reload and its repeated blank flashes.
+        const selected = await transport.selectAccount(accountId);
+        // Synchronous subscribers must never see the new identity with old messages.
         clearCachedData(false);
         set({
+          ...accountStatePatch(selected),
           phase: "idle",
           connectionStatus: "offline",
           authorization: { kind: "preparing" },
@@ -2722,7 +2723,6 @@ export const createTelegramStore = (
           authorizationError: undefined,
           accountPending: true,
           accountSwitching,
-          accountError: undefined,
           error: undefined,
           operationError: undefined,
         });
@@ -2731,17 +2731,19 @@ export const createTelegramStore = (
           throw new Error(get().error ?? translate("无法切换账号"));
         }
         accountTransition = false;
+        set({ accountPending: false });
         void restoreMediaFiles();
         void registerCurrentAccount();
         return true;
       } catch (error) {
         accountTransition = false;
         set({
+          connectionStatus: disconnectStarted ? "offline" : get().connectionStatus,
           accountPending: false,
           accountSwitching: false,
           accountError: error instanceof Error ? error.message : translate("无法切换账号"),
         });
-        if (disconnected) reloadApplication();
+        if (disconnectStarted) reloadApplication();
         return false;
       }
     };
@@ -3126,7 +3128,7 @@ export const createTelegramStore = (
             set({
               phase: current.phase === "error" ? "error" : "ready",
               authorization,
-              accountPending: false,
+              accountPending: accountTransition,
               accountSwitching: false,
             });
             return;
@@ -3152,7 +3154,7 @@ export const createTelegramStore = (
               )
                 ? current.chatFilter
                 : (folders[0]?.id ?? "main"),
-            accountPending: false,
+            accountPending: accountTransition,
             accountSwitching: false,
           });
           const initialChatId = get().activeChatId;
@@ -3202,7 +3204,7 @@ export const createTelegramStore = (
           set({
             phase: "error",
             connectionStatus: "offline",
-            accountPending: false,
+            accountPending: accountTransition,
             accountSwitching: false,
             error: browserTauriMismatch
               ? translate("当前配置需要 Notgram 桌面版；浏览器预览请将 VITE_TELEGRAM_TRANSPORT 设置为 mock")
