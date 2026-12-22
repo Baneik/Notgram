@@ -10,7 +10,6 @@ import type { JoinChatInput, JoinChatResult } from "./types";
 import { isInDeletedHistory } from "./deletedHistory";
 import { translate } from "../i18n";
 import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   asTdObject,
   asTdObjects,
@@ -32,7 +31,7 @@ import {
 import { FileDownloadQueue } from "./fileDownloadQueue";
 import { TdFileStateCache } from "./tdFileStateCache";
 import { loadHistoryWindow } from "./historyPager";
-import { installConnectionRecoveryMonitor } from "./connectionRecoveryMonitor";
+import { TauriSessionBridge } from "./tauriSessionBridge";
 import { TdUpdateStream } from "./tdUpdateStream";
 import { proxyPreferences } from "./proxySettings";
 import { isRetryableSyncError } from "./syncRetryQueue";
@@ -178,18 +177,6 @@ import {
   telegramStickerSetName,
   unsupportedTelegramLink,
 } from "./telegramLinks";
-
-interface RuntimeStatus {
-  backend: string;
-  linked: boolean;
-  state: string;
-  credentialsConfigured: boolean;
-  libraryPath?: string;
-  searchedPaths: string[];
-  error?: string;
-  logPath?: string;
-  performanceLogPath?: string;
-}
 
 const BOOTSTRAP_RETRY_DELAYS_MS = [5_000, 10_000, 15_000] as const;
 const GROUP_BOT_DISCOVERY_TIMEOUT_MS = 1_500;
@@ -342,9 +329,8 @@ export class TauriTelegramTransport implements TelegramTransport {
 
   private listener?: TelegramEventListener;
   private accountStorage = new TauriAccountStorage();
-  private updateStream?: TdUpdateStream;
-  private unlistenError?: UnlistenFn;
-  private unlistenProxySettings?: UnlistenFn;
+  private sessionBridge?: TauriSessionBridge;
+  private shutdown?: Promise<void>;
   private rawChats = new Map<string, TdObject>();
   private refreshedChats = new Set<string>();
   private chatRefreshes = new Map<string, Promise<TdObject>>();
@@ -567,7 +553,6 @@ export class TauriTelegramTransport implements TelegramTransport {
   private settingsOnly = false;
   private recoverySignal?: Promise<void>;
   private nativeRecoveryPhase = "idle";
-  private disposeConnectionMonitor?: () => void;
 
   async connect(
     listener: TelegramEventListener,
@@ -578,21 +563,9 @@ export class TauriTelegramTransport implements TelegramTransport {
     this.listener = listener;
     this.initialChatSyncPending = true;
     this.initialUserSyncPending = true;
-    this.emitConnectionStatus("connecting");
-    const status = await invoke<RuntimeStatus>("telegram_runtime_status");
-    if (!status.linked) {
-      const detail =
-        status.error ??
-        translate("未找到 tdjson 动态库。搜索路径：{{value0}}", { value0: status.searchedPaths.join("、") });
-      throw new Error(detail);
-    }
-    if (!status.credentialsConfigured) {
-      throw new Error(translate("TDLib 已加载，但缺少 NOTGRAM_API_ID / NOTGRAM_API_HASH。"));
-    }
-
-    this.updateStream = new TdUpdateStream(
+    const updates = new TdUpdateStream(
       (updates, offset, budget) => this.handleUpdateBatch(updates, offset, budget),
-      (error, fatal) => this.listener?.({ type: "sync.error", message: error instanceof Error ? error.message : String(error), fatal }),
+      (error, fatal) => listener({ type: "sync.error", message: error instanceof Error ? error.message : String(error), fatal }),
       (batch, durationMs) => {
         if (isPerformanceMonitoringEnabled() && (batch.pendingCount >= 64 || batch.oldestAgeMs >= 1000)) {
           logPerformance("ui_tdlib_update_batch", { deliveryDurationMs: durationMs, batchCount: batch.updates.length,
@@ -600,25 +573,31 @@ export class TauriTelegramTransport implements TelegramTransport {
         }
       },
     );
-    try { await this.updateStream.start(); }
-    catch (error) { this.updateStream.dispose(); throw error; }
-    this.unlistenError = await listen<{ message: string }>(
-      "telegram://bridge-error",
-      (event) => {
-        const error = new Error(event.payload.message);
-        this.requestBroker.rejectAll(error);
-        this.emitConnectionStatus("offline", { immediate: true });
-        this.listener?.({ type: "sync.error", message: error.message, fatal: true });
-      },
-    );
-    this.unlistenProxySettings = await listen("telegram://proxy-settings-changed", () => {
-      this.listener?.({ type: "proxy.settingsChanged" });
-    });
-    await invoke("telegram_start");
-    this.handleNativeConnectionState(await invoke<TdObject>("telegram_connection_state"));
-    if (!this.settingsOnly) this.installConnectionRecoveryListeners();
-    const authorizationState = await this.request({ "@type": "getAuthorizationState" });
-    this.handleAuthorizationUpdate({ authorization_state: authorizationState });
+    const bridge = new TauriSessionBridge(updates);
+    this.sessionBridge = bridge;
+    try {
+      this.emitConnectionStatus("connecting");
+      if (this.shutdown) await this.shutdown;
+      bridge.assertActive();
+      const state = await bridge.start({
+        bridgeError: error => {
+          this.requestBroker.rejectAll(error);
+          this.emitConnectionStatus("offline", { immediate: true });
+          listener({ type: "sync.error", message: error.message, fatal: true });
+        },
+        proxySettingsChanged: () => listener({ type: "proxy.settingsChanged" }),
+        recover: this.settingsOnly ? undefined : force => this.requestImmediateConnectionRecovery(force),
+      });
+      bridge.assertActive();
+      this.handleNativeConnectionState(state);
+      bridge.assertActive();
+      const authorizationState = await this.request({ "@type": "getAuthorizationState" });
+      bridge.assertActive();
+      this.handleAuthorizationUpdate({ authorization_state: authorizationState });
+    } catch (error) {
+      if (this.sessionBridge === bridge) this.resetSessionState();
+      throw error;
+    }
 
     return {
       currentUserId: "self",
@@ -631,20 +610,14 @@ export class TauriTelegramTransport implements TelegramTransport {
   }
 
   async disconnect() {
-    try {
-      if (!this.settingsOnly) await invoke("telegram_shutdown");
-    } finally {
-      this.emitConnectionStatus("offline", { immediate: true });
-      this.updateStream?.dispose();
-      this.unlistenError?.();
-      this.unlistenProxySettings?.();
-      this.updateStream = undefined;
-      this.unlistenError = undefined;
-      this.unlistenProxySettings = undefined;
-      this.requestBroker.rejectAll(new Error(translate("TDLib runtime 已关闭。")));
-      this.listener = undefined;
-      this.resetSessionState();
+    // Retire callbacks immediately. A new session must wait for the shared runtime to close.
+    if (!this.settingsOnly && !this.shutdown) {
+      this.shutdown = invoke<void>("telegram_shutdown").finally(() => { this.shutdown = undefined; });
     }
+    const notify = this.connectionStatus === "offline" ? undefined : this.listener;
+    this.resetSessionState(new Error(translate("TDLib runtime 已关闭。")));
+    notify?.({ type: "connection.changed", status: "offline" });
+    await this.shutdown;
   }
 
   private handleUpdateBatch(updates: TdObject[], offset = 0, budgetMs = Infinity) {
@@ -2738,13 +2711,6 @@ export class TauriTelegramTransport implements TelegramTransport {
     });
   }
 
-  private installConnectionRecoveryListeners() {
-    this.disposeConnectionMonitor?.();
-    this.disposeConnectionMonitor = installConnectionRecoveryMonitor((force) => {
-      this.requestImmediateConnectionRecovery(force);
-    });
-  }
-
   private startBootstrap() {
     if (this.bootstrapPromise || this.bootstrapComplete) return;
     if (this.bootstrapRetryTimer) globalThis.clearTimeout(this.bootstrapRetryTimer);
@@ -4098,14 +4064,17 @@ export class TauriTelegramTransport implements TelegramTransport {
     }
   }
 
-  private resetSessionState() {
+  private resetSessionState(reason: Error = new TdSessionSupersededError()) {
+    this.sessionGeneration += 1;
+    this.sessionBridge?.dispose();
+    this.sessionBridge = undefined;
+    this.listener = undefined;
+    this.requestBroker.rejectAll(reason);
     globalThis.clearTimeout(this.fileMessageFlushTimer);
     this.fileMessageFlushTimer = undefined;
     this.chatAvatarFiles.clear();
     this.userAvatarFiles.clear();
-    this.updateStream?.dispose();
-    this.updateStream = undefined;
-    this.sessionGeneration += 1;
+    this.chatListCounts.clear();
     this.resetSyncState();
     if (this.bootstrapRetryTimer) globalThis.clearTimeout(this.bootstrapRetryTimer);
     this.bootstrapRetryTimer = undefined;
@@ -4121,8 +4090,6 @@ export class TauriTelegramTransport implements TelegramTransport {
     this.invalidatedMessageIds.clear();
     this.recoverySignal = undefined;
     this.nativeRecoveryPhase = "idle";
-    this.disposeConnectionMonitor?.();
-    this.disposeConnectionMonitor = undefined;
     if (this.connectionStatusTimer) globalThis.clearTimeout(this.connectionStatusTimer);
     this.connectionStatusTimer = undefined;
     this.pendingConnectionStatus = undefined;
@@ -4147,10 +4114,6 @@ export class TauriTelegramTransport implements TelegramTransport {
     this.fileMessageReferences.clear();
     this.handlingUpdateBatch = false;
     this.pendingFileMessageUpdates.clear();
-    this.exhaustedHistories.clear();
-    this.historyCursors.clear();
-    this.historyLoads.clear();
-    this.forumTopicService.reset();
     this.pendingReplyHydrations.clear();
     this.unavailableReplyHydrations.clear();
     this.pendingRichMessageHydrations.clear();
@@ -4166,11 +4129,6 @@ export class TauriTelegramTransport implements TelegramTransport {
     this.richMessageHydrationFailures.clear();
     this.pendingSenderChatLoads.clear();
     this.pendingSenderUserLoads.clear();
-    this.chatListLoads.clear();
-    this.chatListCounts.clear();
-    this.chatListsNeedingRefresh.clear();
-    this.chatListIds.clear();
-    this.exhaustedChatLists.clear();
     this.fileDownloads.reset();
     this.fileStates.clear();
     for (const pending of this.pendingDownloads.values()) {

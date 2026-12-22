@@ -1,0 +1,192 @@
+import { listen as listenEvent } from "@tauri-apps/api/event";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { TauriTelegramTransport } from "./tauriTransport";
+import type { TdObject } from "./tdlibMapper";
+import { TdRequestBroker } from "./tdRequestBroker";
+import { TdSessionSupersededError } from "./tdSession";
+
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
+
+const bridgeError = "telegram://bridge-error";
+const proxyChanged = "telegram://proxy-settings-changed";
+
+function setup() {
+  vi.useFakeTimers();
+  vi.stubGlobal("window", Object.assign(new EventTarget(), { crypto: globalThis.crypto }));
+  vi.stubGlobal("document", new EventTarget());
+  const step = vi.fn(async (_name: string) => {});
+  const releases: Array<() => void> = [];
+  const listen = vi.mocked(listenEvent).mockImplementation(async name => {
+    await step(name);
+    const release = vi.fn();
+    releases.push(release);
+    return release;
+  });
+  const closed: number[] = [];
+  let streamId = 0;
+  const broker = new TdRequestBroker();
+  const transport = new TauriTelegramTransport(undefined, broker);
+  const pending: unknown[] = [];
+  mockIPC(async (command, args) => {
+    if (command === "telegram_close_update_stream") {
+      closed.push((args as { streamId: number }).streamId);
+      return;
+    }
+    if (command === "telegram_send") {
+      const request = (args as { request: TdObject }).request;
+      if (request["@type"] === "getActiveSessions") {
+        pending.push(request["@extra"]);
+        return;
+      }
+      await step(String(request["@type"]));
+      broker.settle({ "@type": "authorizationStateWaitPhoneNumber", "@extra": request["@extra"] });
+      return;
+    }
+    await step(command);
+    switch (command) {
+      case "telegram_runtime_status": return { linked: true, credentialsConfigured: true };
+      case "telegram_open_update_stream": return ++streamId;
+      case "telegram_take_updates": return { streamId, sequence: 0, updates: [] };
+      case "telegram_connection_state": return { state: "connectionStateConnecting" };
+      case "telegram_start":
+      case "telegram_shutdown":
+      case "telegram_recover_connection": return;
+      default: throw new Error(`Unexpected command: ${command}`);
+    }
+  });
+  onTestFinished(async () => {
+    try { await transport.disconnect(); }
+    finally {
+      listen.mockReset();
+      clearMocks();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+  return { transport, broker, pending, step, listen, releases, closed };
+}
+
+it.each([proxyChanged, "telegram_start", "telegram_connection_state", "getAuthorizationState"])(
+  "releases acquired subscriptions and timers when startup fails at %s", async failure => {
+    const { transport, step, releases, closed } = setup();
+    step.mockImplementation(async name => {
+      if (name === failure) throw new Error("startup failed");
+    });
+    await expect(transport.connect(vi.fn())).rejects.toThrow("startup failed");
+    expect(closed).toEqual([1]);
+    expect(releases).toHaveLength(failure === proxyChanged ? 2 : 3);
+    for (const release of releases) expect(release).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+    window.dispatchEvent(new Event("online"));
+    expect(step).not.toHaveBeenCalledWith("telegram_recover_connection");
+    expect(step).not.toHaveBeenCalledWith("telegram_shutdown");
+  },
+);
+
+it.each(["telegram_runtime_status", "telegram_open_update_stream", bridgeError, proxyChanged, "telegram_start", "telegram_connection_state"])(
+  "prevents an obsolete startup from advancing after a late %s", async delay => {
+    const { transport, step, releases } = setup();
+    let resume!: () => void;
+    step.mockImplementation(async name => {
+      if (name === delay && !resume) await new Promise<void>(resolve => { resume = resolve; });
+    });
+    const old = transport.connect(vi.fn());
+    await vi.waitFor(() => expect(resume).toBeDefined());
+    await transport.disconnect();
+    const listener = vi.fn();
+    await transport.connect(listener);
+    listener.mockClear();
+    step.mockClear();
+    resume();
+    await expect(old).rejects.toBeInstanceOf(TdSessionSupersededError);
+    expect(listener).not.toHaveBeenCalled();
+    expect(step).not.toHaveBeenCalled();
+    await transport.disconnect();
+    for (const release of releases) expect(release).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
+
+it("keeps session requests on sync reset but cancels them on replacement and ignores queued old events", async () => {
+  const { transport, broker, pending, listen, releases, closed } = setup();
+  await transport.connect(vi.fn());
+  const callbacks = new Map(listen.mock.calls.map(([name, handler]) => [name, handler]));
+  const first = transport.getActiveSessions();
+  transport.resetSyncState();
+  expect(closed).toEqual([]);
+  for (const release of releases) expect(release).not.toHaveBeenCalled();
+  expect(broker.settle({ "@extra": pending[0], sessions: [] })).toBe(true);
+  await expect(first).resolves.toEqual([]);
+  const old = transport.getActiveSessions().catch(error => error);
+  const listener = vi.fn();
+  await transport.connect(listener);
+  expect(closed).toEqual([1]);
+  for (const release of releases.slice(0, 3)) expect(release).toHaveBeenCalledTimes(1);
+  expect(broker.settle({ "@extra": pending[1], sessions: [] })).toBe(false);
+  expect(await old).toBeInstanceOf(TdSessionSupersededError);
+  listener.mockClear();
+  const current = transport.getActiveSessions();
+  callbacks.get(bridgeError)!({ event: bridgeError, id: 1, payload: { message: "stale" } });
+  callbacks.get(proxyChanged)!({ event: proxyChanged, id: 2, payload: undefined });
+  broker.settle({ "@extra": pending[2], sessions: [] });
+  await expect(current).resolves.toEqual([]);
+  expect(listener).not.toHaveBeenCalled();
+  await transport.disconnect();
+  expect(closed).toEqual([1, 2]);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("leaves the active stream intact if a superseded stream fails to open", async () => {
+  const { transport, step, closed } = setup();
+  let fail!: (error: Error) => void;
+  step.mockImplementation(async name => {
+    if (name === "telegram_open_update_stream" && !fail) await new Promise<void>((_, reject) => { fail = reject; });
+  });
+  const old = transport.connect(vi.fn());
+  await vi.waitFor(() => expect(fail).toBeDefined());
+  await transport.connect(vi.fn(), { settingsOnly: true });
+  fail(new Error("open failed"));
+  await expect(old).rejects.toThrow("open failed");
+  expect(closed).toEqual([]);
+  window.dispatchEvent(new Event("online"));
+  expect(step).not.toHaveBeenCalledWith("telegram_recover_connection");
+  await transport.disconnect();
+  expect(closed).toEqual([1]);
+  expect(step).not.toHaveBeenCalledWith("telegram_shutdown");
+});
+
+it.each([false, true])("waits for pending shutdown before starting another session (failure: %s)", async fails => {
+  const { transport, step, closed, releases } = setup();
+  const listener = vi.fn();
+  await transport.connect(listener);
+  let finish!: () => void;
+  step.mockImplementation(async name => {
+    if (name !== "telegram_shutdown") return;
+    await new Promise<void>(resolve => { finish = resolve; });
+    if (fails) throw new Error("shutdown failed");
+  });
+  const stopping = transport.disconnect();
+  const current = vi.fn();
+  const connecting = transport.connect(current);
+  expect(listener).toHaveBeenLastCalledWith({ type: "connection.changed", status: "offline" });
+  expect(closed).toEqual([1]);
+  for (const release of releases) expect(release).toHaveBeenCalledTimes(1);
+  expect(vi.getTimerCount()).toBe(0);
+  expect(step.mock.calls.filter(([name]) => name === "telegram_runtime_status")).toHaveLength(1);
+  step.mockReset();
+  finish();
+  if (fails) {
+    await expect(stopping).rejects.toThrow("shutdown failed");
+    await expect(connecting).rejects.toThrow("shutdown failed");
+    expect(step).not.toHaveBeenCalled();
+    await transport.connect(current);
+  } else {
+    await stopping;
+    await connecting;
+  }
+  expect(current).toHaveBeenLastCalledWith({ type: "authorization.changed", state: { kind: "waitPhoneNumber" } });
+  await transport.disconnect();
+  expect(closed).toEqual([1, 2]);
+  expect(vi.getTimerCount()).toBe(0);
+});
