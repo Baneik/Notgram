@@ -267,14 +267,16 @@ test("message reactions stay in the bubble and reveal the reacting users", async
   expect(layout[3]).not.toBeNull();
   expect(layout[1]!.x).toBeGreaterThanOrEqual(layout[0]!.x);
   expect(layout[1]!.x + layout[1]!.width).toBeLessThanOrEqual(layout[0]!.x + layout[0]!.width + 1);
-  expect(Math.abs(layout[2]!.y + layout[2]!.height / 2 - (layout[3]!.y + layout[3]!.height / 2)))
-    .toBeLessThanOrEqual(3);
+  expect(layout[2]!.height).toBe(28);
+  // Metadata is inset from the bottom of the last reaction row, even when chips wrap.
+  expect(layout[1]!.y + layout[1]!.height - (layout[3]!.y + layout[3]!.height)).toBeCloseTo(3, 0);
+  expect(layout[3]!.x).toBeGreaterThanOrEqual(layout[1]!.x + layout[1]!.width);
   const reactionStyle = await footer.evaluate((element) => ({
     borderTopStyle: getComputedStyle(element).borderTopStyle,
     emojiSize: getComputedStyle(element.querySelector(".message-reaction-emoji")!).fontSize,
   }));
   expect(reactionStyle.borderTopStyle).toBe("none");
-  expect(Number.parseFloat(reactionStyle.emojiSize)).toBeLessThanOrEqual(14);
+  expect(reactionStyle.emojiSize).toBe("17px");
 
   const thumbsUp = reactions.getByRole("button", { name: /👍，3 个回应/ });
   await thumbsUp.click({ button: "right" });
@@ -336,31 +338,19 @@ test("message reactions stay in the bubble and reveal the reacting users", async
       : message));
     module.telegramStore.setState({ messages });
   }, "/src/store/telegramStore.ts");
-  const albumMessage = await revealVirtualMessage(page, "p-5");
+  await revealVirtualMessage(page, "p-5");
   const album = page.locator('[data-media-album-id="mock-album-product"]');
-  const albumReactionFooter = albumMessage.locator(".message-reaction-footer");
+  const albumReactionFooter = album.locator(":scope > .media-album-footer.message-reaction-footer");
+  await expect(album.locator(".media-album-grid .message-reactions")).toHaveCount(0);
   await expect(albumReactionFooter.getByRole("group", { name: "消息回应" })).toBeVisible();
-  await expect(albumReactionFooter.getByRole("button", { name: /🔥，2 个回应/ })).toBeVisible();
-  const albumReactionLayout = await album.evaluate((element) => {
-    const grid = element.querySelector<HTMLElement>(".media-album-grid")!;
-    const footer = element.querySelector<HTMLElement>('[data-message-id="p-5"] .message-reaction-footer')!;
-    const button = footer.querySelector<HTMLElement>(".message-reactions > button")!;
-    return {
-      albumHeight: element.getBoundingClientRect().height,
-      gridHeight: grid.getBoundingClientRect().height,
-      footerPosition: getComputedStyle(footer).position,
-      footerBackground: getComputedStyle(footer).backgroundColor,
-      footerPointerEvents: getComputedStyle(footer).pointerEvents,
-      buttonPointerEvents: getComputedStyle(button).pointerEvents,
-    };
-  });
-  expect(albumReactionLayout.albumHeight).toBeCloseTo(albumReactionLayout.gridHeight, 0);
-  expect(albumReactionLayout).toMatchObject({
-    footerPosition: "absolute",
-    footerBackground: "rgba(0, 0, 0, 0)",
-    footerPointerEvents: "none",
-    buttonPointerEvents: "auto",
-  });
+  const albumReaction = albumReactionFooter.getByRole("button", { name: /🔥，2 个回应/ });
+  await expect(albumReaction).toBeVisible();
+  await expect.poll(() => album.evaluate(element => {
+    const grid = element.querySelector(".media-album-grid")!.getBoundingClientRect();
+    const footer = element.querySelector(".media-album-footer")!.getBoundingClientRect();
+    return footer.top >= grid.bottom && footer.bottom <= element.getBoundingClientRect().bottom + 1;
+  })).toBe(true);
+  await albumReaction.click({ trial: true });
 });
 
 test("middle-clicking forward repeats an incoming message directly to the current group only", async ({ page }) => {
