@@ -314,10 +314,11 @@ export const createTelegramStore = (
       const message = findIndexedMessage(get().messages.get(chatId) ?? [], messageId);
       return message && !message.isRemoving && !message.isLocallyDeleted ? message : undefined;
     };
-    const beginMessageQuery = (chatId: string, messageId: string) => {
+    const beginMessageQuery = (chatId: string, messageId: string, signal?: AbortSignal) => {
       const isCurrent = beginMessageAction();
-      if (!isCurrent || !actionMessage(chatId, messageId)) return;
-      return () => isCurrent() && Boolean(actionMessage(chatId, messageId));
+      if (!isCurrent) return;
+      const valid = () => !signal?.aborted && isCurrent() && Boolean(actionMessage(chatId, messageId));
+      return valid() ? valid : undefined;
     };
     const messagePermissionKey = (chatId: string, messageId: string) =>
       `${accountGeneration}:${get().activeAccountId}:${chatId}:${messageId}`;
@@ -3684,13 +3685,15 @@ export const createTelegramStore = (
           return undefined;
         }
       },
-      resolveTelegramLink: async (url) => {
+      resolveTelegramLink: async (url, signal) => {
         const accountId = get().activeAccountId;
         const generation = accountGeneration;
-        if (accountTransition) return undefined;
+        const isCurrent = () => !signal?.aborted && !accountTransition &&
+          get().activeAccountId === accountId && generation === accountGeneration;
+        if (!isCurrent()) return undefined;
         try {
           const target = await transport.resolveTelegramLink(url);
-          if (get().activeAccountId !== accountId || generation !== accountGeneration || accountTransition) return undefined;
+          if (!isCurrent()) return undefined;
           if (target && "kind" in target && target.kind === "chatInvite") {
             const key = chatJoinKey({ inviteLink: target.preview.inviteLink });
             target.preview.chatId ??= chatJoinTargets.get(key);
@@ -3706,7 +3709,7 @@ export const createTelegramStore = (
           }
           return target;
         } catch (error) {
-          if (get().activeAccountId !== accountId || generation !== accountGeneration || accountTransition) return undefined;
+          if (!isCurrent()) return undefined;
           set({ operationError: chatJoinError(error) });
           return undefined;
         }
@@ -4750,9 +4753,9 @@ export const createTelegramStore = (
         catch { return []; }
       },
 
-      getCallbackQueryAnswer: async (messageId, data, chatId = get().activeChatId) => {
+      getCallbackQueryAnswer: async (messageId, data, chatId = get().activeChatId, signal) => {
         if (!chatId) return undefined;
-        const isCurrent = beginMessageQuery(chatId, messageId);
+        const isCurrent = beginMessageQuery(chatId, messageId, signal);
         if (!isCurrent) return undefined;
         try {
           const answer = await transport.getCallbackQueryAnswer(chatId, messageId, data);

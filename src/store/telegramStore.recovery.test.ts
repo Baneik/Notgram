@@ -382,6 +382,28 @@ describe("account switch recovery", () => {
       expect(store.getState().operationError).toBe("current");
     });
 
+    it("ignores callback and link errors after the keyboard is replaced", async () => {
+      const { store, transport } = await setup();
+      const controller = new AbortController();
+      const failure = deferred<never>();
+      const callback = vi.spyOn(transport, "getCallbackQueryAnswer").mockReturnValue(failure.promise);
+      const resolve = vi.spyOn(transport, "resolveTelegramLink").mockReturnValue(failure.promise);
+      const state = store.getState();
+      const start = () => Promise.all([
+        state.getCallbackQueryAnswer(id, "page", chatId, controller.signal),
+        state.resolveTelegramLink("https://t.me/notgram_bot", controller.signal),
+      ]);
+      const pending = start();
+      controller.abort();
+      store.setState({ operationError: "current" });
+      failure.reject(new Error("late"));
+      await expect(pending).resolves.toEqual([undefined, undefined]);
+      await expect(start()).resolves.toEqual([undefined, undefined]);
+      expect(callback).toHaveBeenCalledTimes(1);
+      expect(resolve).toHaveBeenCalledTimes(1);
+      expect(store.getState().operationError).toBe("current");
+    });
+
     it.each(["raw", "callback"])("rechecks a %s result if clearing the error starts a switch", async action => {
       const { store, transport } = await setup();
       vi.spyOn(transport, "getRawMessage").mockResolvedValue("old");

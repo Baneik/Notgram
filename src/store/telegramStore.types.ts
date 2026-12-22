@@ -206,7 +206,7 @@ export interface TelegramState {
   setForumTopicPinned: (chatId: string, topicId: string, pinned: boolean) => Promise<boolean>;
   setGeneralForumTopicHidden: (chatId: string, hidden: boolean) => Promise<boolean>;
   deleteForumTopic: (chatId: string, topicId: string) => Promise<boolean>;
-  resolveTelegramLink: (url: string) => Promise<import("../telegram/types").TelegramLinkTarget | undefined>;
+  resolveTelegramLink: (url: string, signal?: AbortSignal) => Promise<import("../telegram/types").TelegramLinkTarget | undefined>;
   joinChat: (input: import("../telegram/types").JoinChatInput) => Promise<import("../telegram/types").JoinChatResult | undefined>;
   refreshChatMembership: (chatId: string) => Promise<boolean>;
   loadMoreChats: (chatListId?: string) => Promise<void>;
@@ -309,7 +309,7 @@ export interface TelegramState {
   processChatJoinRequests: (chatId: string, inviteLink: string | undefined, approve: boolean) => Promise<boolean>;
   getBotCommandSuggestions: (chatId: string, query?: string, botUsername?: string) => Promise<BotCommandSuggestion[]>;
   getChatMentionSuggestions: (chatId: string, query: string, recentUserIds: readonly string[]) => Promise<User[]>;
-  getCallbackQueryAnswer: (messageId: string, data: string, chatId?: string) => Promise<CallbackQueryAnswer | undefined>;
+  getCallbackQueryAnswer: (messageId: string, data: string, chatId?: string, signal?: AbortSignal) => Promise<CallbackQueryAnswer | undefined>;
   getInlineQueryResults: (chatId: string, botUsername: string, query: string, offset?: string) => Promise<InlineQueryResultPage | undefined>;
   sendInlineQueryResultMessage: (chatId: string, botUserId: string, queryId: string, resultId: string, replyToMessageId?: string, topicId?: string) => Promise<boolean>;
   sendBotStartMessage: (chatId: string, botUserId: string, parameter?: string) => Promise<boolean>;

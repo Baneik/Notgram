@@ -143,7 +143,7 @@ import {
   replyQuoteFromSelection,
   type SelectionPointerPosition,
 } from "../utils/messageTextSelection";
-import { telegramStore, useTelegramStore } from "../store/telegramStore";
+import { telegramStore, useTelegramStore, type TelegramState } from "../store/telegramStore";
 import { useLocalUserBlocks, useLocalHiddenUserIds } from "../store/localUserBlocks";
 import {
   isConversationSwitchActive,
@@ -362,7 +362,7 @@ interface ConversationProps {
     chatId?: string,
   ) => Promise<MessageReactionSenderPage>;
   onSetPollAnswer: (messageId: string, optionPositions: number[], chatId?: string) => Promise<boolean>;
-  onBotCallback: (messageId: string, data: string, chatId?: string) => Promise<import("../telegram/types").CallbackQueryAnswer | undefined>;
+  onBotCallback: TelegramState["getCallbackQueryAnswer"];
   onLoadPinnedMessages: (chatId: string) => Promise<Message[]>;
   onPinMessage: (
     messageId: string,

@@ -70,13 +70,12 @@ import { replyQuoteFromSelection } from "../utils/messageTextSelection";
 import { MediaProgressRing } from "./MediaProgressRing";
 import { PollMessage } from "./PollMessage";
 import { InlineKeyboard } from "./InlineKeyboard";
-import type { CallbackQueryAnswer } from "../telegram/types";
 import { formatFileSize, isExecutableFile } from "../utils/fileTransfer";
 import { localMediaSource } from "../media/localMediaSource";
 import { MediaSpoiler } from "./Spoiler";
 import { MessageReactions } from "./MessageReactions";
 import { writeClipboardText } from "../utils/clipboard";
-import { telegramStore } from "../store/telegramStore";
+import { telegramStore, type TelegramState } from "../store/telegramStore";
 import { usePreferencesStore } from "../store/preferencesStore";
 import { visibleMessageReactions } from "../utils/localBlockedReactions";
 import { readMessageAttachment, startAttachmentDrag } from "../utils/attachmentDrag";
@@ -145,7 +144,7 @@ export interface MessageBubbleProps {
     chatId?: string,
   ) => Promise<MessageReactionSenderPage>;
   onPollAnswer: (messageId: string, optionPositions: number[], chatId?: string) => Promise<boolean>;
-  onBotCallback: (messageId: string, data: string, chatId?: string) => Promise<CallbackQueryAnswer | undefined>;
+  onBotCallback: TelegramState["getCallbackQueryAnswer"];
   onCollapseQuote: (
     messageId: string,
     collapse: () => void,
@@ -1303,7 +1302,7 @@ const previewReactionSenders = async (..._args: any[]): Promise<MessageReactionS
   totalCount: 0,
   senders: [],
 });
-const previewCallback = async (..._args: any[]): Promise<CallbackQueryAnswer | undefined> => undefined;
+const previewCallback: TelegramState["getCallbackQueryAnswer"] = async () => undefined;
 const previewCollapseQuote = (
   _messageId: string,
   collapse: () => void,

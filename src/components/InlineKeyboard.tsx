@@ -1,8 +1,8 @@
 import { translate } from "../i18n";
 import { Check, LoaderCircle } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { useTelegramStore, type TelegramState } from "../store/telegramStore";
 import type {
-  CallbackQueryAnswer,
   MessageInlineKeyboard,
   MessageInlineKeyboardButton,
 } from "../telegram/types";
@@ -18,7 +18,7 @@ interface InlineKeyboardProps {
   messageId: string;
   chatId?: string;
   markup: MessageInlineKeyboard;
-  onCallback: (messageId: string, data: string, chatId?: string) => Promise<CallbackQueryAnswer | undefined>;
+  onCallback: TelegramState["getCallbackQueryAnswer"];
   onOpenUser: (userId: string) => void;
 }
 
@@ -34,50 +34,49 @@ export function InlineKeyboard({
   const [feedback, setFeedback] = useState<{ text: string; alert: boolean }>();
   const pendingKeyRef = useRef<string | undefined>(undefined);
   const pendingTimerRef = useRef<ReturnType<typeof globalThis.setTimeout> | undefined>(undefined);
-  const interactionRef = useRef(0);
+  const interactionRef = useRef<AbortController | undefined>(undefined);
+  const workspace = useTelegramStore(state => state.messageActionSignal);
   const markupSignature = JSON.stringify(markup.rows);
-  const previousMarkupSignatureRef = useRef(markupSignature);
 
-  const clearPending = (interaction?: number) => {
-    if (interaction !== undefined && interactionRef.current !== interaction) return;
+  const clearPending = () => {
     if (pendingTimerRef.current) globalThis.clearTimeout(pendingTimerRef.current);
     pendingTimerRef.current = undefined;
     pendingKeyRef.current = undefined;
     setPendingKey(undefined);
   };
 
-  useEffect(() => {
-    if (previousMarkupSignatureRef.current !== markupSignature) {
-      previousMarkupSignatureRef.current = markupSignature;
-      interactionRef.current += 1;
-      clearPending();
-    }
-  }, [markupSignature]);
-
-  useEffect(() => () => {
-    if (pendingTimerRef.current) globalThis.clearTimeout(pendingTimerRef.current);
-  }, []);
+  useLayoutEffect(() => {
+    clearPending();
+    setFeedback(undefined);
+    return () => {
+      interactionRef.current?.abort();
+      if (pendingTimerRef.current) globalThis.clearTimeout(pendingTimerRef.current);
+    };
+  }, [workspace, chatId, messageId, markupSignature]);
 
   const activate = async (button: MessageInlineKeyboardButton, key: string) => {
-    if (pendingKeyRef.current) return;
+    if (pendingKeyRef.current || workspace.aborted) return;
+    interactionRef.current?.abort();
     switch (button.kind) {
       case "callback": {
-        const interaction = ++interactionRef.current;
+        const interaction = new AbortController();
+        interactionRef.current = interaction;
+        const signal = AbortSignal.any([workspace, interaction.signal]);
         pendingKeyRef.current = key;
         setPendingKey(key);
-        pendingTimerRef.current = globalThis.setTimeout(() => {
-          clearPending(interaction);
-        }, CALLBACK_PENDING_MAX_MS);
+        // The timeout only unlocks the keyboard. A new interaction retires the old answer.
+        pendingTimerRef.current = globalThis.setTimeout(clearPending, CALLBACK_PENDING_MAX_MS);
         try {
-          const answer = await onCallback(messageId, button.data, chatId);
-          if (interactionRef.current !== interaction) return;
-          clearPending(interaction);
-          if (answer?.url) await openExternalLink(answer.url);
+          const answer = await onCallback(messageId, button.data, chatId, signal);
+          if (signal.aborted) return;
+          clearPending();
+          if (answer?.url) await openExternalLink(answer.url, signal);
+          if (signal.aborted) return;
           setFeedback(answer?.text ? { text: answer.text, alert: answer.showAlert } : undefined);
         } catch {
           // The store records the request error. The local indicator still has
           // to settle when an alternative transport implementation rejects.
-          clearPending(interaction);
+          if (!signal.aborted) clearPending();
         }
         return;
       }

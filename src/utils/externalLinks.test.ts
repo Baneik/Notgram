@@ -33,4 +33,18 @@ describe("external links", () => {
     expect(opened.opener).toBeNull();
     vi.unstubAllGlobals();
   });
+
+  it("checks callback cancellation after deciding a link must open externally", async () => {
+    const open = vi.fn();
+    vi.stubGlobal("open", open);
+    try {
+      const controller = new AbortController();
+      const pending = openExternalLink("https://example.org", controller.signal);
+      controller.abort();
+      await pending;
+      expect(open).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

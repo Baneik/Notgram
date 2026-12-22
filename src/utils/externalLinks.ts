@@ -29,10 +29,11 @@ export const safeExternalHref = (value?: string) => {
   }
 };
 
-export const openExternalLink = async (value: string) => {
+export const openExternalLink = async (value: string, signal?: AbortSignal) => {
+  if (signal?.aborted) return;
   const href = safeExternalHref(value);
   if (!href) throw new Error(translate("不支持此外链地址"));
-  if (await openTelegramLinkInApp(href)) return;
+  if (await openTelegramLinkInApp(href, signal) || signal?.aborted) return;
   if (isTauri()) {
     await invoke("notgram_open_external_url", { url: href });
     return;
@@ -41,12 +42,13 @@ export const openExternalLink = async (value: string) => {
   if (opened) opened.opener = null;
 };
 
-export const openTelegramLinkInApp = async (value: string) => {
+export const openTelegramLinkInApp = async (value: string, signal?: AbortSignal) => {
   const parsed = parseTelegramUrl(value);
   if (!parsed) return false;
+  if (signal?.aborted) return true;
   const requestId = ++telegramLinkRequestId;
-  const target = await telegramStore.getState().resolveTelegramLink(parsed.href);
-  if (requestId !== telegramLinkRequestId || !target || isUnsupportedTelegramLink(target)) return true;
+  const target = await telegramStore.getState().resolveTelegramLink(parsed.href, signal);
+  if (signal?.aborted || requestId !== telegramLinkRequestId || !target || isUnsupportedTelegramLink(target)) return true;
   globalThis.dispatchEvent(new CustomEvent("notgram:telegram-link-opened", { detail: target }));
   return true;
 };
