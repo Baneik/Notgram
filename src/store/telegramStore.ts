@@ -307,6 +307,11 @@ export const createTelegramStore = (
     };
     const messagePermissionKey = (chatId: string, messageId: string) =>
       `${accountGeneration}:${get().activeAccountId}:${chatId}:${messageId}`;
+    const invalidateMessagePermissions = (chatId: string, messageId: string) => {
+      const key = messagePermissionKey(chatId, messageId);
+      messagePermissionCache.delete(key);
+      messagePermissionRequests.delete(key);
+    };
     const permissionRevision = (message: Message) =>
       `${chatMessagePermissionRevision(get().chats.get(message.chatId))}:${messagePermissionRevision(message)}`;
     const cachedMessagePermissions = (message: Message) => {
@@ -530,6 +535,8 @@ export const createTelegramStore = (
         if (options) await transport.pinMessage({ chatId, messageId, ...options });
         else await transport.unpinMessage(chatId, messageId);
         if (!isCurrent()) return false;
+        // An unpin followed by a pin can reproduce the previous permission revision.
+        invalidateMessagePermissions(chatId, messageId);
         const current = target();
         if (current && !current.isRemoving && !current.isLocallyDeleted) {
           const messages = new Map(get().messages);
@@ -2343,9 +2350,7 @@ export const createTelegramStore = (
           const messages = new Map(get().messages);
           for (const chatId of changedRights) {
             for (const message of messages.get(chatId) ?? []) {
-              const key = messagePermissionKey(chatId, message.id);
-              messagePermissionCache.delete(key);
-              messagePermissionRequests.delete(key);
+              invalidateMessagePermissions(chatId, message.id);
             }
             const history = messages.get(chatId);
             if (history?.some(message => message.permissions)) messages.set(chatId,

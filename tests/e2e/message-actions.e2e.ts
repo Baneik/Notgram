@@ -1112,6 +1112,40 @@ test("pinned banner advances through earlier pins as source messages enter the v
   await expect(earliestPinnedSource).toHaveClass(/is-notification-target/);
 });
 
+test("a slow account switch loads detached pins once the new workspace is ready", async ({ page }) => {
+  await page.addInitScript(() => {
+    const account = { userId: "self", displayName: "Demo", avatar: { label: "D", color: "#4477aa" } };
+    localStorage.setItem("notgram:accounts:v1", JSON.stringify({
+      activeAccountId: "default", accounts: [{ ...account, id: "default" }, { ...account, id: "secondary" }],
+    }));
+  });
+  await page.goto("/");
+  const banner = page.locator(".pinned-message-banner");
+  await expect(banner).toBeVisible();
+  await page.evaluate(async () => {
+    const { telegramStore } = await import("/src/store/telegramStore.ts" as string) as typeof import("../../src/store/telegramStore");
+    const { MockTelegramTransport } = await import("/src/telegram/mockTransport.ts" as string) as typeof import("../../src/telegram/mockTransport");
+    const original = MockTelegramTransport.prototype.loadChatHistory;
+    const gate = new Promise<void>(resolve => {
+      Object.assign(window, { releaseHistory: resolve });
+    });
+    MockTelegramTransport.prototype.loadChatHistory = async function (...args) {
+      await gate;
+      const history = await original.apply(this, args);
+      // Keep the pin outside the initial page so history cannot mask a missed list read.
+      history.messages = (history.messages ?? []).filter(message => !message.isPinned);
+      history.messageIds = history.messages.map(message => message.id);
+      return history;
+    };
+    void telegramStore.getState().switchAccount("secondary");
+  });
+  await expect(banner).toBeHidden();
+  await expect(page.locator(".message-list")).toHaveAttribute("aria-busy", "true");
+  await page.evaluate(() => (window as typeof window & { releaseHistory: () => void }).releaseHistory());
+  await expect(page.locator(".message-list")).toHaveAttribute("aria-busy", "false");
+  await expect(banner).toContainText("我把交互稿更新到最新版本了");
+});
+
 test("message context menu closes when the conversation scrolls", async ({ page }) => {
   await page.setViewportSize({ width: 760, height: 420 });
   await page.goto("/");

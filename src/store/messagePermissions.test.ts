@@ -46,6 +46,20 @@ describe("message permission request ownership", () => {
     } finally { clock.mockRestore(); transport.disconnect(); }
   });
 
+  it("does not revive cached permissions when a pin round trip restores the old flag", async () => {
+    const { store, transport, lookup, load } = await setup();
+    lookup.mockResolvedValue({ ...permissions, canPin: true });
+    vi.spyOn(transport, "pinMessage").mockResolvedValue(undefined);
+    vi.spyOn(transport, "unpinMessage").mockResolvedValue(undefined);
+    await load();
+    expect(await store.getState().unpinMessage("p-4", "chat-product")).toBe(true);
+    expect(await store.getState().pinMessage("p-4", true, false, "chat-product")).toBe(true);
+    const message = store.getState().messages.get("chat-product")!.find(item => item.id === "p-4");
+    expect(message?.permissions).toBeUndefined();
+    lookup.mockResolvedValue({ ...permissions, canPin: false });
+    await expect(load()).resolves.toMatchObject({ canPin: false });
+  });
+
   it("accepts results after read and reaction updates and keeps the latest presentation", async () => {
     const { transport, store, lookup, replace, load } = await setup();
     let resolve!: (value: MessagePermissions) => void;

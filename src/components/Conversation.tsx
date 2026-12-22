@@ -609,6 +609,7 @@ export function Conversation({
   const refreshUnreadMentions = useTelegramStore(state => state.refreshUnreadMentions);
   const viewChannelMessages = useTelegramStore(state => state.viewChannelMessages);
   const authorizationReady = useTelegramStore(state => state.authorization.kind === "ready");
+  const accountPending = useTelegramStore(state => state.accountPending);
   const attentionNavigationRef = useRef(0);
   const [actionMenu, setActionMenu] = useState<{
     messageId: string;
@@ -685,7 +686,8 @@ export function Conversation({
     closeView: closePinnedView,
     removeLoadedMessage,
   } = usePinnedMessages({
-    chat,
+    // A restored chat may mount before the Store accepts queries for the new account.
+    chat: authorizationReady && !accountPending ? chat : undefined,
     chatMessages,
     onLoadPinnedMessages,
   });
