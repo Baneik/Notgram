@@ -478,24 +478,6 @@ export const createTelegramStore = (
       }
       for (const listener of messageChangeListeners) listener(event);
     };
-    const messageLocation = (messageId: string, preferredChatId?: string) => {
-      if (preferredChatId) {
-        const preferredMessages = get().messages.get(preferredChatId) ?? [];
-        const preferredMessage = preferredMessages.find((message) => message.id === messageId);
-        if (preferredMessage) {
-          return {
-            chatId: preferredChatId,
-            messages: preferredMessages,
-            message: preferredMessage,
-          };
-        }
-      }
-      for (const [chatId, messages] of get().messages) {
-        const message = messages.find((candidate) => candidate.id === messageId);
-        if (message) return { chatId, messages, message };
-      }
-      return undefined;
-    };
     const managementCapabilitiesFor = (chatId: string) => {
       const loaded = get().groupManagement;
       return loaded?.chatId === chatId
@@ -5671,25 +5653,28 @@ export const createTelegramStore = (
 
       retryMessage: async (messageId, preferredChatId) => {
         const itemId = outboxItemId(messageId);
-        const location = itemId
-          ? undefined
-          : messageLocation(messageId, preferredChatId ?? get().activeChatId);
-        const chatId = location?.chatId ?? preferredChatId ?? get().activeChatId;
-        if (!chatId) return;
         if (itemId) {
+          const retryGeneration = accountGeneration;
+          const retryAccountId = get().activeAccountId;
+          const retrySignal = messageActions.signal;
+          const isCurrent = () => !retrySignal.aborted && !accountTransition &&
+            retryGeneration === accountGeneration && retryAccountId === get().activeAccountId;
           const previous = get().outbox;
           const item = previous.find((candidate) => candidate.id === itemId);
-          if (!item) return;
-          setOutbox(previous.map((candidate) =>
+          if (!item || item.status === "sending" || !isCurrent()) return;
+          const retriedOutbox: QueuedOutgoingMessage[] = previous.map((candidate) =>
             candidate.id === itemId
-              ? { ...candidate, status: "queued", error: undefined, retryAt: undefined, retryAttempt: undefined }
+              ? { ...candidate, status: "queued" as const, error: undefined, retryAt: undefined, retryAttempt: undefined }
               : candidate,
-          ));
+          );
+          setOutbox(retriedOutbox);
           try {
             if (item.emojiAsset) await flushUnsentState();
             else await flushCachedSnapshot();
+            if (!isCurrent()) return;
           } catch (error) {
-            setOutbox(previous);
+            if (!isCurrent()) return;
+            if (get().outbox === retriedOutbox) setOutbox(previous);
             set({
               cacheHealth: "invalid",
               operationError: errorMessage(error, translate("无法保存重试队列")),
@@ -5699,10 +5684,17 @@ export const createTelegramStore = (
           await flushOutbox();
           return;
         }
+        const isCurrent = beginMessageAction();
+        const chatId = preferredChatId ?? get().activeChatId;
+        const message = chatId ? actionMessage(chatId, messageId) : undefined;
+        if (!isCurrent || !chatId || !message || !message.outgoing ||
+          message.delivery !== "failed" || message.canRetry !== true) return;
         try {
           await transport.retryMessage(chatId, messageId);
+          if (!isCurrent()) return;
           set({ operationError: undefined });
         } catch (error) {
+          if (!isCurrent()) return;
           set({ operationError: error instanceof Error ? error.message : translate("消息重试失败") });
         }
       },
