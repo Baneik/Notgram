@@ -137,6 +137,67 @@ it("keeps session requests on sync reset but cancels them on replacement and ign
   expect(vi.getTimerCount()).toBe(0);
 });
 
+it.each(["private", "basicGroup", "channel"] as const)(
+  "stops %s creation if the session changes between receiving and applying the reply", async kind => {
+    const { transport, broker } = setup();
+    await transport.connect(vi.fn());
+    const request = vi.spyOn(broker, "request").mockResolvedValueOnce(kind === "basicGroup"
+      ? { "@type": "createdBasicGroupChat", chat_id: 72 }
+      : {
+          "@type": "chat", id: 72, title: "Old",
+          type: kind === "private" ? { "@type": "chatTypePrivate", user_id: 72 }
+            : { "@type": "chatTypeSupergroup", supergroup_id: 91, is_channel: true },
+        });
+    const old = kind === "private" ? transport.createPrivateChat("72")
+      : transport.createChat({ kind, title: "Old", memberUserIds: ["11"] });
+    // Allow the broker reply to pass the per-request check before replacing the session.
+    await Promise.resolve();
+    const current = vi.fn();
+    const [result] = await Promise.all([old.catch(error => error), transport.connect(current)]);
+    expect(result).toBeInstanceOf(TdSessionSupersededError);
+    expect(request.mock.calls.slice(1).map(([value]) => value["@type"])).toEqual(["getAuthorizationState"]);
+    expect(current).not.toHaveBeenCalledWith(expect.objectContaining({ type: "chat.upsert" }));
+  },
+);
+
+it("continues channel creation across a sync reset without repeating the creation request", async () => {
+  const { transport, broker } = setup();
+  await transport.connect(vi.fn());
+  const chat = {
+    "@type": "chat", id: 72, title: "Channel", positions: [],
+    type: { "@type": "chatTypeSupergroup", supergroup_id: 91, is_channel: true },
+  };
+  const request = vi.spyOn(broker, "request")
+    .mockResolvedValueOnce(chat)
+    .mockResolvedValueOnce({ "@type": "ok" })
+    .mockResolvedValueOnce(chat)
+    .mockResolvedValueOnce({ "@type": "supergroup", id: 91, is_channel: true });
+  const created = transport.createChat({ kind: "channel", title: "Channel", memberUserIds: ["11"] });
+  transport.resetSyncState();
+  await expect(created).resolves.toMatchObject({ id: "72", kind: "channel" });
+  expect(request.mock.calls.map(([value]) => value["@type"])).toEqual([
+    "createNewSupergroupChat", "addChatMembers", "getChat", "getSupergroup",
+  ]);
+});
+
+it("does not refresh a channel in the replacement session after the old photo picker closes", async () => {
+  const { transport, broker } = setup();
+  await transport.connect(vi.fn());
+  const request = vi.spyOn(broker, "request").mockResolvedValueOnce({
+    "@type": "chat", id: 72, type: { "@type": "chatTypeSupergroup", supergroup_id: 91, is_channel: true },
+  });
+  let cancel!: () => void;
+  vi.spyOn(broker, "requestPreparedChatPhoto").mockImplementationOnce(() =>
+    new Promise(resolve => { cancel = () => resolve(false); }));
+  const old = transport.createChat({ kind: "channel", title: "Old", memberUserIds: [], selectPhoto: true });
+  await vi.waitFor(() => expect(cancel).toBeDefined());
+  await transport.connect(vi.fn());
+  request.mockClear();
+  cancel();
+  await expect(old).rejects.toBeInstanceOf(TdSessionSupersededError);
+  expect(request).not.toHaveBeenCalled();
+});
+
 it("leaves the active stream intact if a superseded stream fails to open", async () => {
   const { transport, step, closed } = setup();
   let fail!: (error: Error) => void;

@@ -648,19 +648,37 @@ impl TelegramRuntime {
     }
 
     fn send(&self, request: &Value) -> Result<(), String> {
-        self.send_internal(request, None)
+        self.send_internal(request, None, None)
     }
 
     fn send_with_fallback(&self, request: &Value, fallback: Value) -> Result<(), String> {
-        self.send_internal(request, Some(fallback))
+        self.send_internal(request, Some(fallback), None)
     }
 
-    fn send_internal(&self, request: &Value, fallback: Option<Value>) -> Result<(), String> {
+    fn active_client_id(&self) -> Result<i32, String> {
+        self.inner
+            .lock()
+            .expect("telegram runtime mutex poisoned")
+            .running
+            .as_ref()
+            .map(|client| client.client_id)
+            .ok_or_else(|| "TDLib runtime 尚未启动".to_string())
+    }
+
+    fn send_internal(
+        &self,
+        request: &Value,
+        fallback: Option<Value>,
+        expected_client: Option<i32>,
+    ) -> Result<(), String> {
         let inner = self.inner.lock().expect("telegram runtime mutex poisoned");
         let running = inner
             .running
             .as_ref()
             .ok_or_else(|| "TDLib runtime 尚未启动".to_string())?;
+        if expected_client.is_some_and(|id| id != running.client_id || inner.phase == "closing") {
+            return Err("Upload session changed".into());
+        }
         let engine = inner
             .engine
             .as_ref()
@@ -1379,6 +1397,26 @@ fn tdjson_file_name() -> &'static str {
 #[cfg(all(test, target_os = "windows"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chat_photo_cannot_be_sent_to_a_closing_or_replaced_client() {
+        let runtime = TelegramRuntime::new();
+        let set_client = |id, phase| {
+            let mut inner = runtime.inner.lock().unwrap();
+            inner.running = Some(RunningClient { client_id: id });
+            inner.phase = phase;
+        };
+        set_client(1, "running");
+        let owner = runtime.active_client_id().unwrap();
+        let request = json!({ "@type": "setChatPhoto", "chat_id": 72 });
+        for (id, phase) in [(1, "closing"), (2, "running")] {
+            set_client(id, phase);
+            assert_eq!(
+                runtime.send_internal(&request, None, Some(owner)),
+                Err("Upload session changed".into())
+            );
+        }
+    }
 
     #[test]
     fn upload_identity_accepts_legacy_payloads_and_requires_one_positive_int32_per_group() {
@@ -2308,6 +2346,8 @@ pub async fn telegram_pick_chat_photo(
     runtime: State<'_, TelegramRuntime>,
 ) -> Result<bool, String> {
     validate_webview_extra(&extra)?;
+    // Never hold the runtime lock over a dialog. Recheck its owner under the send lock.
+    let owner = runtime.active_client_id()?;
     let Some(selected) = app
         .dialog()
         .file()
@@ -2321,7 +2361,8 @@ pub async fn telegram_pick_chat_photo(
         .into_path()
         .map_err(|error| format!("Unable to resolve selected chat photo: {error}"))?;
     let file = crate::storage::prepare_upload_file(&path)?;
-    runtime.send(&prepared_chat_photo_request(chat_id, &extra, &file)?)?;
+    let request = prepared_chat_photo_request(chat_id, &extra, &file)?;
+    runtime.send_internal(&request, None, Some(owner))?;
     Ok(true)
 }
 

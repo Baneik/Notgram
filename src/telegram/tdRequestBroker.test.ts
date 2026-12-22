@@ -61,6 +61,38 @@ describe("TdRequestBroker prepared files", () => {
     await expect(broker.requestPreparedChatPhoto("72")).resolves.toBe(true);
   });
 
+  it("rejects a pending chat photo on shutdown before the native picker closes", async () => {
+    vi.useFakeTimers();
+    let close!: () => void;
+    let extra: unknown;
+    const broker = new TdRequestBroker((_command, args) => {
+      extra = args?.extra;
+      return new Promise(resolve => { close = () => resolve(false); });
+    });
+    const pending = broker.requestPreparedChatPhoto("72");
+    broker.rejectAll(new Error("session closed"));
+    await expect(pending).rejects.toThrow("session closed");
+    close();
+    expect(broker.settle({ "@type": "ok", "@extra": extra })).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("distinguishes cancellation from a selected chat photo awaiting TDLib", async () => {
+    vi.useFakeTimers();
+    let extra: unknown;
+    const broker = new TdRequestBroker(async (_command, args) => {
+      extra = args?.extra;
+      return args?.chatId === 72;
+    });
+    await expect(broker.requestPreparedChatPhoto("71")).resolves.toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    const selected = broker.requestPreparedChatPhoto("72");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(broker.settle({ "@type": "error", "@extra": extra, message: "denied" })).toBe(true);
+    await expect(selected).rejects.toThrow("denied");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("settles a response that arrives before the native picker command returns", async () => {
     let broker!: TdRequestBroker;
     const reportError = vi.fn();

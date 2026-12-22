@@ -865,11 +865,13 @@ export class TauriTelegramTransport implements TelegramTransport {
 
 
   async createPrivateChat(userId: string) {
+    const generation = this.sessionGeneration;
     const raw = await this.request({
       "@type": "createPrivateChat",
       user_id: numericId(userId),
       force: false,
     });
+    this.assertSessionGeneration(generation);
     this.upsertChat(raw);
     const chat = this.mapChat(raw);
     if (!chat) throw new Error(translate("TDLib 未返回私聊"));
@@ -877,6 +879,12 @@ export class TauriTelegramTransport implements TelegramTransport {
   }
 
   async createChat(input: CreateChatInput) {
+    // A completed request can resume after a session replacement. Bind every follow-up to the original session.
+    const generation = this.sessionGeneration;
+    const request = (value: TdObject) => {
+      this.assertSessionGeneration(generation);
+      return this.request(value);
+    };
     const title = identityTextField(input.title, 128, translate("名称"), true);
     const description = profileField(input.description ?? "", 255, translate("简介"));
     const username = profileField(input.username ?? "", 32, translate("公开用户名"));
@@ -890,7 +898,7 @@ export class TauriTelegramTransport implements TelegramTransport {
     let chatId: string;
     let rawChat: TdObject;
     if (input.kind === "basicGroup") {
-      const created = await this.request({
+      const created = await request({
         "@type": "createNewBasicGroupChat",
         user_ids: numericUserIds,
         title,
@@ -898,9 +906,9 @@ export class TauriTelegramTransport implements TelegramTransport {
       });
       chatId = tdId(created.chat_id);
       if (!chatId) throw new Error(translate("TDLib 未返回新群组标识"));
-      rawChat = await this.request({ "@type": "getChat", chat_id: numericId(chatId) });
+      rawChat = await request({ "@type": "getChat", chat_id: numericId(chatId) });
     } else {
-      rawChat = await this.request({
+      rawChat = await request({
         "@type": "createNewSupergroupChat",
         title,
         is_forum: false,
@@ -913,7 +921,7 @@ export class TauriTelegramTransport implements TelegramTransport {
       chatId = tdId(rawChat.id);
       if (!chatId) throw new Error(translate("TDLib 未返回新超级群组标识"));
       if (numericUserIds.length > 0) {
-        await this.request({
+        await request({
           "@type": "addChatMembers",
           chat_id: numericId(chatId),
           user_ids: numericUserIds,
@@ -923,14 +931,14 @@ export class TauriTelegramTransport implements TelegramTransport {
       const supergroupId = tdId(type?.supergroup_id);
       if (!supergroupId) throw new Error(translate("TDLib 未返回超级群组类型信息"));
       if (input.isPublic && username) {
-        await this.request({
+        await request({
           "@type": "setSupergroupUsername",
           supergroup_id: numericId(supergroupId),
           username,
         });
       }
       if (input.kind === "supergroup") {
-        await this.request({
+        await request({
           "@type": "toggleSupergroupIsAllHistoryAvailable",
           supergroup_id: numericId(supergroupId),
           is_all_history_available: input.historyAvailable !== false,
@@ -939,28 +947,34 @@ export class TauriTelegramTransport implements TelegramTransport {
     }
 
     if (input.kind !== "channel") {
-      await this.request({
+      await request({
         "@type": "setChatPermissions",
         chat_id: numericId(chatId),
         permissions: chatPermissionsForTemplate(input.permissionTemplate),
       });
     }
-    if (input.selectPhoto) await this.requestPreparedChatPhoto(chatId);
-    rawChat = await this.request({ "@type": "getChat", chat_id: numericId(chatId) });
+    if (input.selectPhoto) {
+      this.assertSessionGeneration(generation);
+      await this.requestPreparedChatPhoto(chatId);
+    }
+    rawChat = await request({ "@type": "getChat", chat_id: numericId(chatId) });
     const createdType = asTdObject(rawChat.type);
     if (createdType?.["@type"] === "chatTypeBasicGroup") {
       const basicGroupId = tdId(createdType.basic_group_id);
       if (basicGroupId) {
-        const basicGroup = await this.request({ "@type": "getBasicGroup", basic_group_id: numericId(basicGroupId) });
+        const basicGroup = await request({ "@type": "getBasicGroup", basic_group_id: numericId(basicGroupId) });
+        this.assertSessionGeneration(generation);
         this.upsertBasicGroup(basicGroup);
       }
     } else if (createdType?.["@type"] === "chatTypeSupergroup") {
       const supergroupId = tdId(createdType.supergroup_id);
       if (supergroupId) {
-        const supergroup = await this.request({ "@type": "getSupergroup", supergroup_id: numericId(supergroupId) });
+        const supergroup = await request({ "@type": "getSupergroup", supergroup_id: numericId(supergroupId) });
+        this.assertSessionGeneration(generation);
         this.upsertSupergroup(supergroup);
       }
     }
+    this.assertSessionGeneration(generation);
     this.upsertChat(rawChat);
     const chat = this.mapChat(rawChat);
     if (!chat) throw new Error(translate("TDLib 未返回已创建的聊天"));
@@ -2548,8 +2562,12 @@ export class TauriTelegramTransport implements TelegramTransport {
     assertReadReceiptAllowed(request, this.isReadReceiptBlocked);
     const generation = this.sessionGeneration;
     const response = await this.requestBroker.request(request, timeoutMs);
-    if (generation !== this.sessionGeneration) throw new TdSessionSupersededError();
+    this.assertSessionGeneration(generation);
     return this.fileStates.resolve(response);
+  }
+
+  private assertSessionGeneration(generation: number) {
+    if (generation !== this.sessionGeneration) throw new TdSessionSupersededError();
   }
 
   private assertSyncGeneration(generation: number) {

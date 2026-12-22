@@ -164,19 +164,18 @@ export class TdRequestBroker {
     const extra = crypto.randomUUID();
     const response = this.waitForResponse(extra, translate("更新聊天头像请求超时。"));
     try {
-      const selected = await this.invokeCommand("telegram_pick_chat_photo", {
+      const selection = this.invokeCommand("telegram_pick_chat_photo", {
         chatId: numericId(chatId),
         extra,
       });
-      if (!selected) {
-        this.clear(extra);
-        return false;
-      }
-    } catch (error) {
-      this.reject(extra, error);
+      // Session shutdown can reject the reply while the native picker is still open.
+      // Only a cancelled picker returns false. A successful selection still needs TDLib's reply.
+      if (!await Promise.race([selection, response])) return false;
+      await response;
+      return true;
+    } finally {
+      this.clear(extra);
     }
-    await response;
-    return true;
   }
 
   settle(update: TdObject) {
