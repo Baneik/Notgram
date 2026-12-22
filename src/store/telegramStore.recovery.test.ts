@@ -47,7 +47,7 @@ describe("account switch recovery", () => {
     const primary = store.getState().accounts[0];
     const accounts = [primary, { ...primary, id: "secondary", userId: "second-user" }];
     store.setState({ accounts });
-    // The default Mock has a single in-memory snapshot shared by every account.
+    // The stubbed selection below does not change the Mock's own active account.
     vi.spyOn(transport, "loadCachedSnapshot").mockResolvedValue(undefined);
     const select = vi.spyOn(transport, "selectAccount").mockImplementation(async activeAccountId => {
       transport.setConnectionStatus("online");

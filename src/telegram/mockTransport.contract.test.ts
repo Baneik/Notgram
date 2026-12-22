@@ -194,6 +194,44 @@ describe("Mock transport fixture contracts", () => {
   });
 
   describe("moderation", () => {
+    it("restores only the selected account's block list and chat flags and forgets removed accounts", async () => {
+      const transport = new MockTelegramTransport();
+      await transport.setMessageSenderBlocked("u-mia", "user", true);
+      await transport.setMessageSenderBlocked("chat-release", "chat", true);
+      const flags = async () => {
+        const { chats } = await transport.connect(() => {});
+        return chats.filter(chat => chat.isBlocked).map(chat => chat.id).sort();
+      };
+      expect(await flags()).toEqual(["chat-mia", "chat-release"]);
+      await transport.selectAccount("secondary");
+      expect(await transport.getBlockedSenders()).toEqual([]);
+      expect(await flags()).toEqual([]);
+      await transport.setMessageSenderBlocked("u-mia", "user", true);
+      await transport.selectAccount("default");
+      expect(await flags()).toEqual(["chat-mia", "chat-release"]);
+      expect((await transport.getBlockedSenders()).map(sender => sender.id)).toEqual(["u-mia", "chat-release"]);
+      await transport.selectAccount("secondary");
+      expect(await flags()).toEqual(["chat-mia"]);
+      await transport.removeAccount("secondary");
+      expect(await flags()).toEqual(["chat-mia", "chat-release"]);
+      await transport.selectAccount("secondary");
+      expect(await transport.getBlockedSenders()).toEqual([]);
+      expect(await flags()).toEqual([]);
+    });
+
+    it("does not hydrate a blocked chat from the previous account's in-memory snapshot", async () => {
+      const transport = new MockTelegramTransport();
+      await transport.setMessageSenderBlocked("u-mia", "user", true);
+      const snapshot = await transport.connect(() => {});
+      await transport.saveCachedSnapshot({ ...snapshot, version: 4, savedAt: new Date().toISOString() });
+      await transport.selectAccount("secondary");
+      expect(await transport.loadCachedSnapshot()).toBeUndefined();
+      await transport.selectAccount("default");
+      expect((await transport.loadCachedSnapshot())?.chats.find(chat => chat.id === "chat-mia")?.isBlocked).toBe(true);
+      await transport.removeAccount("default");
+      expect(await transport.loadCachedSnapshot()).toBeUndefined();
+    });
+
     it("blocks/unblocks senders and validates report reasons", async () => {
       const transport = new MockTelegramTransport();
       await transport.setMessageSenderBlocked("u-mia", "user", true);

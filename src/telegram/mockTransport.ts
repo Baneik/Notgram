@@ -396,7 +396,7 @@ export class MockTelegramTransport implements TelegramTransport {
   }
   private snapshot = clone(mockSnapshot);
   private mockCurrentUserBio = "Notgram 演示账号";
-  private cachedSnapshot?: CachedTelegramSnapshot;
+  private cachedSnapshots = new Map<string, CachedTelegramSnapshot>();
   private accountState: TelegramAccountState;
   private historyOffsets = new Map<string, number>();
   private forumTopics = new Map<string, ForumTopic[]>();
@@ -407,7 +407,7 @@ export class MockTelegramTransport implements TelegramTransport {
   private chatInviteLinks = new Map<string, ChatInviteLink[]>();
   private chatJoinRequests = new Map<string, ChatJoinRequest[]>();
   private inlineResults = new Map<string, { botUserId: string; text: string }>();
-  private blockedSenders = new Map<string, BlockedSender>();
+  private blockedSendersByAccount = new Map<string, Map<string, BlockedSender>>();
   private sessions: DeviceSession[] = [
     { id: "session-current", isCurrent: true, isPasswordPending: false, isUnconfirmed: false, canAcceptSecretChats: true, canAcceptCalls: true, applicationName: "Notgram", applicationVersion: "0.5.0", deviceModel: "Windows Desktop", platform: "Windows", systemVersion: "11", loggedInAt: new Date(Date.now() - 86_400_000 * 30).toISOString(), lastActiveAt: new Date().toISOString(), ipAddress: "192.0.2.10", location: "Singapore, SG" },
     { id: "session-phone", isCurrent: false, isPasswordPending: false, isUnconfirmed: false, canAcceptSecretChats: true, canAcceptCalls: true, applicationName: "Telegram Android", applicationVersion: "11.2", deviceModel: "Pixel 8", platform: "Android", systemVersion: "15", loggedInAt: new Date(Date.now() - 86_400_000 * 12).toISOString(), lastActiveAt: new Date(Date.now() - 3_600_000).toISOString(), ipAddress: "198.51.100.7", location: "Shanghai, CN" },
@@ -559,9 +559,9 @@ export class MockTelegramTransport implements TelegramTransport {
       };
       this.blockedSenders.set(`${sender.kind}:${sender.id}`, sender);
     }
-    this.cachedSnapshot = options.cachedSnapshot
-      ? clone(options.cachedSnapshot)
-      : undefined;
+    if (options.cachedSnapshot) {
+      this.cachedSnapshots.set(this.accountState.activeAccountId, clone(options.cachedSnapshot));
+    }
     if (this.authFlow) {
       this.snapshot.authorization = { kind: "waitPhoneNumber" };
     }
@@ -601,7 +601,8 @@ export class MockTelegramTransport implements TelegramTransport {
   }
 
   async loadCachedSnapshot() {
-    if (this.cachedSnapshot) return clone(this.cachedSnapshot);
+    const cached = this.cachedSnapshots.get(this.accountState.activeAccountId);
+    if (cached) return clone(cached);
     const serialized = browserStorage()?.getItem(this.cacheKey());
     if (!serialized) return undefined;
     try {
@@ -612,12 +613,12 @@ export class MockTelegramTransport implements TelegramTransport {
   }
 
   async saveCachedSnapshot(snapshot: CachedTelegramSnapshot) {
-    this.cachedSnapshot = clone(snapshot);
+    this.cachedSnapshots.set(this.accountState.activeAccountId, clone(snapshot));
     browserStorage()?.setItem(this.cacheKey(), JSON.stringify(snapshot));
   }
 
   async clearCachedSnapshot() {
-    this.cachedSnapshot = undefined;
+    this.cachedSnapshots.delete(this.accountState.activeAccountId);
     browserStorage()?.removeItem(this.cacheKey());
   }
 
@@ -636,6 +637,7 @@ export class MockTelegramTransport implements TelegramTransport {
 
   async selectAccount(accountId: string) {
     this.accountState.activeAccountId = accountId;
+    this.restoreChatBlocks();
     this.authFlow = !this.accountState.accounts.some((account) => account.id === accountId);
     this.snapshot.authorization = this.authFlow ? { kind: "waitPhoneNumber" } : { kind: "ready" };
     this.persistAccountState();
@@ -643,11 +645,14 @@ export class MockTelegramTransport implements TelegramTransport {
   }
 
   async removeAccount(accountId: string) {
+    this.cachedSnapshots.delete(accountId);
+    this.blockedSendersByAccount.delete(accountId);
     this.accountState.accounts = this.accountState.accounts.filter(
       (account) => account.id !== accountId,
     );
     if (this.accountState.activeAccountId === accountId) {
       this.accountState.activeAccountId = this.accountState.accounts[0]?.id ?? "default";
+      this.restoreChatBlocks();
     }
     browserStorage()?.removeItem(accountId === "default" ? CACHE_KEY : `${CACHE_KEY}:${accountId}`);
     browserStorage()?.removeItem(
@@ -1534,6 +1539,27 @@ export class MockTelegramTransport implements TelegramTransport {
     void botUserId;
   }
 
+  private get blockedSenders() {
+    const accountId = this.accountState.activeAccountId;
+    let senders = this.blockedSendersByAccount.get(accountId);
+    if (!senders) {
+      senders = new Map<string, BlockedSender>();
+      this.blockedSendersByAccount.set(accountId, senders);
+    }
+    return senders;
+  }
+
+  private isChatBlocked(chat: Chat) {
+    const blocked = this.blockedSenders;
+    return blocked.has(`chat:${chat.id}`) ||
+      (chat.kind === "direct" && !!chat.peerId && blocked.has(`user:${chat.peerId}`));
+  }
+
+  private restoreChatBlocks() {
+    // Demo chats share a fixture across accounts, but their block flags belong to the viewer.
+    for (const chat of this.snapshot.chats) chat.isBlocked = this.isChatBlocked(chat);
+  }
+
   async getBlockedSenders(): Promise<BlockedSender[]> {
     return clone([...this.blockedSenders.values()]);
   }
@@ -1554,7 +1580,7 @@ export class MockTelegramTransport implements TelegramTransport {
     } else this.blockedSenders.delete(key);
     for (const chat of this.snapshot.chats) {
       if (kind === "chat" ? chat.id === senderId : chat.kind === "direct" && chat.peerId === senderId) {
-        chat.isBlocked = blocked;
+        chat.isBlocked = this.isChatBlocked(chat);
         this.listener?.({ type: "chat.upsert", chat: clone(chat) });
       }
     }
