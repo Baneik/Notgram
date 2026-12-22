@@ -7,9 +7,14 @@ import type {
 } from "../telegram/types";
 import type { TelegramState } from "./telegramStore.types";
 
-type StoreSetter = (
-  patch: Partial<TelegramState> | ((state: TelegramState) => Partial<TelegramState>),
-) => void;
+type SessionTransport = Pick<
+  TelegramTransport,
+  | "getActiveSessions"
+  | "terminateSession"
+  | "terminateAllOtherSessions"
+  | "getPrivacySettingRules"
+  | "setPrivacySettingRules"
+>;
 
 export interface SessionController {
   getActiveSessions: () => Promise<DeviceSession[]>;
@@ -20,8 +25,8 @@ export interface SessionController {
 }
 
 export interface SessionControllerOptions {
-  transport: TelegramTransport;
-  set: StoreSetter;
+  transport: SessionTransport;
+  set: (patch: { operationError: TelegramState["operationError"] }) => void;
   onError: (error: unknown, fallback: string) => string;
 }
 
