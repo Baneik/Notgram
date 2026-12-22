@@ -69,9 +69,9 @@ import {
   replaceIndexedMessages,
   replaceMessage,
   upsertMessages as mergeMessages,
-  withEmojiReaction,
 } from "./telegramStore.messages";
 import { messagesWithOutbox, outboxItemId } from "./telegramStore.outbox";
+import { createPendingReactions } from "./telegramStore.pendingReactions";
 import { createPendingSends } from "./telegramStore.pendingSends";
 import {
   filterAndSortChats,
@@ -291,6 +291,7 @@ export const createTelegramStore = (
       consumers: Set<symbol>;
       promise: Promise<MessagePermissions>;
     }>();
+    const pendingReactions = createPendingReactions();
     // Logout and workspace cleanup retire message actions even if the account ID
     // survives a failed transition. Network recovery keeps the same workspace.
     let messageActionGeneration = 0;
@@ -298,12 +299,19 @@ export const createTelegramStore = (
       messageActionGeneration++;
       messagePermissionCache.clear();
       messagePermissionRequests.clear();
+      const messages = pendingReactions.confirmedMessages(get().messages);
+      pendingReactions.reset();
+      return { messages };
     };
     const beginMessageAction = () => {
       if (accountTransition || get().authorization.kind !== "ready") return;
       const generation = messageActionGeneration;
       const accountId = get().activeAccountId;
       return () => generation === messageActionGeneration && accountId === get().activeAccountId;
+    };
+    const actionMessage = (chatId: string, messageId: string) => {
+      const message = findIndexedMessage(get().messages.get(chatId) ?? [], messageId);
+      return message && !message.isRemoving && !message.isLocallyDeleted ? message : undefined;
     };
     const messagePermissionKey = (chatId: string, messageId: string) =>
       `${accountGeneration}:${get().activeAccountId}:${chatId}:${messageId}`;
@@ -514,9 +522,9 @@ export const createTelegramStore = (
     ) => {
       const isCurrent = beginMessageAction();
       if (!isCurrent || !chatId) return false;
-      const target = () => findIndexedMessage(get().messages.get(chatId) ?? [], messageId);
+      const target = () => actionMessage(chatId, messageId);
       const original = target();
-      if (!original || original.isRemoving || original.isLocallyDeleted) return false;
+      if (!original) return false;
       const revision = permissionRevision(original);
       try {
         const permissions = await transport.getMessageProperties(chatId, messageId);
@@ -538,7 +546,7 @@ export const createTelegramStore = (
         // An unpin followed by a pin can reproduce the previous permission revision.
         invalidateMessagePermissions(chatId, messageId);
         const current = target();
-        if (current && !current.isRemoving && !current.isLocallyDeleted) {
+        if (current) {
           const messages = new Map(get().messages);
           messages.set(chatId, upsertMessage(messages.get(chatId) ?? [], {
             ...current, isPinned: Boolean(options), permissions: undefined,
@@ -1166,10 +1174,7 @@ export const createTelegramStore = (
           boundMessageHistory();
           const current = get();
           if (current.authorization.kind !== "ready" || !current.currentUserId) return;
-          const snapshot = snapshotWithHistory(
-            { ...current, chats: chatsWithServerOrders(current.chats) },
-            profileController.getCachedProfiles(),
-          );
+          const snapshot = snapshotWithHistory(current);
           cacheWrite = cacheWrite
             .catch(() => undefined)
             .then(() => transport.saveCachedSnapshot(snapshot))
@@ -1366,9 +1371,7 @@ export const createTelegramStore = (
       localSaveTimer = undefined;
       const state = get();
       if (state.authorization.kind === "ready" && state.currentUserId) {
-        const snapshot = snapshotWithHistory(
-          { ...state, chats: chatsWithServerOrders(state.chats) }, profileController.getCachedProfiles(),
-        );
+        const snapshot = snapshotWithHistory(state);
         const operation = cacheWrite.catch(() => undefined).then(() => transport.saveCachedSnapshot(snapshot));
         cacheWrite = operation;
         await operation;
@@ -1547,8 +1550,12 @@ export const createTelegramStore = (
         }
       },
     });
-    const snapshotWithHistory = (...parameters: Parameters<typeof cachedSnapshotFrom>) => {
-      const snapshot = cachedSnapshotFrom(...parameters);
+    const snapshotWithHistory = (state: TelegramState) => {
+      const snapshot = cachedSnapshotFrom({
+        ...state,
+        chats: chatsWithServerOrders(state.chats),
+        messages: pendingReactions.confirmedMessages(state.messages),
+      }, profileController.getCachedProfiles());
       Object.assign(snapshot, emojiPickerController.snapshot());
       const contexts = history.cachedContexts(snapshot.messages);
       if (contexts.length) snapshot.historyContexts = contexts;
@@ -2771,7 +2778,6 @@ export const createTelegramStore = (
       accountTransition = true;
       accountGeneration += 1;
       invalidateGroupManagementLoad();
-      retireMessageActions();
       incomingAlbums.reset();
       resetOutbox();
       pendingSends.reset();
@@ -2781,6 +2787,7 @@ export const createTelegramStore = (
       set({
         accountPending: true,
         accountSwitching,
+        ...retireMessageActions(),
         ...retireChatCreation(),
         ...blockedSendersController.reset(),
         groupManagementLoading: false,
@@ -3466,11 +3473,7 @@ export const createTelegramStore = (
         try {
           await cacheWrite.catch(() => undefined);
           await transport.clearCachedSnapshot();
-          const current = get();
-          await transport.saveCachedSnapshot(snapshotWithHistory(
-            { ...current, chats: chatsWithServerOrders(current.chats) },
-            profileController.getCachedProfiles(),
-          ));
+          await transport.saveCachedSnapshot(snapshotWithHistory(get()));
           set({ cacheHealth: "rebuilt", storagePending: false });
           return true;
         } catch (error) {
@@ -3494,11 +3497,11 @@ export const createTelegramStore = (
         const accountId = get().activeAccountId;
         let disconnected = false;
         accountTransition = true;
-        retireMessageActions();
         registeredAccountKey = undefined;
         set({
           accountPending: true,
           accountSwitching: false,
+          ...retireMessageActions(),
           ...retireChatCreation(),
           ...blockedSendersController.reset(),
           accountError: undefined,
@@ -4812,59 +4815,54 @@ export const createTelegramStore = (
       getPrivacySettingRules: sessionController.getPrivacySettingRules,
       setPrivacySettingRules: sessionController.setPrivacySettingRules,
 
-      setMessageReaction: async (messageId, emoji, chosen, preferredChatId) => {
-        const location = messageLocation(messageId, preferredChatId ?? get().activeChatId);
-        if (!location) return;
-        const { chatId, messages: currentMessages, message: original } = location;
-        const optimistic = withEmojiReaction(original, emoji, chosen, get().currentUserId);
-        if (optimistic === original) return;
+      setMessageReaction: async (messageId, emoji, chosen, chatId = get().activeChatId) => {
+        const isCurrent = beginMessageAction();
+        if (!isCurrent || !chatId) return;
+        const original = actionMessage(chatId, messageId);
+        if (!original) return;
+        const change = pendingReactions.begin(original, emoji, chosen, get().currentUserId);
+        if (!change) return;
         const messages = new Map(get().messages);
-        messages.set(chatId, upsertMessage(currentMessages, optimistic));
+        messages.set(chatId, upsertMessage(messages.get(chatId) ?? [], change.optimistic));
         set({ messages, operationError: undefined });
+        if (!isCurrent()) return;
         try {
           await transport.setMessageReaction({ chatId, messageId, emoji, chosen });
-          scheduleCacheWrite();
+          if (isCurrent() && change.commit()) scheduleCacheWrite();
         } catch (error) {
-          const latestMessages = get().messages.get(chatId) ?? [];
-          const latest = latestMessages.find((message) => message.id === messageId);
-          const latestReaction = latest?.interaction?.reactions.find(
-            (reaction) => reaction.type.kind === "emoji" && reaction.type.emoji === emoji,
-          );
-          if (latest && Boolean(latestReaction?.chosen) === chosen) {
-            const rollback = new Map(get().messages);
-            rollback.set(chatId, upsertMessage(latestMessages, original));
-            set({ messages: rollback });
-          }
-          set({
-            operationError: error instanceof Error ? error.message : translate("无法更新表情回应"),
-          });
+          if (!isCurrent()) return;
+          const restored = change.rollback(actionMessage(chatId, messageId));
+          if (!restored) return;
+          const rollback = new Map(get().messages);
+          rollback.set(chatId, upsertMessage(rollback.get(chatId) ?? [], restored));
+          set({ messages: rollback, operationError: errorMessage(error, translate("无法更新表情回应")) });
         }
       },
 
-      getMessageReactionSenders: async (messageId, type, offset, preferredChatId) => {
-        const location = messageLocation(messageId, preferredChatId ?? get().activeChatId);
-        if (!location) throw new Error(translate("消息不存在"));
-        return transport.getMessageReactionSenders({
-          chatId: location.chatId,
-          messageId,
-          type,
-          offset,
-          limit: 100,
-        });
+      getMessageReactionSenders: async (messageId, type, offset, chatId = get().activeChatId) => {
+        const isCurrent = beginMessageAction();
+        if (!isCurrent) return { totalCount: 0, senders: [] };
+        if (!chatId || !actionMessage(chatId, messageId)) throw new Error(translate("消息不存在"));
+        try {
+          const page = await transport.getMessageReactionSenders({ chatId, messageId, type, offset, limit: 100 });
+          if (isCurrent()) return page;
+        } catch (error) {
+          if (isCurrent()) throw error;
+        }
+        return { totalCount: 0, senders: [] };
       },
 
-      setPollAnswer: async (messageId, optionPositions, preferredChatId) => {
-        const location = messageLocation(messageId, preferredChatId ?? get().activeChatId);
-        if (!location) return false;
+      setPollAnswer: async (messageId, optionPositions, chatId = get().activeChatId) => {
+        const isCurrent = beginMessageAction();
+        if (!isCurrent || !chatId || actionMessage(chatId, messageId)?.content.kind !== "poll") return false;
         try {
-          await transport.setPollAnswer({ chatId: location.chatId, messageId, optionPositions });
+          await transport.setPollAnswer({ chatId, messageId, optionPositions });
+          if (!isCurrent()) return false;
           set({ operationError: undefined });
-          scheduleCacheWrite();
+          if (isCurrent()) scheduleCacheWrite();
           return true;
         } catch (error) {
-          set({
-            operationError: error instanceof Error ? error.message : translate("无法提交投票"),
-          });
+          if (isCurrent()) set({ operationError: errorMessage(error, translate("无法提交投票")) });
           return false;
         }
       },

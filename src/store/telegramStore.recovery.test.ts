@@ -296,6 +296,230 @@ describe("account switch recovery", () => {
     return { promise, resolve, reject };
   };
 
+  describe("reactions and poll votes", () => {
+    const chatId = "chat-product";
+    const id = "before-sleep";
+    const type = { kind: "emoji", emoji: "👍" } as const;
+    const poll = mockSnapshot.messages.find(item => item.id === "p-poll")!;
+    const setupActions = async () => {
+      const context = await setup();
+      const { store, transport } = context;
+      const target = { ...structuredClone(poll), id, interaction: undefined };
+      transport.source = [target];
+      transport.events!({ type: "message.upsert", message: target });
+      const current = () => store.getState().messages.get(chatId)!.find(item => item.id === id)!;
+      return { ...context, current };
+    };
+
+    it.each(["switched", "save failed", "disconnect failed", "logout failed", "closed"])(
+      "retires optimistic changes, sender pages and poll errors on %s", async outcome => {
+        const { store, transport, disconnect, current } = await setupActions();
+        const failure = deferred<never>();
+        const page = deferred<{ totalCount: number; senders: [] }>();
+        const react = vi.spyOn(transport, "setMessageReaction").mockReturnValue(failure.promise);
+        const vote = vi.spyOn(transport, "setPollAnswer").mockReturnValue(failure.promise);
+        const senders = vi.spyOn(transport, "getMessageReactionSenders").mockReturnValue(page.promise);
+        const save = vi.spyOn(transport, "saveCachedSnapshot");
+        const state = store.getState();
+        const pending = Promise.all([
+          state.setMessageReaction(id, type.emoji, true, chatId),
+          state.setPollAnswer(id, [1], chatId),
+          state.getMessageReactionSenders(id, type, "next", chatId),
+        ]);
+        expect(current().interaction?.reactions[0].chosen).toBe(true);
+        if (outcome === "save failed") save.mockRejectedValueOnce(new Error(outcome));
+        if (outcome === "disconnect failed") disconnect.mockRejectedValueOnce(new Error(outcome));
+        if (outcome === "logout failed") vi.spyOn(transport, "logOut").mockRejectedValueOnce(new Error(outcome));
+        if (outcome === "closed") transport.events!({ type: "authorization.changed", state: { kind: "closed" } });
+        const switching = outcome === "closed" ? false : outcome === "logout failed"
+          ? state.logOutCurrentAccount() : state.switchAccount("secondary");
+        const during = Promise.all([
+          state.setMessageReaction(id, "🔥", true, chatId),
+          state.setPollAnswer(id, [], chatId),
+          state.getMessageReactionSenders(id, type, undefined, chatId),
+        ]);
+        expect(await switching).toBe(outcome === "switched");
+        if (outcome !== "closed") {
+          const saved = save.mock.calls[0][0].messages.find(item => item.id === id);
+          expect(saved).toBeDefined();
+          expect(saved?.interaction).toBeUndefined();
+          expect(current().interaction).toBeUndefined();
+          // Reuse the exact same chat, message and selected emoji in the surviving workspace.
+          transport.events!({ type: "message.upsert", message: {
+            ...current(), interaction: { viewCount: 4, forwardCount: 0, replyCount: 0,
+              reactions: [{ type, totalCount: 9, chosen: true, recentSenderIds: ["new"] }] },
+          } });
+        }
+        store.setState({ operationError: "current" });
+        const before = store.getState().messages;
+        failure.reject(new Error("retired"));
+        page.resolve({ totalCount: 8, senders: [] });
+        for (const result of [pending, during]) {
+          await expect(result).resolves.toEqual([undefined, false, { totalCount: 0, senders: [] }]);
+        }
+        expect(react).toHaveBeenCalledTimes(1);
+        expect(vote).toHaveBeenCalledTimes(1);
+        expect(senders).toHaveBeenCalledTimes(1);
+        expect(store.getState().messages).toBe(before);
+        expect(store.getState().operationError).toBe("current");
+      },
+    );
+
+    it("ignores old successes and sender errors without saving a new account snapshot", async () => {
+      vi.useFakeTimers();
+      const { store, transport } = await setupActions();
+      const ack = deferred<void>();
+      const page = deferred<never>();
+      vi.spyOn(transport, "setMessageReaction").mockReturnValueOnce(ack.promise);
+      vi.spyOn(transport, "setPollAnswer").mockReturnValueOnce(ack.promise);
+      vi.spyOn(transport, "getMessageReactionSenders").mockReturnValueOnce(page.promise);
+      const state = store.getState();
+      const pending = Promise.all([
+        state.setMessageReaction(id, type.emoji, true, chatId), state.setPollAnswer(id, [], chatId),
+        state.getMessageReactionSenders(id, type, undefined, chatId),
+      ]);
+      expect(await state.switchAccount("secondary")).toBe(true);
+      await vi.advanceTimersByTimeAsync(15_000);
+      const save = vi.spyOn(transport, "saveCachedSnapshot");
+      store.setState({ operationError: "current" });
+      ack.resolve();
+      page.reject(new Error("retired sender list"));
+      await expect(pending).resolves.toEqual([undefined, false, { totalCount: 0, senders: [] }]);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(store.getState().operationError).toBe("current");
+      expect(save).not.toHaveBeenCalled();
+    });
+
+    it("never falls back to another chat or sends a vote for a non-poll", async () => {
+      const { store, transport, current } = await setupActions();
+      const react = vi.spyOn(transport, "setMessageReaction");
+      const vote = vi.spyOn(transport, "setPollAnswer");
+      const senders = vi.spyOn(transport, "getMessageReactionSenders");
+      const state = store.getState();
+      await state.setMessageReaction(id, type.emoji, true, "missing");
+      await expect(state.setPollAnswer(id, [1], "missing")).resolves.toBe(false);
+      await expect(state.getMessageReactionSenders(id, type, "", "missing")).rejects.toThrow();
+      transport.events!({ type: "message.upsert", message: { ...current(), content: { kind: "text", text: "edited" } } });
+      await expect(state.setPollAnswer(id, [1], chatId)).resolves.toBe(false);
+      expect(react).not.toHaveBeenCalled();
+      expect(vote).not.toHaveBeenCalled();
+      expect(senders).not.toHaveBeenCalled();
+    });
+
+    it("keeps concurrent edits and confirmed emoji when another optimistic reaction fails", async () => {
+      const { store, transport, current } = await setupActions();
+      const first = deferred<void>();
+      vi.spyOn(transport, "setMessageReaction").mockReturnValueOnce(first.promise).mockResolvedValueOnce(undefined);
+      const pending = store.getState().setMessageReaction(id, type.emoji, true, chatId);
+      await store.getState().setMessageReaction(id, "🔥", true, chatId);
+      transport.events!({ type: "message.upsert", message: {
+        ...current(), isPinned: true, interaction: { ...current().interaction!, viewCount: 7 },
+      } });
+      const save = vi.spyOn(transport, "saveCachedSnapshot");
+      expect(await store.getState().rebuildCachedSnapshot()).toBe(true);
+      const saved = save.mock.calls[0][0].messages.find(item => item.id === id);
+      expect(current().interaction?.reactions).toHaveLength(2);
+      first.reject(new Error("failed reaction"));
+      await pending;
+      expect(store.getState().operationError).toBe("failed reaction");
+      expect(current()).toMatchObject({ isPinned: true, interaction: {
+        viewCount: 7, reactions: [{ type: { emoji: "🔥" }, chosen: true }],
+      } });
+      expect(saved?.interaction).toEqual(current().interaction);
+    });
+
+    it("does not overwrite a replacement reaction list or resurrect a deleted message", async () => {
+      const { store, transport, current } = await setupActions();
+      const first = deferred<void>();
+      const second = deferred<void>();
+      vi.spyOn(transport, "setMessageReaction").mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+      const state = store.getState();
+      const add = state.setMessageReaction(id, type.emoji, true, chatId);
+      const updated = { ...current().interaction!,
+        reactions: [{ type, chosen: true, totalCount: 5, recentSenderIds: ["self", "another"] }] };
+      transport.events!({ type: "message.upsert", message: { ...current(), interaction: updated } });
+      first.reject(new Error("late"));
+      await add;
+      expect(current().interaction).toEqual(updated);
+      const remove = state.setMessageReaction(id, type.emoji, false, chatId);
+      transport.events!({ type: "message.remove", chatId, messageId: id, immediate: true, permanent: true });
+      second.reject(new Error("deleted"));
+      await remove;
+      expect(current()).toBeUndefined();
+    });
+
+    it("keeps a confirmed add when the overlapping removal of the same emoji fails", async () => {
+      const { store, transport, current } = await setupActions();
+      const add = deferred<void>();
+      const remove = deferred<void>();
+      vi.spyOn(transport, "setMessageReaction").mockReturnValueOnce(add.promise).mockReturnValueOnce(remove.promise);
+      const state = store.getState();
+      const adding = state.setMessageReaction(id, type.emoji, true, chatId);
+      const removing = state.setMessageReaction(id, type.emoji, false, chatId);
+      add.resolve();
+      await adding;
+      expect(current().interaction?.reactions).toEqual([]);
+      remove.reject(new Error("not removed"));
+      await removing;
+      expect(current().interaction?.reactions).toMatchObject([{ type, chosen: true, totalCount: 1 }]);
+    });
+
+    it("only rolls back the current request when toggling the same emoji again", async () => {
+      const { store, transport, current } = await setupActions();
+      const first = deferred<void>();
+      vi.spyOn(transport, "setMessageReaction").mockReturnValueOnce(first.promise).mockResolvedValue(undefined);
+      const state = store.getState();
+      const pending = state.setMessageReaction(id, type.emoji, true, chatId);
+      await state.setMessageReaction(id, type.emoji, false, chatId);
+      await state.setMessageReaction(id, type.emoji, true, chatId);
+      const latest = current();
+      first.reject(new Error("old toggle"));
+      await pending;
+      expect(current()).toBe(latest);
+      expect(store.getState().operationError).toBeUndefined();
+    });
+
+    it("keeps current errors and restores the last removed reaction with its sender list", async () => {
+      const { store, transport, current } = await setupActions();
+      const interaction = { viewCount: 5, forwardCount: 1, replyCount: 2,
+        reactions: [{ type, chosen: true, totalCount: 1, recentSenderIds: ["self"] }] };
+      transport.events!({ type: "message.upsert", message: { ...current(), interaction } });
+      vi.spyOn(transport, "setMessageReaction").mockRejectedValueOnce(new Error("cannot remove"));
+      vi.spyOn(transport, "getMessageReactionSenders").mockRejectedValueOnce(new Error("unavailable"));
+      vi.spyOn(transport, "setPollAnswer").mockRejectedValueOnce(new Error("vote closed"));
+      const state = store.getState();
+      const removal = state.setMessageReaction(id, type.emoji, false, chatId);
+      expect(current().interaction?.reactions).toEqual([]);
+      await removal;
+      expect(current().interaction).toEqual(interaction);
+      expect(store.getState().operationError).toBe("cannot remove");
+      await expect(state.getMessageReactionSenders(id, type, "", chatId)).rejects.toThrow("unavailable");
+      await expect(state.setPollAnswer(id, [0], chatId)).resolves.toBe(false);
+      expect(store.getState().operationError).toBe("vote closed");
+    });
+
+    it("keeps actions through same-account recovery without replaying them", async () => {
+      const { store, transport } = await setupActions();
+      const ack = deferred<void>();
+      const react = vi.spyOn(transport, "setMessageReaction").mockReturnValueOnce(ack.promise);
+      const vote = vi.spyOn(transport, "setPollAnswer").mockReturnValueOnce(ack.promise);
+      const senders = vi.spyOn(transport, "getMessageReactionSenders").mockResolvedValueOnce({ totalCount: 3, senders: [] });
+      const state = store.getState();
+      const pending = Promise.all([
+        state.setMessageReaction(id, type.emoji, true, chatId), state.setPollAnswer(id, [1], chatId),
+        state.getMessageReactionSenders(id, type, "more", chatId),
+      ]);
+      transport.setConnectionStatus("waitingForNetwork");
+      transport.setConnectionStatus("online");
+      transport.events!({ type: "sync.required" });
+      ack.resolve();
+      await expect(pending).resolves.toEqual([undefined, true, { totalCount: 3, senders: [] }]);
+      expect(react).toHaveBeenCalledExactlyOnceWith({ chatId, messageId: id, emoji: type.emoji, chosen: true });
+      expect(vote).toHaveBeenCalledExactlyOnceWith({ chatId, messageId: id, optionPositions: [1] });
+      expect(senders).toHaveBeenCalledExactlyOnceWith({ chatId, messageId: id, type, offset: "more", limit: 100 });
+    });
+  });
+
   describe("pinned messages", () => {
     const chatId = "chat-product";
     const id = "before-sleep";
