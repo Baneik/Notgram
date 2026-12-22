@@ -1,10 +1,10 @@
 # Notgram 重构与优化计划
 
-**状态**　阶段 A、B 已完成，下一步 C1 · **审查基线**　`main@d4ff186`（`0.5.0-rc.5`）· **适用范围**　Windows 桌面客户端
+**状态**　阶段 A、B 已完成，C1 进行中 · **审查基线**　`main@d4ff186`（`0.5.0-rc.5`）· **适用范围**　Windows 桌面客户端
 
 优先降低一次业务变更需要理解和修改的模块数量。保留 React、Zustand、Tauri、TDLib 和现有多窗口架构，逐个划清业务规则、状态写入和资源释放的责任。以行为回归、依赖范围和真实交互成本衡量收益。
 
-**下一步执行 C1，先区分账号切换与同账号重连。** 对照 [Store 恢复测试](../src/store/telegramStore.recovery.test.ts)和[原生传输恢复测试](../src/telegram/tauriTransport.recovery.test.ts)，梳理请求、订阅、定时器和缓存的归属。先验证切换失败、重连和旧请求迟到，再调整清理职责。滚动协调器和耐久数据迁移分别验收。
+**下一步继续 C1，核对业务请求的迟到结果。** 先从创建私聊、群组及频道开始，在切换成功、切换失败和同账号重连后分别模拟旧请求成功或失败。检查聊天集合、选中目标、待处理标志及持久化写入归属。沿用下方生命周期表和[恢复测试](../src/store/telegramStore.recovery.test.ts)，逐域迁移清理职责。
 
 ## 1. 起点与成果指标
 
@@ -103,12 +103,32 @@ A2 登记的 7 条例外已在 B3 全部移除，包括发送者名称 1 条、�
 ### C · 收敛 Store 与 Transport 的状态所有权（P0–P1，依赖 A、B1）
 
 - [ ] **C1　先划清生命周期。** 对照 [Store 账号切换](../src/store/telegramStore.ts) 和 [Transport 会话重置](../src/telegram/tauriTransport.ts)，列出每类请求、定时器、订阅和缓存的创建者、释放者、失效条件及重连保留策略。先覆盖账号切换失败、重连与旧请求迟到，再逐域下放清理职责。保留不同代际的独立语义。
+  - [x] 明确账号切换的失败边界，验证切换期间的状态发布、跨账号同聊天的历史迟到、重连与唤醒。
+  - [x] 将原生更新流、桥接事件订阅和恢复监听交给[单次连接](../src/telegram/tauriSessionBridge.ts)释放，覆盖部分启动失败、连接替换、关闭等待和设置窗口。
+  - [x] 群管理只复用当前页请求。清空账号时取消消息退场计时，释放过期检查持有的集合和文件夹重排引用。
+  - [ ] 核对其余业务动作的账号归属，再分域处理历史、读取、媒体与发送的清理交接。保留 C3 的快照调度和 C5 的发送确认专项验收。
 - [ ] **C2　统一身份构造。** 对普通聊天、话题、讨论线程分别定义目标及键转换。复用已验证的键格式，覆盖跨聊天同消息 ID、跨账号同聊天 ID、话题草稿和讨论组回复。持久化键需与旧数据往返兼容。
 - [ ] **C3　先提取独立规则。** 分别迁移聊天列表排序与确认、消息权限缓存、快照写入调度。每次只转移一个写入或清理责任。根 Store 保留动作入口、跨域编排和状态提交。
 - [ ] **C4　统一消息变更路径。** 复用 [消息归并](../src/store/telegramStore.messages.ts)、[历史窗口](../src/store/conversationHistory.ts) 和 [文件索引](../src/store/messageFileIndex.ts)。仅向订阅者发布已提交的结果。区分替换、淘汰、删除、恢复和本地保留，验证消息、文件索引、共享媒体同步一致。
 - [ ] **C5　隔离读取与发送副作用。** 本地已读投影不得反复触发远端话题刷新。验证草稿回显、离线队列、待发消息与 TDLib 确认之间的交接。原生暂存、结果未知和用户重试分开测试。
 
 **阶段验收**　用可控顺序重放“快照恢复 → 实时更新 → 删除 → 旧历史返回”和“发送 → 切换账号 → 旧确认返回”。核对最终消息、未读数、文件引用、发件箱和磁盘写入归属。重连保留阅读进度，切换账号释放旧资源。
+
+#### C1 生命周期与释放责任
+
+同账号网络恢复由 `connection.changed` 再次上线或 `sync.required` 触发。Store 的 `invalidateSyncState` 和原生传输的 `resetSyncState` 只更新同步范围。显式调用 `connect` 会建立新会话，即使账号 ID 相同，旧连接也应失效。
+
+| 资源与创建者 | 切换或失效时谁负责释放 | 同账号网络恢复 |
+| --- | --- | --- |
+| Store 的账号登记、切换与初始化 | `selectAccountAndReconnect` 先推进账号代际，等待登记、草稿和快照。保存失败保留原连接。进入 `disconnect` 后包装器已退订，之后失败转离线并请求重载。选中成功后先清空旧工作区，再发布新身份。初始化结束前保持 `accountPending` | 保留账号、授权及工作区。单独的导航代际约束选中目标 |
+| [本地已读包装器](../src/telegram/localReadTransport.ts)的偏好订阅、计数队列及定时器 | `stopConnection` 在替换、失败或断开时退订并使在途读取失效，切换时加载目标账号记录。设置窗口不订阅 | 保留本地记录，重新上线继续核对计数 |
+| Transport 建立的 [更新流](../src/telegram/tdUpdateStream.ts)、桥接监听、前台恢复监视 | `resetSessionState` 释放原连接持有的资源。迟到注册立即退订。流自行关闭对应租约和轮询。仅主窗口安装恢复监视和发起原生关闭，下一次启动等待关闭结束 | 保留流、确认序号和监听，沿用状态防抖与恢复信号合并 |
+| [请求代理](../src/telegram/tdRequestBroker.ts)的响应、超时及文件选择回调，Transport 的启动重试和连接防抖 | 回包或超时结束单项等待。桥接错误或会话重置拒绝待处理请求。Transport 清除重试与防抖计时器 | 保留会话请求。同步查询另查同步代际，发送结果未知时禁止自动重放 |
+| Store 和 Transport 的列表、话题、历史分页与重试 | Store 清除同步重试、论坛定时器和控制器请求，[历史控制器](../src/store/conversationHistory.ts)清空阅读范围。传输重置同步游标及在途页，会话重置另清列表计数、原始消息与删除记录 | 废弃旧页，保留已展示消息、阅读窗口与列表加载规模。刷新头页，向旧方向补页由阅读输入驱动 |
+| Store 的搜索、资料、表情、管理页和权限缓存 | 各控制器 `reset` 清除请求和缓存。Store 使管理页修订失效，清理管理员标签与权限缓存。查询或管理页替换只淘汰对应请求 | 保留当前查询、资料和管理请求。表情目录失效并预热 |
+| Store 的消息订阅、索引、相册、过期检查、输入和退场计时 | 调用方退订消息变化。Store 对保留的订阅者发布 `reset`，重建文件索引，清理共享媒体、相册与定时器 | 保留消息、引用和订阅，按已提交变化更新 |
+| Store 的草稿、发件箱、待发投影及延迟写入 | 草稿控制器清除同步链和回显定时器。发件箱重置排空代际与退避计时。Store 取消快照及本地保存调度，按账号重新加载耐久记录 | 恢复待同步草稿与队列，保留重试期限 |
+| [媒体恢复器](../src/store/mediaFileRestorer.ts)、传输水合队列和[下载队列](../src/telegram/fileDownloadQueue.ts) | Store 重置恢复任务和文件更新。原生传输清除文件缓存、水合重试、消息引用及下载等待，聊天焦点由 `ChatViewSession` 重置 | 重试失败引用，保留在途恢复。下载暂停停滞计时，恢复后按原优先级继续 |
 
 ### D · 调整界面与视口（P1）
 
@@ -164,6 +184,7 @@ npm test -- src/telegram/historyWindows.transport.test.ts src/telegram/tauriForu
 | B3 本地已读与 B4 回执请求 | `npm test -- src/telegram/localReadTransport.test.ts src/telegram/localReadBridge.test.ts src/telegram/localReadHistory.test.ts src/telegram/createTransport.test.ts src/telegram/tauriTransport.test.ts src/telegram/tdRequestBroker.test.ts src/store/telegramStore.forumRead.test.ts src/store/accountMetadata.test.ts src/store/preferencesStore.test.ts`，`npm run test:e2e -- local-read-state.e2e.ts accounts.e2e.ts` | 账号隔离、退订、持久化顺序、偏好切换、离线新增与话题计数收敛 |
 | B4 回执与计数分页 | `npm test -- src/telegram/localReadHistory.test.ts src/telegram/localReadBridge.test.ts src/telegram/localReadTransport.test.ts src/telegram/tauriTransport.test.ts src/telegram/tdRequestBroker.test.ts src/telegram/tdUpdateStream.test.ts src/telegram/historyPager.test.ts src/telegram/historyWindows.transport.test.ts src/telegram/tauriForumTopicService.test.ts src/store/telegramStore.forumRead.test.ts`，`npm run test:e2e -- local-read-state.e2e.ts forum-topics.e2e.ts` | 消息到达与回执顺序、提及与回应、计数分页失效、缓存与游标隔离 |
 | B 阶段控制器验收 | `npm test -- src/store/telegramStore.search.test.ts src/store/telegramStore.profile.test.ts src/store/telegramStore.forum.test.ts src/store/telegramStore.emoji.test.ts src/store/telegramStore.session.test.ts src/store/telegramStore.outboxController.test.ts` | 用有限的读写和传输接口独立构造六个控制器，复验搜索取消、迟到响应与分页去重 |
+| C1 账号与连接 | `npm test -- src/store/telegramStore.recovery.test.ts src/store/telegramStore.test.ts src/store/conversationHistory.test.ts src/store/telegramStore.sendRecovery.test.ts src/telegram/tauriTransport.recovery.test.ts src/telegram/tauriTransport.test.ts src/telegram/tdUpdateStream.test.ts src/telegram/connectionRecoveryMonitor.test.ts src/telegram/tdRequestBroker.test.ts src/telegram/localReadTransport.test.ts src/telegram/localReadHistory.test.ts src/telegram/tauriTransport.session.test.ts`，`npm run test:e2e -- chat-management.e2e.ts:142 chat-management.e2e.ts:172` | 旧连接、请求和定时器失效，管理页只复用当前请求。普通群和超级群按各自权限验证 |
 | C 账号、历史、发送 | `npm test`，`npm run test:e2e -- accounts.e2e.ts recovery.e2e.ts history-gap.e2e.ts history-retention.e2e.ts forum-topics.e2e.ts` | 对照第 2 节检查身份、顺序与持久化 |
 | D 消息与样式 | `npm run test:e2e -- message-actions.e2e.ts channel-discussion.e2e.ts focus.e2e.ts`，`npm run theme:check`，`npm run motion:check`，`npm run test:e2e:visual` | 检查不同主题、窗口尺寸、讨论组目标和焦点 |
 | D4 视口 | `npm run test:e2e -- history-reading-stability.e2e.ts history-scroll.e2e.ts conversation-navigation.e2e.ts`，`npm run test:e2e:performance`，`npm run test:performance:switch` | 比较锚点偏移、输入延迟和切换耗时。生产构建的[冷会话测试](../tests/e2e/session-switch-performance.e2e.ts)需额外设置 `NOTGRAM_SWITCH_COLD_TEST=1` |
@@ -184,6 +205,9 @@ npm test -- src/telegram/historyWindows.transport.test.ts src/telegram/tauriForu
 | B3 发送者与附件 | `bdd0187` → `87688d4`、`2cde4e0` | 例外从 7 条降至 4 条，重新注入已移除的 3 条导入均被拦截。按 A1 口径共 351 个文件，静态运行时 1,477、纯类型 335、动态 13。上表两组单测 91 和 200 项通过，Mock E2E 25 项通过。`npm run check` 通过，脚本 6 项、前端 2,028 项、Rust 194 项通过 | 原生恢复测试仍忽略 1 项，仍有大分块及链接器提示。附件的原生调用使用模拟桥接，未跑真实账号、升级及全量 E2E。下一步迁移本地已读与回执策略 |
 | B3 本地已读与 B4 首批回执请求 | `5b4f75e` → `a1549e8`、`8657703`、`a14362f` | 7 处旧导入均被拦截。两次扫描一致，共 352 个文件，静态运行时 1,478、纯类型 336、动态 13。上表单测从 240 项增至 249 项，Mock E2E 前后均 11/11 通过。4 项请求测试与旧断言并跑通过后迁移，`tauriTransport.test.ts` 中 `as unknown as TestableTransport` 从 133 处降至 129 处。`npm run check` 通过，脚本 6 项、前端 2,037 项、Rust 194 项通过 | 原生恢复测试仍忽略 1 项，保留大分块和链接器提示。IPC 使用模拟响应，未跑真实账号、升级及全量 E2E。下一步继续 B4 |
 | B4 回执与计数分页 | `3bf9f03` → `15ceba8` | 相关单测基线 267 项，新旧并跑 282 项，移除 10 个旧用例后 272 项通过。模拟旧回执覆盖、误发消息、缓存污染及两种游标误推进，5 种故障均触发新断言。六个控制器独立测试 85 项通过，Mock E2E 前后均 38/38 通过。`npm run check` 通过，脚本 6 项、前端 2,042 项、Rust 194 项通过 | `localReadHistory.test.ts` 已移除私有访问，`tauriTransport.test.ts` 中同口径转换从 129 处降至 121 处，剩余用例随对应业务迁移。未改生产代码。原生恢复测试仍忽略 1 项，保留大分块和链接器提示。未跑全量 E2E、真实账号及升级验收 |
+| C1 账号切换、原生连接和群管理 | `ea17ef5` → `a0c5ffe`、`b39fdd3`、`4e06bab`，测试修正 `dafa4ae` | 相关单测从 11 个文件 433 项增至 12 个文件 457 项。C 组 Mock E2E 前后均 59 项通过，加入群管理后 61/61 通过。`npm run check` 通过，脚本 6 项、前端 2,066 项、Rust 194 项通过 | 原生恢复测试仍忽略 1 项，保留大分块和链接器提示。原生桥接使用模拟 IPC，未跑全量 E2E、真实账号、WebView2 及升级验收。下一步继续 C1 |
+
+C1 追加的两项群管理 E2E 在 `ea17ef5` 上也因旧对话框名称失败。`dafa4ae` 按现有管理导航和确认流程验证，超级群检查成员限制、默认权限和最近操作，普通群检查功能边界、邀请编辑与批量审批。
 
 B3 本地已读验证时在 `5b4f75e` 复现了 3 项失败。`a1549e8` 修复了启动补清理误删其他账号记录、覆盖损坏数据，以及旧账号回执被拦截后在新账号执行本地已读的问题。沿用原有元数据键和存储格式。
 
