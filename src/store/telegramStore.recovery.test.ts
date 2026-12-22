@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { MockTelegramTransport } from "../telegram/mockTransport";
 import { mockSnapshot } from "../telegram/mockData";
 import type { TelegramEventListener } from "../telegram/transport";
-import type { BlockedSender, Chat, ChatHistoryPage, Message, NewChatKind } from "../telegram/types";
+import type { BlockedSender, Chat, ChatHistoryPage, DeviceSession, Message, NewChatKind } from "../telegram/types";
 import { createTelegramStore } from "./telegramStore";
 import { pendingCachedIdsAfterConfirmation, reachedCachedHistoryBoundary } from "./telegramStore.messages";
 
@@ -73,6 +73,33 @@ describe("account switch recovery", () => {
     transport.setConnectionStatus("waitingForNetwork");
     expect(store.getState().connectionStatus).toBe("waitingForNetwork");
     expect(await store.getState().switchAccount("secondary")).toBe(true);
+  });
+
+  it("does not let a retired device-session request overwrite the new account error", async () => {
+    const { store, transport } = await setup();
+    let finish!: (value: DeviceSession[]) => void;
+    vi.spyOn(transport, "getActiveSessions").mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const oldRead = store.getState().getActiveSessions();
+    expect(await store.getState().switchAccount("secondary")).toBe(true);
+    store.setState({ operationError: "current account error" });
+    finish([]);
+    await expect(oldRead).resolves.toEqual([]);
+    expect(store.getState().operationError).toBe("current account error");
+  });
+
+  it("does not let a device-session failure cross a same-account reconnect", async () => {
+    const { store, transport } = await setup();
+    let failRead!: (error: Error) => void;
+    vi.spyOn(transport, "getActiveSessions").mockImplementationOnce(() => new Promise((_resolve, reject) => { failRead = reject; }));
+    const oldRead = store.getState().getActiveSessions();
+    const events = transport.events!;
+    events({ type: "connection.changed", status: "offline" });
+    events({ type: "connection.changed", status: "online" });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    store.setState({ operationError: "reconnected account error" });
+    failRead(new Error("old connection failure"));
+    await expect(oldRead).resolves.toEqual([]);
+    expect(store.getState().operationError).toBe("reconnected account error");
   });
 
   it.each(["disconnect", "selectAccount", "connect"] as const)(

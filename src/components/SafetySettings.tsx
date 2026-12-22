@@ -1,11 +1,20 @@
 import { currentLanguage, translate } from "../i18n";
 import { Ban, Check, EyeOff, LoaderCircle, LogOut, MonitorSmartphone, ShieldAlert, UserRoundX } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useLocalUserBlocks, type LocalUserBlockMode } from "../store/localUserBlocks";
-import { useTelegramStore } from "../store/telegramStore";
+import { telegramStore, useTelegramStore } from "../store/telegramStore";
 import { useStableVisibility } from "../hooks/useStableVisibility";
 import type { BlockedSender, DeviceSession, PrivacyRule, PrivacySettingKey } from "../telegram/types";
 import { Avatar } from "./Avatar";
+
+const PRIVACY_SETTING_KEYS: PrivacySettingKey[] = [
+  "showStatus",
+  "showPhoneNumber",
+  "showProfilePhoto",
+  "allowCalls",
+  "allowChatInvites",
+  "allowSecretChats",
+];
 
 function UnblockSenderButton({ sender }: { sender: BlockedSender }) {
   const setBlocked = useTelegramStore((state) => state.setMessageSenderBlocked);
@@ -37,7 +46,10 @@ export function SafetySettings() {
   const loading = useTelegramStore((state) => state.blockedSendersLoading);
   const showLoading = useStableVisibility(loading);
   const load = useTelegramStore((state) => state.loadBlockedSenders);
-  const canLoad = useTelegramStore((state) => state.authorization.kind === "ready" && !state.accountPending);
+  const authorizationKind = useTelegramStore((state) => state.authorization.kind);
+  const accountPending = useTelegramStore((state) => state.accountPending);
+  const connectionStatus = useTelegramStore((state) => state.connectionStatus);
+  const canLoad = authorizationKind === "ready" && !accountPending && connectionStatus === "online";
   const [privacyPending, setPrivacyPending] = useState<PrivacySettingKey>();
   const [privacyError, setPrivacyError] = useState<string>();
   const getSessions = useTelegramStore((state) => state.getActiveSessions);
@@ -47,30 +59,108 @@ export function SafetySettings() {
   const setPrivacyRules = useTelegramStore((state) => state.setPrivacySettingRules);
   const [sessions, setSessions] = useState<DeviceSession[]>([]);
   const [privacyRules, setPrivacyRulesState] = useState<Partial<Record<PrivacySettingKey, PrivacyRule[]>>>({});
+  const [sessionPending, setSessionPending] = useState<string | "all">();
+  const securityGenerationRef = useRef(0);
+  const privacyRequestRevisionsRef = useRef(new Map<PrivacySettingKey, number>());
   const privacySettings: Array<{ key: PrivacySettingKey; label: string }> = [
     { key: "showStatus", label: translate("最后上线与在线状态") }, { key: "showPhoneNumber", label: translate("手机号码") }, { key: "showProfilePhoto", label: translate("头像") }, { key: "allowCalls", label: translate("来电") }, { key: "allowChatInvites", label: translate("新聊天邀请") }, { key: "allowSecretChats", label: translate("秘密聊天") },
   ];
+  const nextPrivacyRevision = (key: PrivacySettingKey) => {
+    const revision = (privacyRequestRevisionsRef.current.get(key) ?? 0) + 1;
+    privacyRequestRevisionsRef.current.set(key, revision);
+    return revision;
+  };
   useEffect(() => {
     if (canLoad) void load();
   }, [canLoad, activeAccountId, load]);
   useEffect(() => {
-    void getSessions().then(setSessions);
-    void Promise.all(privacySettings.map(async ({ key }) => [key, await getPrivacyRules(key)] as const)).then((entries) => setPrivacyRulesState(Object.fromEntries(entries)));
-  }, [getPrivacyRules, getSessions]);
-  const refreshSessions = async () => setSessions(await getSessions());
+    const generation = ++securityGenerationRef.current;
+    const isCurrent = () => {
+      const state = telegramStore.getState();
+      return generation === securityGenerationRef.current &&
+        state.activeAccountId === activeAccountId &&
+        state.accountPending === accountPending &&
+        state.authorization.kind === authorizationKind &&
+        state.connectionStatus === connectionStatus;
+    };
+    setSessions([]);
+    setPrivacyRulesState({});
+    setPrivacyError(undefined);
+    setPrivacyPending(undefined);
+    setSessionPending(undefined);
+    if (canLoad) {
+      void getSessions().then((result) => {
+        if (isCurrent()) setSessions(result);
+      });
+      void Promise.all(PRIVACY_SETTING_KEYS.map(async (key) => {
+        const revision = nextPrivacyRevision(key);
+        return { key, revision, rules: await getPrivacyRules(key) };
+      })).then((entries) => {
+        if (!isCurrent()) return;
+        setPrivacyRulesState((current) => {
+          const next = { ...current };
+          for (const { key, revision, rules } of entries) {
+            if (privacyRequestRevisionsRef.current.get(key) === revision) next[key] = rules;
+          }
+          return next;
+        });
+      });
+    }
+    return () => {
+      if (securityGenerationRef.current === generation) securityGenerationRef.current += 1;
+    };
+  }, [activeAccountId, accountPending, authorizationKind, canLoad, connectionStatus, getPrivacyRules, getSessions]);
+  const isCurrentSecurityView = (generation: number) => {
+    const state = telegramStore.getState();
+    return generation === securityGenerationRef.current &&
+      state.activeAccountId === activeAccountId &&
+      state.accountPending === accountPending &&
+      state.authorization.kind === authorizationKind &&
+      state.connectionStatus === connectionStatus;
+  };
+  const refreshSessions = async (generation = securityGenerationRef.current) => {
+    const result = await getSessions();
+    if (!isCurrentSecurityView(generation)) return false;
+    setSessions(result);
+    return true;
+  };
   const updatePrivacy = async (key: PrivacySettingKey, value: PrivacyRule["kind"]) => {
     if (privacyPending) return;
+    const generation = securityGenerationRef.current;
+    const revision = nextPrivacyRevision(key);
     const rules = [{ kind: value } satisfies PrivacyRule];
     setPrivacyPending(key);
     setPrivacyError(undefined);
     try {
-      if (await setPrivacyRules(key, rules)) setPrivacyRulesState((current) => ({ ...current, [key]: rules }));
+      const saved = await setPrivacyRules(key, rules);
+      if (!isCurrentSecurityView(generation) || privacyRequestRevisionsRef.current.get(key) !== revision) return;
+      if (saved) setPrivacyRulesState((current) => ({ ...current, [key]: rules }));
       else setPrivacyError(translate("隐私设置未保存"));
     } catch (error) {
-      setPrivacyError(error instanceof Error ? error.message : translate("隐私设置未保存"));
+      if (isCurrentSecurityView(generation) && privacyRequestRevisionsRef.current.get(key) === revision) {
+        setPrivacyError(error instanceof Error ? error.message : translate("隐私设置未保存"));
+      }
     } finally {
-      setPrivacyPending(undefined);
+      if (isCurrentSecurityView(generation)) setPrivacyPending((current) => current === key ? undefined : current);
     }
+  };
+  const terminateOne = async (sessionId: string) => {
+    if (sessionPending) return;
+    const generation = securityGenerationRef.current;
+    setSessionPending(sessionId);
+    const terminated = await terminateSession(sessionId);
+    if (!isCurrentSecurityView(generation)) return;
+    if (terminated) await refreshSessions(generation);
+    if (isCurrentSecurityView(generation)) setSessionPending(undefined);
+  };
+  const terminateAll = async () => {
+    if (sessionPending) return;
+    const generation = securityGenerationRef.current;
+    setSessionPending("all");
+    const terminated = await terminateAllOtherSessions();
+    if (!isCurrentSecurityView(generation)) return;
+    if (terminated) await refreshSessions(generation);
+    if (isCurrentSecurityView(generation)) setSessionPending(undefined);
   };
   return (
     <div className="settings-group safety-settings">
@@ -163,11 +253,10 @@ export function SafetySettings() {
                 <button
                   className="dialog-secondary"
                   type="button"
-                  onClick={async () => {
-                    if (await terminateSession(session.id)) await refreshSessions();
-                  }}
+                  disabled={sessionPending !== undefined}
+                  onClick={() => void terminateOne(session.id)}
                 >
-                  <LogOut size={14} />{translate("终止")}</button>
+                  {sessionPending === session.id ? <LoaderCircle className="spin" size={14} /> : <LogOut size={14} />}{translate("终止")}</button>
               )}
             </div>
           ))}
@@ -175,10 +264,8 @@ export function SafetySettings() {
         <button
           className="dialog-danger"
           type="button"
-          disabled={sessions.filter((session) => !session.isCurrent).length === 0}
-          onClick={async () => {
-            if (await terminateAllOtherSessions()) await refreshSessions();
-          }}
+          disabled={sessionPending !== undefined || sessions.filter((session) => !session.isCurrent).length === 0}
+          onClick={() => void terminateAll()}
         >{translate("终止其他所有会话")}</button>
       </section>
 

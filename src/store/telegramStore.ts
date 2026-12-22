@@ -267,6 +267,11 @@ export const createTelegramStore = (
     let cacheWrite = Promise.resolve();
     let accountTransition = false;
     let accountGeneration = 0;
+    let connectionGeneration = 0;
+    const updateConnectionStatus = (status: TelegramState["connectionStatus"]) => {
+      if (get().connectionStatus !== status) connectionGeneration += 1;
+      set({ connectionStatus: status });
+    };
     // A private-chat lookup can supersede another without cancelling a group or channel submission.
     const chatCreationRevisions = { private: 0, group: 0 };
     const beginChatCreation = (kind: keyof typeof chatCreationRevisions) => {
@@ -2106,7 +2111,7 @@ export const createTelegramStore = (
           }
         } else if (event.state.kind !== "preparing") {
           if (event.state.kind === "closing" || event.state.kind === "closed") {
-            set({ connectionStatus: "offline" });
+            updateConnectionStatus("offline");
           }
           clearCachedData(!accountTransition);
         }
@@ -2129,7 +2134,7 @@ export const createTelegramStore = (
       }
       if (event.type === "connection.changed") {
         const recovered = event.status === "online" && get().connectionStatus !== "online" && hasConnected;
-        set({ connectionStatus: event.status });
+        updateConnectionStatus(event.status);
         if (event.status === "online") {
           mediaFileRestorer.retry();
           void mediaFileRestorer.enqueue(retainedMessages.values());
@@ -2178,9 +2183,9 @@ export const createTelegramStore = (
       }
 
       if (event.type === "sync.error") {
+        if (event.fatal) updateConnectionStatus("offline");
         set({
           phase: event.fatal ? "error" : get().phase,
-          connectionStatus: event.fatal ? "offline" : get().connectionStatus,
           error: event.fatal ? event.message : get().error,
           operationError: event.fatal ? undefined : event.message,
         });
@@ -2744,6 +2749,7 @@ export const createTelegramStore = (
         }
         const selected = await transport.selectAccount(accountId);
         // Synchronous subscribers must never see the new identity with old messages.
+        if (get().connectionStatus !== "offline") connectionGeneration += 1;
         clearCachedData(false);
         set({
           ...accountStatePatch(selected),
@@ -2769,11 +2775,11 @@ export const createTelegramStore = (
       } catch (error) {
         accountTransition = false;
         set({
-          connectionStatus: disconnectStarted ? "offline" : get().connectionStatus,
           accountPending: false,
           accountSwitching: false,
           accountError: error instanceof Error ? error.message : translate("无法切换账号"),
         });
+        if (disconnectStarted) updateConnectionStatus("offline");
         if (disconnectStarted) reloadApplication();
         return false;
       }
@@ -2972,6 +2978,17 @@ export const createTelegramStore = (
       transport,
       set,
       onError: errorMessage,
+      getScope: () => ({
+        accountId: get().activeAccountId,
+        generation: accountGeneration,
+        connectionGeneration,
+        connectionStatus: get().connectionStatus,
+      }),
+      isCurrent: (scope) => scope.generation === accountGeneration &&
+        scope.accountId === get().activeAccountId &&
+        (scope.connectionGeneration === undefined || scope.connectionGeneration === connectionGeneration) &&
+        (scope.connectionStatus === undefined || scope.connectionStatus === get().connectionStatus) &&
+        !accountTransition,
     });
     const blockedSendersController = createBlockedSendersController({
       transport,
@@ -3081,9 +3098,9 @@ export const createTelegramStore = (
         pickerWarmingEnabled = !settingsOnly;
         const preserveAccountPending = options.preserveAccountPending === true;
         const skipAccountState = options.skipAccountState === true;
+        updateConnectionStatus("connecting");
         set({
           phase: "loading",
-          connectionStatus: "connecting",
           error: undefined,
           operationError: undefined,
         });
@@ -3239,9 +3256,9 @@ export const createTelegramStore = (
           scheduleCacheWrite();
         } catch (error) {
           const browserTauriMismatch = !isTauri() && transport.kind === "tauri";
+          updateConnectionStatus("offline");
           set({
             phase: "error",
-            connectionStatus: "offline",
             accountPending: accountTransition,
             accountSwitching: false,
             error: browserTauriMismatch

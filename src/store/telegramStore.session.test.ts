@@ -1,6 +1,7 @@
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
 import {
   createSessionController,
+  type SessionRequestScope,
   type SessionControllerOptions,
 } from "./telegramStore.session";
 
@@ -58,6 +59,50 @@ describe("telegram store session controller", () => {
     expect(set).toHaveBeenLastCalledWith({ operationError: "denied" });
     await expect(controller.setPrivacySettingRules("allowCalls", [{ kind: "allowContacts" }])).resolves.toBe(true);
     expect(transport.setPrivacySettingRules).toHaveBeenLastCalledWith("allowCalls", [{ kind: "allowContacts" }]);
+    expect(set).toHaveBeenLastCalledWith({ operationError: undefined });
+  });
+
+  it("drops results and operation errors after the account scope is retired", async () => {
+    const set = vi.fn<SessionControllerOptions["set"]>();
+    const transport = {
+      getActiveSessions: vi.fn<SessionTransport["getActiveSessions"]>(),
+      terminateSession: vi.fn<SessionTransport["terminateSession"]>(),
+      terminateAllOtherSessions: vi.fn<SessionTransport["terminateAllOtherSessions"]>(),
+      getPrivacySettingRules: vi.fn<SessionTransport["getPrivacySettingRules"]>(),
+      setPrivacySettingRules: vi.fn<SessionTransport["setPrivacySettingRules"]>(),
+    };
+    let current: SessionRequestScope = { accountId: "default", generation: 1 };
+    const controller = createSessionController({
+      transport,
+      set,
+      onError: (error, fallback) => error instanceof Error ? error.message : fallback,
+      getScope: () => current,
+      isCurrent: (scope) => scope.accountId === current.accountId && scope.generation === current.generation,
+    });
+    let finishSessions!: (sessions: import("../telegram/types").DeviceSession[]) => void;
+    transport.getActiveSessions.mockImplementationOnce(() => new Promise(resolve => { finishSessions = resolve; }));
+    const oldRead = controller.getActiveSessions();
+    current = { accountId: "secondary", generation: 2 };
+    finishSessions([]);
+    await expect(oldRead).resolves.toEqual([]);
+    expect(set).not.toHaveBeenCalled();
+
+    transport.setPrivacySettingRules.mockRejectedValueOnce(new Error("old privacy failure"));
+    const oldWrite = controller.setPrivacySettingRules("showStatus", [{ kind: "restrictAll" }]);
+    current = { accountId: "default", generation: 3 };
+    await expect(oldWrite).resolves.toBe(false);
+    expect(set).not.toHaveBeenCalled();
+  });
+
+  it("lets a privacy write retire an older read for the same setting", async () => {
+    const { controller, transport, set } = createHarness();
+    let rejectRead!: (error: Error) => void;
+    transport.getPrivacySettingRules.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectRead = reject; }));
+    const oldRead = controller.getPrivacySettingRules("showPhoneNumber");
+    transport.setPrivacySettingRules.mockResolvedValueOnce(undefined);
+    await expect(controller.setPrivacySettingRules("showPhoneNumber", [{ kind: "allowContacts" }])).resolves.toBe(true);
+    rejectRead(new Error("retired privacy read"));
+    await expect(oldRead).resolves.toEqual([]);
     expect(set).toHaveBeenLastCalledWith({ operationError: undefined });
   });
 });
