@@ -3,8 +3,6 @@ import { scanImports } from "./source-imports.mjs";
 
 // Each exception covers one static declaration. Remove it with the corresponding B3 migration.
 const exceptions = new Map([
-  ["store/telegramStore.ts -> ../components/conversationMessages",
-    "B3: share sender name resolution for forwarded retained messages with the conversation UI."],
   ["telegram/localReadState.ts -> ../store/accountMetadata",
     "B3: inject account metadata reads and writes for local read cursors."],
   ["telegram/localReadTransport.ts -> ../store/accountMetadata",

@@ -100,8 +100,6 @@ import {
   displaysChannelMetadata,
   messageSummary,
   replyPreviewFor,
-  senderChatId,
-  senderNameForMessage,
   serviceTargetSummary,
   isVisibleConversationMessage,
   projectSenderChats,
@@ -137,6 +135,7 @@ import { ForumTopicStrip } from "./ForumTopicStrip";
 import { FORUM_ALL_TOPIC_ID } from "../telegram/types";
 import { copyMessageContent, writeClipboardText, type MessageCopyKind } from "../utils/clipboard";
 import { messageCanBeSaved } from "../telegram/messageLifecycle";
+import { senderChatId, senderNameForMessage } from "../telegram/messageSender";
 import { formatSelectedMessages } from "../utils/messageClipboard";
 import {
   clampSelectionToMessageText,

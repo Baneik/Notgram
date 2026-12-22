@@ -54,6 +54,22 @@ describe("conversation message visibility", () => {
 });
 
 describe("reply preview authors", () => {
+  it.each([true, false])("resolves a channel sender with the target cached: %s", cached => {
+    const target = linkedChannelPost();
+    const chat = { id: target.chatId, kind: "group", title: "Discussion" } as Chat;
+    const channel = { id: "source-channel", kind: "channel", title: "Release Notes" } as Chat;
+    const reply = linkedChannelPost({
+      id: "reply",
+      senderId: "member",
+      forwardInfo: undefined,
+      replyTo: { kind: "message", messageId: target.id, senderId: target.senderId },
+    });
+    const messages = new Map<string, Message>();
+    if (cached) messages.set(target.id, target);
+    expect(replyPreviewFor(reply, messages, new Map(), chat, new Map([[channel.id, channel]]))?.author)
+      .toBe(channel.title);
+  });
+
   it("uses the hydrated sender identity when the replied message is outside the local cache", () => {
     const remoteAuthor: User = {
       id: "u-remote",

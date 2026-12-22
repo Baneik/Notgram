@@ -2,6 +2,7 @@ import { translate } from "../i18n";
 import type { Chat, Message, MessageContent, User } from "../telegram/types";
 import { messageContentText, messageReplyText } from "../telegram/messageContent";
 import { replyTargetMessage } from "../telegram/messageReplyTarget";
+import { senderChatId, senderNameForMessage } from "../telegram/messageSender";
 
 export type SenderChat = Pick<Chat, "title" | "avatar">;
 
@@ -35,26 +36,8 @@ export interface ForwardSource {
   navigation?: ForwardSourceNavigation;
 }
 
-export const senderChatId = (senderId: string) =>
-  senderId.startsWith("chat:") ? senderId.slice("chat:".length) : undefined;
-
 export const isVisibleConversationMessage = (message: Message) =>
   message.content.kind !== "service" || message.content.event?.type !== "messagePinMessage";
-
-export const senderNameForMessage = (
-  message: Message,
-  users: Map<string, User>,
-  chat: Chat,
-  chats?: Map<string, Chat>,
-) => {
-  const knownUserName = users.get(message.senderId)?.displayName;
-  if (knownUserName) return knownUserName;
-  if (message.outgoing) return translate("你");
-  const senderChat = senderChatId(message.senderId);
-  return users.get(message.senderId)?.displayName ??
-    (senderChat ? chats?.get(senderChat)?.title : undefined) ??
-    (chat.kind === "direct" ? chat.title : translate("Telegram 用户"));
-};
 
 export const forwardSourceFor = (
   message: Message,

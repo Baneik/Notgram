@@ -94,6 +94,18 @@ describe("Telegram Desktop reply summaries", () => {
     expect(replyPreviewFor(reply(local), new Map([[external.id, external]]), new Map(), chat)?.text).toBe("wrong.pdf");
   });
 
+  it("uses the current language and chat kind when the cached sender is unknown", () => {
+    const target = source({ kind: "text", text: "Hello" });
+    const author = (message: Message, conversation = chat) =>
+      replyPreviewFor(reply(message), new Map([[message.id, message]]), new Map(), conversation)?.author;
+    applyLanguagePreference("en");
+    expect(author(target)).toBe("Telegram user");
+    expect(author(target, { ...chat, kind: "direct" })).toBe(chat.title);
+    expect(author({ ...target, outgoing: true })).toBe("You");
+    applyLanguagePreference("zh-CN");
+    expect(author({ ...target, outgoing: true })).toBe("你");
+  });
+
   it("localizes media labels, caption separators and sticker descriptions", () => {
     applyLanguagePreference("en");
     const target = source(mapTdMessageContent({ "@type": "messageSticker", sticker: { emoji: "🙂", sticker: file } }));

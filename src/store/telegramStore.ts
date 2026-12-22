@@ -13,7 +13,7 @@ import { translate } from "../i18n";
 import { FORUM_ALL_TOPIC_ID } from "../telegram/types";
 import { isCaptionContent } from "../telegram/messageContent";
 import { retainedMessageQuote, retainHydratedContent } from "../telegram/retainedMessages";
-import { senderNameForMessage } from "../components/conversationMessages";
+import { senderNameForMessage } from "../telegram/messageSender";
 import { MessageFileIndex } from "./messageFileIndex";
 import { IncomingMediaAlbums } from "./incomingMediaAlbums";
 import { ForumUnreadState } from "./forumUnreadState";

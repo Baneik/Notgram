@@ -39,12 +39,12 @@ import { AudioPlaybackHost } from "../components/AudioPlaybackHost";
 import { StickerSetPreview } from "../components/StickerSetPreview";
 import { ChatInviteDialog } from "../components/ChatInviteDialog";
 import { installTelegramLinkReceiver } from "../release/telegramLinkReceiver";
-import { senderNameForMessage } from "../components/conversationMessages";
 import { telegramStore, useTelegramStore } from "../store/telegramStore";
 import { closeActiveMediaViewerWindow } from "../media/mediaViewerWindowBridge";
 import { preferencesStore, usePreferencesStore } from "../store/preferencesStore";
 import { localUserBlocksStore } from "../store/localUserBlocks";
 import { messageContentText } from "../telegram/messageContent";
+import { senderNameForMessage } from "../telegram/messageSender";
 import {
   adBlockingTextForContent,
   messageMatchesAdBlockingRules,

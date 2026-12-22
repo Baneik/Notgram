@@ -369,6 +369,26 @@ it("removes retained files from incremental indexes and does not recreate them o
   expect(store.getState().messages.get(photo.chatId)!.some(message => message.id === photo.id)).toBe(false);
 });
 
+it.each([
+  ["u-jules", "@Jules"],
+  ["chat:chat-release", "Release Notes"],
+])("forwards retained text with the original author and only mentions users (%s)", async (senderId, author) => {
+  const { store, transport, source, archive } = await fixture();
+  const message = { ...source, id: "retained-text", senderId, content: { kind: "text" as const, text: "Hello" } };
+  archive(message);
+  const send = vi.spyOn(transport, "sendMessage");
+  const result = await store.getState().forwardMessages(message.chatId, [message.id], "chat-mia");
+  expect(result).toEqual({ forwardedCount: 1, failedMessageIds: [] });
+  const text = `${author}\nHello`;
+  expect(send).toHaveBeenCalledWith({
+    chatId: "chat-mia", topicId: undefined, clearDraft: false, text,
+    entities: [
+      { kind: "blockquote", offset: 0, length: text.length },
+      ...(senderId === "u-jules" ? [{ kind: "mentionName", offset: 0, length: author.length, userId: senderId }] : []),
+    ],
+  });
+});
+
 it("sends retained media and live batches in their original order", async () => {
   const { store, transport, photo, archive } = await fixture();
   archive(photo);
