@@ -32,6 +32,7 @@ release-versioning.md[SV7T]: F:规定版本同步、干净提交、签名凭据�
 settings-backup.md[SC7T]: F:定义设置备份与 WebDAV 恢复的隐私边界、版本合并、ETag 写入和请求代际生命周期 | R:code:src/backup/settingsBackup.ts,code:src/backup/settingsSync.ts,code:src/backup/webdavBridge.ts,code:tests/e2e/settings-backup.e2e.ts | A:allowlist,revision,ETag,generation,WebDAV | S:云端只同步允许列表设置，诊断和系统动效等非备份状态必须被忽略
 testing.md[SQ6T]: F:说明 Vitest、Mock Playwright、视觉与性能套件的选择和诊断证据 | R:code:package.json,code:playwright.config.ts,code:docs/native-smoke.md | A:unit,smoke,regression,visual,performance,diagnostics | S:浏览器套件默认无头静音且单 worker，原生验收单独执行
 theme-system.md[SC8T]: F:规定主题注册表、语义颜色 token、data-theme 选择、迁移和对比度资格审查 | R:code:src/theme/theme.ts,code:src/styles/themes.css,code:tests/e2e/visual.e2e.ts | A:ThemeId,data-theme,THEME_COLOR_TOKENS,color-scheme | S:组件只能使用语义 token，不能直接选择明暗色值或依赖主题专用 class
+refactoring-plan.md[SQ7S]: F:安排桌面客户端渐进重构的任务顺序、所有权约束、兼容退出条件与验收记录 | R:code:src/store/telegramStore.search.ts,code:src/store/telegramStore.ts,code:src/telegram/tauriTransport.ts,code:src/hooks/useConversationScroll.ts,code:docs/testing.md | A:A1,B1,C1,D4,E3 | S:先固定基线再以搜索控制器试点。滚动决策与耐久数据迁移独立验收，审查基线不代表各项重构完成
 
 ===/<repository>/docs/archive/===
 channel-discussion-coverage-audit-2026-08-30.md[SB6S]: F:审计频道帖子讨论区的展示、操作、消息路由、发送和自动化覆盖范围 | R:code:src/components/ChannelDiscussionPanel.tsx,code:src/store/telegramStore.ts,code:tests/e2e/channel-discussion.e2e.ts | A:coverage,TDLib-limit,discussion-chatId,validation | S:频道和讨论组可能复用同一 messageId，评论操作必须按讨论组 chatId 路由
