@@ -135,7 +135,6 @@ test("forwarding ranks quick targets and sends to multiple chats with a descript
   await page.mouse.move(8, 8);
   await expect(quickForward).toBeHidden();
 
-  await source.locator(".message-bubble-shell").click({ button: "right" });
   await chooseMessageMenuItem(page, "转发");
   const dialog = page.getByRole("dialog", { name: "转发 1 条消息" });
   await expect(dialog.getByRole("searchbox")).toBeFocused();

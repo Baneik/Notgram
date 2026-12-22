@@ -49,11 +49,14 @@ const fixture = async (page: Page, forum = false) => {
   await page.goto("/");
   await expect(page.locator(".message-list")).toHaveAttribute("aria-busy", "false");
   await expect(page.locator('[data-message-id="360"]')).toBeVisible();
-  await expect.poll(() => page.evaluate(async () => {
-    const { telegramStore } = await import("/src/store/telegramStore.ts" as string) as { telegramStore: { getState: () => TelegramState } };
-    const s = telegramStore.getState();
-    return (s.activeTopicId ? s.topicHistories.get(`${s.activeChatId}:topic:${s.activeTopicId}`) : s.histories.get(s.activeChatId!))?.recovery;
-  })).toBe("complete");
+  // Entry validates only the first 30 of the 60 cached server messages.
+  await expect.poll(async () => (await snapshot(page)).recovery).toBe("paused");
+  const list = page.locator(".message-list");
+  await list.hover();
+  await page.mouse.wheel(0, -100000);
+  await expect.poll(async () => (await snapshot(page)).recovery).toBe("complete");
+  await list.press("End");
+  await expect(page.locator('[data-message-id="360"]')).toBeInViewport();
 };
 
 const snapshot = (page: Page) => page.evaluate(async () => {
@@ -64,7 +67,7 @@ const snapshot = (page: Page) => page.evaluate(async () => {
   const cached = s.messages.get("chat-product")!.filter(m => !s.activeTopicId || m.topicId === s.activeTopicId);
   const visible = projectHistoryWindow(cached, state?.view);
   return { first: Number(visible[0]?.id), ids: visible.map(m => Number(m.id)),
-    archives: cached.filter(m => m.isLocallyDeleted).length, loading: state?.loading, hasMore: state?.hasMore,
+    archives: cached.filter(m => m.isLocallyDeleted).length, recovery: state?.recovery, loading: state?.loading, hasMore: state?.hasMore,
     calls: (window as unknown as { __retainedHistory: { calls: unknown[] } }).__retainedHistory.calls.length };
 });
 
