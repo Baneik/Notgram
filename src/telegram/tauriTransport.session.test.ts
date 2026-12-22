@@ -193,6 +193,74 @@ const pollMessage: TdObject = {
 const interactionTarget = { chatId: "7", messageId: "12" };
 const emojiType = { kind: "emoji", emoji: "👍" } as const;
 
+it("does not seed the replacement session's raw cache after a broker reply", async () => {
+  const { transport, broker } = setup();
+  await transport.connect(vi.fn());
+  const request = vi.spyOn(broker, "request").mockResolvedValueOnce(pinnedMessage(12));
+  const old = transport.getRawMessage("7", "12");
+  await Promise.resolve();
+  const [result] = await Promise.all([old.catch(error => error), transport.connect(vi.fn())]);
+  request.mockClear().mockResolvedValueOnce(pollMessage);
+  expect(JSON.parse((await transport.getRawMessage("7", "12"))!)).toMatchObject(pollMessage);
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(result).toBeInstanceOf(TdSessionSupersededError);
+});
+
+it("only caches a current, matching raw lookup and never publishes it to history", async () => {
+  const { transport, broker } = setup();
+  const listener = vi.fn();
+  await transport.connect(listener);
+  listener.mockClear();
+  const request = vi.spyOn(broker, "request")
+    .mockResolvedValueOnce(pinnedMessage(12))
+    .mockResolvedValueOnce({ ...pollMessage, chat_id: 8 })
+    .mockResolvedValueOnce(pinnedMessage(13))
+    .mockResolvedValueOnce(pollMessage);
+  const controller = new AbortController();
+  const old = transport.getRawMessage("7", "12", controller.signal);
+  controller.abort();
+  await expect(old).resolves.toBeUndefined();
+  await expect(transport.getRawMessage("7", "12")).resolves.toBeUndefined();
+  await expect(transport.getRawMessage("7", "12")).resolves.toBeUndefined();
+  const pending = transport.getRawMessage("7", "12");
+  transport.resetSyncState();
+  const raw = await pending;
+  expect(JSON.parse(raw!)).toMatchObject(pollMessage);
+  await expect(transport.getRawMessage("7", "12")).resolves.toBe(raw);
+  expect(request.mock.calls.map(([value]) => value)).toEqual(
+    Array(4).fill({ "@type": "getMessage", chat_id: 7, message_id: 12 }),
+  );
+  expect(listener).not.toHaveBeenCalled();
+});
+
+it("rejects a bot answer when the session changes after the broker reply", async () => {
+  const { transport, broker } = setup();
+  await transport.connect(vi.fn());
+  vi.spyOn(broker, "request").mockResolvedValueOnce({ "@type": "callbackQueryAnswer", text: "Old" });
+  const old = transport.getCallbackQueryAnswer("7", "12", "cGFnZT0y");
+  await Promise.resolve();
+  const [result] = await Promise.all([old.catch(error => error), transport.connect(vi.fn())]);
+  expect(result).toBeInstanceOf(TdSessionSupersededError);
+});
+
+it("keeps bot callback payloads and answers across a sync reset without replay", async () => {
+  const { transport, broker } = setup();
+  await transport.connect(vi.fn());
+  const request = vi.spyOn(broker, "request")
+    .mockResolvedValueOnce({ "@type": "callbackQueryAnswer", text: "Page", show_alert: false, url: "" })
+    .mockResolvedValueOnce({ "@type": "callbackQueryAnswer", text: "", show_alert: true, url: "https://example.org" });
+  const pending = transport.getCallbackQueryAnswer("7", "12", "cGFnZT0y");
+  transport.resetSyncState();
+  await expect(pending).resolves.toEqual({ text: "Page", showAlert: false, url: undefined });
+  expect(request.mock.calls.map(([value]) => value)).toEqual([{
+    "@type": "getCallbackQueryAnswer", chat_id: 7, message_id: 12,
+    payload: { "@type": "callbackQueryPayloadData", data: "cGFnZT0y" },
+  }]);
+  await expect(transport.getCallbackQueryAnswer("7", "12", "YQ==")).resolves.toEqual({
+    text: undefined, showAlert: true, url: "https://example.org",
+  });
+});
+
 it.each(["add", "remove", "senders", "vote"])(
   "rejects a late %s result when a new session starts after the broker reply", async action => {
     const { transport, broker } = setup();

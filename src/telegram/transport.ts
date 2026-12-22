@@ -204,7 +204,7 @@ export interface TelegramTransport {
   deleteForumTopic(chatId: string, topicId: string): Promise<void>;
   getMessageContext(chatId: string, messageId: string, limit?: number): Promise<Message[]>;
   getMessage(chatId: string, messageId: string): Promise<Message | undefined>;
-  getRawMessage(chatId: string, messageId: string): Promise<string | undefined>;
+  getRawMessage(chatId: string, messageId: string, signal?: AbortSignal): Promise<string | undefined>;
   getMessageProperties(chatId: string, messageId: string): Promise<MessagePermissions>;
   setMessageReaction(input: SetMessageReactionInput): Promise<void>;
   getMessageReactionSenders(

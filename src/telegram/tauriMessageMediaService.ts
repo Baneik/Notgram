@@ -332,15 +332,19 @@ export class TauriMessageMediaService {
     return this.context.emitMessages([raw], false)[0];
   }
 
-  async getRawMessage(chatId: string, messageId: string) {
+  async getRawMessage(chatId: string, messageId: string, signal?: AbortSignal) {
+    if (signal?.aborted) return undefined;
     let raw = this.context.rawMessages.get(chatId)?.get(messageId);
     if (!raw) {
+      const generation = this.context.sessionGeneration();
       const requested = await this.context.request({
         "@type": "getMessage",
         chat_id: numericId(chatId),
         message_id: numericId(messageId),
       });
-      if (tdId(requested.chat_id) !== chatId || tdId(requested.id) !== messageId) {
+      this.assertSessionGeneration(generation);
+      // A workspace switch can cancel the lookup before the native connection closes.
+      if (signal?.aborted || tdId(requested.chat_id) !== chatId || tdId(requested.id) !== messageId) {
         return undefined;
       }
       if (!this.context.emitMessages([requested], false).length) return undefined;

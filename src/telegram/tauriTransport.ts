@@ -1504,12 +1504,14 @@ export class TauriTelegramTransport implements TelegramTransport {
     messageId: string,
     data: string,
   ): Promise<CallbackQueryAnswer> {
+    const generation = this.sessionGeneration;
     const result = await this.request({
       "@type": "getCallbackQueryAnswer",
       chat_id: numericId(chatId),
       message_id: numericId(messageId),
       payload: { "@type": "callbackQueryPayloadData", data },
     });
+    this.assertSessionGeneration(generation);
     return {
       text: typeof result.text === "string" && result.text ? result.text : undefined,
       showAlert: result.show_alert === true,
@@ -2226,8 +2228,8 @@ export class TauriTelegramTransport implements TelegramTransport {
     return this.messageMediaService.getMessage(chatId, messageId);
   }
 
-  async getRawMessage(chatId: string, messageId: string) {
-    return this.messageMediaService.getRawMessage(chatId, messageId);
+  getRawMessage(chatId: string, messageId: string, signal?: AbortSignal) {
+    return this.messageMediaService.getRawMessage(chatId, messageId, signal);
   }
 
   async getMessageProperties(
