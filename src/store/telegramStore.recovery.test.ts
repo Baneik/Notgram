@@ -428,6 +428,25 @@ describe("account switch recovery", () => {
       expect(saved?.interaction).toEqual(current().interaction);
     });
 
+    it("preserves a newer view count as overlapping reactions roll back one by one", async () => {
+      const { store, transport, current } = await setupActions();
+      const first = deferred<void>();
+      const second = deferred<void>();
+      vi.spyOn(transport, "setMessageReaction").mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+      const state = store.getState();
+      const thumbs = state.setMessageReaction(id, type.emoji, true, chatId);
+      const fire = state.setMessageReaction(id, "🔥", true, chatId);
+      transport.events!({ type: "message.upsert", message: {
+        ...current(), interaction: { ...current().interaction!, viewCount: 7 },
+      } });
+      first.reject(new Error("first failure"));
+      await thumbs;
+      expect(current().interaction).toMatchObject({ viewCount: 7, reactions: [{ type: { emoji: "🔥" } }] });
+      second.reject(new Error("second failure"));
+      await fire;
+      expect(current().interaction).toMatchObject({ viewCount: 7, reactions: [] });
+    });
+
     it("does not overwrite a replacement reaction list or resurrect a deleted message", async () => {
       const { store, transport, current } = await setupActions();
       const first = deferred<void>();

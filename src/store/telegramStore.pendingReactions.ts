@@ -61,6 +61,8 @@ export const createPendingReactions = () => {
         if (!finish(false) || !current) return;
         let next = confirmedMessage(current, entry);
         if (next === current) return;
+        // Keep any newer counters as the baseline for the remaining requests.
+        entry.confirmed = next.interaction;
         for (const intent of entry.changes) {
           next = withEmojiReaction(next, intent.emoji, intent.chosen, intent.senderId);
         }
