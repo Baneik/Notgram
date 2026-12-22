@@ -54,6 +54,34 @@ describe("conversation history ownership", () => {
     h.history.clear();
   });
 
+  it("settles an empty first-page waiter when its chat is discarded", async () => {
+    let resolve!: (page: ChatHistoryPage) => void;
+    const h = harness([]);
+    h.request.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+
+    const pending = h.history.ensure("7");
+    h.history.discard("7");
+
+    await expect(pending).resolves.toBeUndefined();
+    resolve(page([100], false));
+  });
+
+  it("settles a pending first page on reconnect and permits a fresh request", async () => {
+    let resolve!: (page: ChatHistoryPage) => void;
+    const h = harness([]);
+    h.request.mockImplementationOnce(() => new Promise(done => { resolve = done; }))
+      .mockResolvedValueOnce(page([100], false));
+
+    const pending = h.history.ensure("7");
+    h.history.invalidate();
+    await expect(pending).resolves.toBeUndefined();
+
+    await h.history.ensure("7");
+    await vi.waitFor(() => expect(h.request).toHaveBeenCalledTimes(2));
+    expect(h.state()).toMatchObject({ initialized: true, recovery: "complete" });
+    resolve(page([99], false));
+  });
+
   it("refreshes one head page on reconnect without restarting a paused history scan", async () => {
     vi.useFakeTimers();
     const h = harness([message(1), message(1000)]);

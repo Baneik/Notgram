@@ -35,4 +35,17 @@ describe("synchronization retries", () => {
     expect(retry).not.toHaveBeenCalled();
     queue.clear();
   });
+
+  it("clears only retries owned by a retired scope", async () => {
+    vi.useFakeTimers();
+    const retry = vi.fn(async () => undefined);
+    const queue = new SyncRetryQueue(() => true);
+    queue.schedule("chat-1:history", retry);
+    queue.schedule("chat-2:history", retry);
+
+    queue.clearMatching(key => key.startsWith("chat-1:"));
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
 });

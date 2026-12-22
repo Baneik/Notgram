@@ -33,4 +33,10 @@ export class SyncRetryQueue {
   clear() {
     for (const key of this.entries.keys()) this.complete(key);
   }
+
+  clearMatching(predicate: (key: string) => boolean) {
+    for (const key of this.entries.keys()) {
+      if (predicate(key)) this.complete(key);
+    }
+  }
 }

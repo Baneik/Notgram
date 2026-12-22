@@ -139,6 +139,13 @@ export class ConversationHistory {
     return generation === this.generation && this.scopes.get(historyScopeKey(scope.chatId, scope.topicId)) === scope;
   }
 
+  private settleFirstPage(scope: Scope) {
+    const first = scope.firstPage;
+    if (!first) return;
+    scope.firstPage = undefined;
+    first.resolve();
+  }
+
   cachedContexts(messages: Message[]): CachedHistoryContext[] {
     const cached = new Map<string, Set<string>>();
     for (const message of messages) {
@@ -200,6 +207,7 @@ export class ConversationHistory {
     this.generation++;
     this.retries.clear();
     this.pending.clear();
+    for (const scope of this.scopes.values()) this.settleFirstPage(scope);
     this.scopes.clear();
   }
 
@@ -208,6 +216,7 @@ export class ConversationHistory {
     this.retries.clear();
     this.pending.clear();
     for (const scope of this.scopes.values()) {
+      this.settleFirstPage(scope);
       scope.needsRefresh = true;
       const previous = scope.refresh;
       scope.refresh = { boundary: previous?.boundary ?? this.refreshBoundary(scope), pages: 0,
@@ -224,8 +233,10 @@ export class ConversationHistory {
   }
 
   discard(chatId: string) {
+    this.retries.clearMatching(key => key === chatId || key.startsWith(`${chatId}:`));
     for (const [key, scope] of this.scopes) {
       if (scope.chatId !== chatId) continue;
+      this.settleFirstPage(scope);
       this.scopes.delete(key);
       for (const pendingKey of this.pending.keys()) {
         if (pendingKey.startsWith(`${key}:`)) this.pending.delete(pendingKey);
@@ -587,7 +598,7 @@ export class ConversationHistory {
             this.retries.complete(key);
           }
           this.publish(scope, { loading: false, background: false, initialized: true, recovery: complete ? "complete" : "refreshing" }, page);
-          scope.firstPage?.resolve();
+          this.settleFirstPage(scope);
           if (complete) break;
           if (stopReason === 2) {
             if (++refresh.failures < HISTORY_RETRY_BUDGET && refresh.pages < refresh.pageBudget) {
