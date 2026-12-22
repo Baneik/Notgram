@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import type { TelegramState } from "../../src/store/telegramStore.types";
 import type { Message } from "../../src/telegram/types";
 import { horizontalOverflow, messageListMetrics, scrollAwayFromBottom, revealVirtualMessage, chooseMessageMenuItem } from "./helpers";
 
@@ -1065,22 +1066,14 @@ test("pinned banner advances through earlier pins as source messages enter the v
   await page.goto("/");
   await page.addStyleTag({ content: ".message-row { min-height: 96px; }" });
   await expect(page.locator(".message-list")).toHaveAttribute("aria-busy", "false");
-  await page.evaluate(async () => {
-    const module = await import("/src/store/telegramStore.ts" as string) as {
-      telegramStore: {
-        getState: () => {
-          pinMessage: (
-            messageId: string,
-            disableNotification: boolean,
-            onlyForSelf: boolean,
-          ) => Promise<boolean>;
-        };
-      };
-    };
-    const state = module.telegramStore.getState();
-    await state.pinMessage("p-old-1", true, false);
-    await state.pinMessage("p-1", true, false);
-  });
+  const pins = await page.evaluate(async (storePath) => {
+    const { telegramStore } = await import(storePath) as { telegramStore: { getState: () => TelegramState } };
+    const state = telegramStore.getState();
+    // The oldest fixture is outside the initial history page.
+    await state.loadMoreHistory("chat-product");
+    return [await state.pinMessage("p-old-1", true, false), await state.pinMessage("p-1", true, false)];
+  }, "/src/store/telegramStore.ts");
+  expect(pins).toEqual([true, true]);
 
   const pinnedBanner = page.locator(".pinned-message-banner");
   const pinnedPreview = pinnedBanner.locator(".pinned-message-preview");
