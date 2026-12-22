@@ -11,7 +11,7 @@ import { removeAccountChatPresentation } from "./chatPresentation";
 import { removeAccountDownloads } from "../utils/downloadManager";
 import { translate } from "../i18n";
 import { FORUM_ALL_TOPIC_ID } from "../telegram/types";
-import { isCaptionContent } from "../telegram/messageContent";
+import { isCaptionContent, isEditableMessageContent } from "../telegram/messageContent";
 import { retainedMessageQuote, retainHydratedContent } from "../telegram/retainedMessages";
 import { senderNameForMessage } from "../telegram/messageSender";
 import { MessageFileIndex } from "./messageFileIndex";
@@ -310,9 +310,14 @@ export const createTelegramStore = (
       const accountId = get().activeAccountId;
       return () => !signal.aborted && accountId === get().activeAccountId;
     };
-    const actionMessage = (chatId: string, messageId: string) => {
+    const storedMessage = (chatId: string, messageId: string) => {
       const message = findIndexedMessage(get().messages.get(chatId) ?? [], messageId);
-      return message && !message.isRemoving && !message.isLocallyDeleted ? message : undefined;
+      return message?.chatId === chatId && !message.isRemoving ? message : undefined;
+    };
+    const actionMessage = (chatId: string, messageId: string) => {
+      const message = storedMessage(chatId, messageId);
+      return message && !message.isLocallyDeleted && !message.isPending && outboxItemId(messageId) === undefined
+        ? message : undefined;
     };
     const beginMessageQuery = (chatId: string, messageId: string, signal?: AbortSignal) => {
       const isCurrent = beginMessageAction();
@@ -509,18 +514,11 @@ export const createTelegramStore = (
     const deleteScopeAllowed = (permissions: MessagePermissions, revoke: boolean) => revoke
       ? permissions.canDeleteForAllUsers
       : permissions.canDeleteOnlyForSelf;
-    const verifyDeleteScope = async (chatId: string, messageIds: string[], revoke: boolean, isCurrent = () => true) => {
-      const permissions = await Promise.all(
-        messageIds.map((messageId) => transport.getMessageProperties(chatId, messageId)),
-      );
-      if (!isCurrent()) return false;
-      if (permissions.every((value) => deleteScopeAllowed(value, revoke))) return true;
-      set({
-        operationError: revoke
-          ? translate("部分消息当前不能为所有人删除")
-          : translate("部分消息当前不能仅对你删除"),
-      });
-      return false;
+    const permissionTarget = (chatId: string, messageId: string) => {
+      // Shared media can have a server result outside the conversation window.
+      const message = storedMessage(chatId, messageId) ?? sharedMediaIndex.findMessage(chatId, messageId);
+      if (!message || message.isRemoving || message.isPending || messageExpired(message)) return;
+      return message.isLocallyDeleted || acceptsMessage(message) ? message : undefined;
     };
     const changeMessagePin = async (
       chatId: string | undefined,
@@ -2945,7 +2943,7 @@ export const createTelegramStore = (
       registerCurrentAccount,
       onError: errorMessage,
     });
-    const { setOutbox, persistOutboxState, flushOutbox, resetOutbox } = createOutboxController({
+    const { setOutbox, discardOutboxItems, persistOutboxState, flushOutbox, resetOutbox } = createOutboxController({
       transport,
       get,
       set,
@@ -4263,9 +4261,9 @@ export const createTelegramStore = (
       loadMessageProperties: async (chatId, messageId, force = false, signal) => {
         const isCurrent = beginMessageAction();
         if (!isCurrent || signal?.aborted) return undefined;
-        const requestedMessage = (get().messages.get(chatId) ?? [])
-          .find((message) => message.id === messageId);
-        if (!requestedMessage || requestedMessage.isLocallyDeleted || requestedMessage.isRemoving) return undefined;
+        const requestedMessage = permissionTarget(chatId, messageId);
+        if (!requestedMessage || requestedMessage.isLocallyDeleted) return undefined;
+        if (outboxItemId(messageId) !== undefined) return requestedMessage.permissions;
         if (!connectionPresentation(get().connectionStatus).operational) return requestedMessage.permissions;
         const key = messagePermissionKey(chatId, messageId);
         const revision = permissionRevision(requestedMessage);
@@ -4289,17 +4287,16 @@ export const createTelegramStore = (
         try {
           const permissions = cached ?? await pending!.promise;
           if (!requestIsCurrent()) return undefined;
-          const currentMessages = get().messages.get(chatId) ?? [];
-          const message = currentMessages.find((item) => item.id === messageId);
+          const message = permissionTarget(chatId, messageId);
           if (!message || revision !== permissionRevision(message)) return undefined;
           if (!cached) {
             messagePermissionCache.delete(key);
             messagePermissionCache.set(key, { revision, permissions, expiresAt: Date.now() + 60_000 });
             while (messagePermissionCache.size > 512) messagePermissionCache.delete(messagePermissionCache.keys().next().value!);
           }
-          if (message.permissions === permissions) return permissions;
+          if (message.permissions === permissions || !storedMessage(chatId, messageId)) return permissions;
           const messages = new Map(get().messages);
-          messages.set(chatId, upsertMessage(currentMessages, { ...message, permissions }));
+          messages.set(chatId, upsertMessage(messages.get(chatId) ?? [], { ...message, permissions }));
           set({ messages, operationError: undefined });
           return permissions;
         } catch (error) {
@@ -4952,50 +4949,85 @@ export const createTelegramStore = (
       },
 
       deleteMessagesFromChat: async (chatId, messageIds, revoke) => {
-        if (accountTransition) return false;
-        const generation = accountGeneration;
-        const isCurrent = () => generation === accountGeneration && !accountTransition;
-        const uniqueIds = [...new Set(messageIds)];
-        if (!get().chats.has(chatId) || uniqueIds.length === 0 || uniqueIds.length > 100) {
-          return false;
+        const isCurrent = beginMessageAction();
+        const ids = new Set(messageIds);
+        if (!isCurrent || !chatId || !ids.size || ids.size > 100) return false;
+        const queued = new Set<QueuedOutgoingMessage>();
+        const archived: string[] = [];
+        const remote = new Map<string, string>();
+        for (const id of ids) {
+          const queuedId = outboxItemId(id);
+          if (queuedId !== undefined) {
+            const item = get().outbox.find(candidate => candidate.id === queuedId && candidate.chatId === chatId);
+            if (revoke || !item || item.status === "sending") return false;
+            queued.add(item);
+            continue;
+          }
+          const message = permissionTarget(chatId, id);
+          if (!message) return false;
+          if (message.isLocallyDeleted) {
+            if (revoke) return false;
+            archived.push(id);
+          } else remote.set(id, permissionRevision(message));
         }
-        const archivedIds = new Set((get().messages.get(chatId) ?? [])
-          .filter(message => message.isLocallyDeleted && uniqueIds.includes(message.id)).map(message => message.id));
-        if (revoke && archivedIds.size > 0) return false;
-        const remoteIds = uniqueIds.filter(id => !archivedIds.has(id));
-        try {
-          if (remoteIds.length && !await verifyDeleteScope(chatId, remoteIds, revoke, isCurrent)) return false;
-          if (!isCurrent()) return false;
-        } catch (error) {
-          if (!isCurrent()) return false;
-          set({ operationError: errorMessage(error, translate("无法确认消息删除权限")) });
-          return false;
-        }
-        const deletedIds: string[] = [];
-        let failure: unknown;
-        for (const messageId of remoteIds) {
-          if (!isCurrent()) return false;
+
+        const unchanged = (id: string) => {
+          const message = permissionTarget(chatId, id);
+          return message && permissionRevision(message) === remote.get(id);
+        };
+        const remoteIds = [...remote.keys()];
+        if (remoteIds.length) {
           try {
-            await transport.deleteMessage({ chatId, messageId, revoke });
-            deletedIds.push(messageId);
+            const permissions = await Promise.all(remoteIds.map(id => transport.getMessageProperties(chatId, id)));
+            if (!isCurrent() || !remoteIds.every(unchanged)) return false;
+            if (!permissions.every(value => deleteScopeAllowed(value, revoke))) {
+              set({ operationError: revoke
+                ? translate("部分消息当前不能为所有人删除")
+                : translate("部分消息当前不能仅对你删除") });
+              return false;
+            }
           } catch (error) {
-            failure ??= error;
+            if (isCurrent()) set({ operationError: errorMessage(error, translate("无法确认消息删除权限")) });
+            return false;
           }
         }
+
+        if (!archived.every(id => storedMessage(chatId, id)?.isLocallyDeleted)) return false;
+        if (queued.size && !await discardOutboxItems(queued, messageActions.signal)) return false;
         if (!isCurrent()) return false;
-        for (const messageId of archivedIds) removeMessageImmediately(chatId, messageId);
-        if (archivedIds.size > 0) scheduleCacheWrite();
-        if (deletedIds.length > 0) {
-          for (const messageId of deletedIds) {
-            removedMessageIds.add(`${chatId}:${messageId}`);
-            markMessageRemoving(chatId, messageId);
+
+        let failure: unknown;
+        let deleted = 0;
+        for (const id of remoteIds) {
+          // Another item may change or disappear while the previous request is in flight.
+          if (!isCurrent() || !unchanged(id)) return false;
+          try {
+            await transport.deleteMessage({ chatId, messageId: id, revoke });
+          } catch (error) {
+            if (!isCurrent()) return false;
+            failure ??= error;
+            continue;
           }
-          sharedMediaIndex.remove(chatId, deletedIds);
+          if (!isCurrent()) return false;
+          deleted++;
+          removedMessageIds.add(`${chatId}:${id}`);
+          invalidateMessagePermissions(chatId, id);
+          // A synchronous transport event may already have started this exit.
+          if (!get().removingMessages.get(chatId)?.some(message => message.id === id)) markMessageRemoving(chatId, id);
+          if (!isCurrent()) return false;
+          sharedMediaIndex.remove(chatId, [id]);
           scheduleCacheWrite();
         }
+        for (const id of archived) {
+          if (!storedMessage(chatId, id)?.isLocallyDeleted) return false;
+          removeMessageImmediately(chatId, id);
+          if (!isCurrent()) return false;
+        }
+        if (archived.length) scheduleCacheWrite();
         set({
           operationError: failure
-            ? errorMessage(failure, translate("已删除 {{value0}} 条，部分消息删除失败", { value0: deletedIds.length }))
+            ? errorMessage(failure, ids.size === 1 ? translate("消息删除失败")
+              : translate("已删除 {{value0}} 条，部分消息删除失败", { value0: deleted }))
             : undefined,
         });
         return !failure;
@@ -5400,66 +5432,43 @@ export const createTelegramStore = (
         }
       },
 
-      editMessage: async (messageId, text, entities, preferredChatId) => {
-        const location = messageLocation(messageId, preferredChatId ?? get().activeChatId);
-        const chatId = location?.chatId;
+      editMessage: async (messageId, text, entities, chatId = get().activeChatId) => {
+        const isCurrent = beginMessageAction();
+        if (!isCurrent || !chatId) return false;
+        const original = actionMessage(chatId, messageId);
+        if (!original || !isEditableMessageContent(original.content)) return false;
         const formatted = trimComposerFormattedText(text, entities ?? []);
-        const normalizedText = formatted.text;
-        const content = location?.message.content;
-        const caption = content && isCaptionContent(content) ? content : undefined;
-        if (!chatId || (!normalizedText && !caption)) return false;
+        const caption = isCaptionContent(original.content) ? original.content : undefined;
+        if (!formatted.text && !caption) return false;
+        const revision = permissionRevision(original);
         try {
+          const permissions = await transport.getMessageProperties(chatId, messageId);
+          if (!isCurrent()) return false;
+          const current = actionMessage(chatId, messageId);
+          if (!current || permissionRevision(current) !== revision) return false;
+          if (!permissions.canEdit) {
+            set({ operationError: translate("消息编辑失败") });
+            return false;
+          }
           await transport.editMessage({
             chatId,
             messageId,
-            text: normalizedText,
+            text: formatted.text,
             entities: formatted.entities,
             ...(caption ? { contentType: "caption" as const, showCaptionAboveMedia: caption.showCaptionAboveMedia } : {}),
-          });
+          }, messageActions.signal);
+          if (!isCurrent() || !actionMessage(chatId, messageId)) return false;
+          invalidateMessagePermissions(chatId, messageId);
           set({ operationError: undefined });
           return true;
         } catch (error) {
-          set({ operationError: error instanceof Error ? error.message : translate("消息编辑失败") });
+          if (isCurrent()) set({ operationError: errorMessage(error, translate("消息编辑失败")) });
           return false;
         }
       },
 
-      deleteMessage: async (messageId, revoke, preferredChatId) => {
-        const queuedItemId = outboxItemId(messageId);
-        if (queuedItemId) {
-          const item = get().outbox.find((candidate) => candidate.id === queuedItemId);
-          if (!item) return false;
-          setOutbox(get().outbox.filter((candidate) => candidate.id !== queuedItemId));
-          if (!await persistOutboxState()) return false;
-          if (item.attachments?.length) {
-            await attachmentOutbox.remove(queuedItemId).catch(() => undefined);
-          }
-          set({ operationError: undefined });
-          return true;
-        }
-        const location = messageLocation(messageId, preferredChatId ?? get().activeChatId);
-        const chatId = location?.chatId;
-        if (!chatId) return false;
-        if (location.message.isLocallyDeleted) {
-          removeMessageImmediately(chatId, messageId);
-          set({ operationError: undefined });
-          scheduleCacheWrite();
-          return true;
-        }
-        try {
-          if (!await verifyDeleteScope(chatId, [messageId], revoke)) return false;
-          await transport.deleteMessage({ chatId, messageId, revoke });
-          removedMessageIds.add(`${chatId}:${messageId}`);
-          markMessageRemoving(chatId, messageId);
-          set({ operationError: undefined });
-          sharedMediaIndex.remove(chatId, [messageId]);
-          scheduleCacheWrite();
-          return true;
-        } catch (error) {
-          set({ operationError: error instanceof Error ? error.message : translate("消息删除失败") });
-          return false;
-        }
-      },
+      deleteMessage: (messageId, revoke, chatId = get().activeChatId) =>
+        chatId ? get().deleteMessagesFromChat(chatId, [messageId], revoke) : Promise.resolve(false),
 
       forwardMessages: async (fromChatId, messageIds, toChatId, toTopicId, description) => {
         if (accountTransition || !get().chats.has(fromChatId) || !get().chats.has(toChatId)) return undefined;
@@ -5847,29 +5856,24 @@ export const createTelegramStore = (
         }
       },
 
-      cancelFileUpload: async (messageId, preferredChatId) => {
-        const itemId = outboxItemId(messageId);
-        if (itemId) {
-          const item = get().outbox.find((candidate) => candidate.id === itemId);
-          if (!item) return;
-          setOutbox(get().outbox.filter((candidate) => candidate.id !== itemId));
-          if (!await persistOutboxState()) return;
-          await attachmentOutbox.remove(itemId).catch(() => undefined);
-          set({ operationError: undefined });
+      cancelFileUpload: async (messageId, chatId = get().activeChatId) => {
+        if (!chatId) return;
+        if (outboxItemId(messageId) !== undefined) {
+          await get().deleteMessage(messageId, false, chatId);
           return;
         }
-        const location = messageLocation(messageId, preferredChatId ?? get().activeChatId);
-        const chatId = location?.chatId;
-        if (!chatId) return;
+        const isCurrent = beginMessageAction();
+        if (!isCurrent || !actionMessage(chatId, messageId)) return;
         try {
           await transport.cancelFileUpload(chatId, messageId);
-          // A cancelled upload is not a user-visible deletion. Remove it from
-          // the projection immediately so the virtual list can reclaim its row.
+          if (!isCurrent()) return;
+          // A cancelled upload bypasses the exit animation so its row can be reclaimed immediately.
           removeMessageImmediately(chatId, messageId);
+          if (!isCurrent()) return;
           set({ operationError: undefined });
-          scheduleCacheWrite();
+          if (isCurrent()) scheduleCacheWrite();
         } catch (error) {
-          set({ operationError: error instanceof Error ? error.message : translate("取消上传失败") });
+          if (isCurrent()) set({ operationError: errorMessage(error, translate("取消上传失败")) });
         }
       },
 

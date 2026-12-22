@@ -2540,6 +2540,10 @@ describe("telegram store", () => {
   it("edits and clears the selected media caption with its formatting and placement", async () => {
     class CaptionTransport extends MockTelegramTransport {
       editInputs: EditMessageInput[] = [];
+      override async getMessageProperties(chatId: string, messageId: string) {
+        // The album fixture is incoming. Grant caption editing explicitly for this test.
+        return { ...await super.getMessageProperties(chatId, messageId), canEdit: true };
+      }
       override async editMessage(input: EditMessageInput) {
         this.editInputs.push(input);
         await super.editMessage(input);

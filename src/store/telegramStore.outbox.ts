@@ -43,6 +43,10 @@ export const messageFromOutbox = (
     sentAt: item.createdAt,
     delivery: item.status === "failed" ? "failed" : "sending",
     canRetry: item.status === "failed",
+    permissions: {
+      canReply: false, canEdit: false, canForward: false,
+      canDeleteOnlyForSelf: item.status !== "sending", canDeleteForAllUsers: false,
+    },
     replyTo: item.replyToMessageId
       ? {
           kind: "message",

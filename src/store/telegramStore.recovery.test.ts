@@ -4,6 +4,8 @@ import { mockSnapshot } from "../telegram/mockData";
 import type { TelegramEventListener } from "../telegram/transport";
 import type { BlockedSender, Chat, ChatHistoryPage, DeviceSession, Message, NewChatKind } from "../telegram/types";
 import { createTelegramStore } from "./telegramStore";
+import { attachmentOutbox } from "./attachmentOutbox";
+import { messageFromOutbox } from "./telegramStore.outbox";
 import { pendingCachedIdsAfterConfirmation, reachedCachedHistoryBoundary } from "./telegramStore.messages";
 
 const message = (id: string): Message => ({
@@ -295,6 +297,169 @@ describe("account switch recovery", () => {
     const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
     return { promise, resolve, reject };
   };
+
+  describe("message edits and deletion", () => {
+    const chatId = "chat-product";
+    const id = "before-sleep";
+    const allowed = { canEdit: true, canReply: true, canForward: true,
+      canDeleteOnlyForSelf: true, canDeleteForAllUsers: true };
+    const setupWrites = async () => {
+      const context = await setup();
+      const { store, transport } = context;
+      const target = { ...message(id), outgoing: true, content: { kind: "text" as const, text: "original" } };
+      transport.source = [target];
+      transport.events!({ type: "message.upsert", message: target });
+      const check = vi.spyOn(transport, "getMessageProperties").mockResolvedValue(allowed);
+      const edit = vi.spyOn(transport, "editMessage").mockResolvedValue(undefined);
+      const remove = vi.spyOn(transport, "deleteMessage").mockResolvedValue(undefined);
+      const submit = () => Promise.all([
+        store.getState().editMessage(id, "edited", [], chatId),
+        store.getState().deleteMessage(id, false, chatId),
+        store.getState().deleteMessagesFromChat(chatId, [id], true),
+      ]);
+      return { ...context, target, check, edit, remove, submit };
+    };
+
+    it.each(["switched", "save failed", "logout failed", "closed"])(
+      "retires permissions before dispatch on %s, including attempts during the transition", async outcome => {
+        const { store, transport, check, edit, remove, submit } = await setupWrites();
+        const permission = deferred<typeof allowed>();
+        check.mockReturnValue(permission.promise);
+        const old = submit();
+        expect(check).toHaveBeenCalledTimes(3);
+        if (outcome === "save failed") vi.spyOn(transport, "saveCachedSnapshot").mockRejectedValueOnce(new Error(outcome));
+        if (outcome === "logout failed") vi.spyOn(transport, "logOut").mockRejectedValueOnce(new Error(outcome));
+        if (outcome === "closed") transport.events!({ type: "authorization.changed", state: { kind: "closed" } });
+        const transition = outcome === "closed" ? false : outcome === "logout failed"
+          ? store.getState().logOutCurrentAccount() : store.getState().switchAccount("secondary");
+        const during = submit();
+        expect(await transition).toBe(outcome === "switched");
+        store.setState({ operationError: "current" });
+        permission.resolve(allowed);
+        for (const pending of [old, during]) await expect(pending).resolves.toEqual([false, false, false]);
+        expect(check).toHaveBeenCalledTimes(3);
+        expect(edit).not.toHaveBeenCalled();
+        expect(remove).not.toHaveBeenCalled();
+        expect(store.getState().operationError).toBe("current");
+      },
+    );
+
+    it.each(["success", "failure"])("ignores a late %s after reusing both IDs", async outcome => {
+      const { store, transport, edit, remove, submit, target } = await setupWrites();
+      const ack = deferred<void>();
+      edit.mockReturnValue(ack.promise);
+      remove.mockReturnValue(ack.promise);
+      const previous = store.getState();
+      const old = submit();
+      await vi.waitFor(() => expect(remove).toHaveBeenCalledTimes(2));
+      expect(edit.mock.calls[0][1]).toBe(previous.messageActionSignal);
+      expect(await previous.switchAccount("secondary")).toBe(true);
+      expect(previous.messageActionSignal.aborted).toBe(true);
+      transport.events!({ type: "message.upsert", message: target });
+      store.setState({ operationError: "current" });
+      const before = store.getState();
+      if (outcome === "success") ack.resolve();
+      else ack.reject(new Error("old"));
+      await expect(old).resolves.toEqual([false, false, false]);
+      expect(store.getState()).toBe(before);
+      transport.events!({ type: "message.upsert", message: { ...target, editedAt: "current" } });
+      expect(store.getState().messages.get(chatId)?.find(item => item.id === id)?.editedAt).toBe("current");
+    });
+
+    it("drops late edits, deletions and upload cancellations when logout fails before disconnect", async () => {
+      const { store, transport, edit, remove, submit } = await setupWrites();
+      const ack = deferred<void>();
+      edit.mockReturnValue(ack.promise);
+      remove.mockReturnValue(ack.promise);
+      vi.spyOn(transport, "cancelFileUpload").mockReturnValue(ack.promise);
+      vi.spyOn(transport, "logOut").mockRejectedValueOnce(new Error("logout failed"));
+      const pending = submit();
+      const upload = store.getState().cancelFileUpload(id, chatId);
+      await vi.waitFor(() => expect(remove).toHaveBeenCalledTimes(2));
+      expect(await store.getState().logOutCurrentAccount()).toBe(false);
+      store.setState({ operationError: "current" });
+      const before = store.getState();
+      ack.resolve();
+      await expect(pending).resolves.toEqual([false, false, false]);
+      await upload;
+      expect(store.getState()).toBe(before);
+    });
+
+    it("pins each action to the original chat across navigation and sync recovery", async () => {
+      const { store, transport, check, edit, remove, target } = await setupWrites();
+      const other = "chat-release";
+      const state = store.getState();
+      store.setState({ activeChatId: other });
+      expect(await state.editMessage(id, "wrong")).toBe(false);
+      expect(await state.deleteMessage(id, false, other)).toBe(false);
+      expect(await state.deleteMessagesFromChat(other, [id], false)).toBe(false);
+      expect(check).not.toHaveBeenCalled();
+      transport.events!({ type: "message.upsert", message: { ...target, chatId: other } });
+      const permission = deferred<typeof allowed>();
+      check.mockReturnValue(permission.promise);
+      const editing = state.editMessage(id, "edited", undefined, chatId);
+      const deleting = state.deleteMessage(id, false, chatId);
+      transport.setConnectionStatus("waitingForNetwork");
+      transport.setConnectionStatus("online");
+      permission.resolve(allowed);
+      await expect(editing).resolves.toBe(true);
+      await expect(deleting).resolves.toBe(true);
+      expect(edit).toHaveBeenCalledWith(expect.objectContaining({ chatId, messageId: id }), state.messageActionSignal);
+      expect(remove).toHaveBeenCalledExactlyOnceWith({ chatId, messageId: id, revoke: false });
+      expect(store.getState().messages.get(other)?.some(item => item.id === id)).toBe(true);
+    });
+
+    it.each(["retained", "removed", "edited", "denied"])("rejects a target %s while checking permissions", async change => {
+      const { store, check, edit, remove, target, submit } = await setupWrites();
+      const permission = deferred<typeof allowed>();
+      check.mockReturnValue(permission.promise);
+      const pending = submit();
+      if (change !== "denied") store.setState(state => ({
+        messages: new Map(state.messages).set(chatId, change === "removed" ? [] : [
+          { ...target, isLocallyDeleted: change === "retained", editedAt: "new" },
+        ]),
+      }));
+      permission.resolve(change === "denied" ? { ...allowed, canEdit: false,
+        canDeleteOnlyForSelf: false, canDeleteForAllUsers: false } : allowed);
+      await expect(pending).resolves.toEqual([false, false, false]);
+      expect(edit).not.toHaveBeenCalled();
+      expect(remove).not.toHaveBeenCalled();
+    });
+
+    it.each(["delete", "cancel upload"])("keeps %s cleanup tied to the original outbox owner", async action => {
+      const { store, transport, check, edit, remove } = await setupWrites();
+      const item = { id: "queued", chatId, createdAt: new Date().toISOString(), status: "failed" as const,
+        text: "", attachments: [{ storageId: "test", name: "test", mimeType: "text/plain", size: 5,
+          lastModified: 0, fingerprint: "test", kind: "document" as const }] };
+      const projected = messageFromOutbox(item, "self");
+      store.setState(state => ({ outbox: [item], messages: new Map(state.messages).set(chatId, [projected]) }));
+      const state = store.getState();
+      const cleanup = deferred<void>();
+      const discard = vi.spyOn(attachmentOutbox, "remove").mockReturnValue(cleanup.promise);
+      try {
+        expect(await state.editMessage(projected.id, "wrong", [], chatId)).toBe(false);
+        expect(await state.deleteMessage(projected.id, true, chatId)).toBe(false);
+        expect(await state.deleteMessage(projected.id, false, "chat-release")).toBe(false);
+        await state.cancelFileUpload(projected.id, "chat-release");
+        expect(store.getState().outbox).toEqual([item]);
+        const pending = action === "delete" ? state.deleteMessage(projected.id, false, chatId)
+          : state.cancelFileUpload(projected.id, chatId);
+        await vi.waitFor(() => expect(discard).toHaveBeenCalledExactlyOnceWith(item.id, state.activeAccountId));
+        expect(store.getState().outbox).toEqual([]);
+        expect(check).not.toHaveBeenCalled();
+        expect(edit).not.toHaveBeenCalled();
+        expect(remove).not.toHaveBeenCalled();
+        vi.spyOn(transport, "saveCachedSnapshot").mockRejectedValueOnce(new Error("save failed"));
+        expect(await state.switchAccount("secondary")).toBe(false);
+        store.setState({ operationError: "current" });
+        cleanup.resolve();
+        expect(await pending).toBe(action === "delete" ? false : undefined);
+        expect(store.getState().operationError).toBe("current");
+      } finally {
+        discard.mockRestore();
+      }
+    });
+  });
 
   describe("raw messages and bot callbacks", () => {
     const chatId = "chat-product";

@@ -99,6 +99,14 @@ export class SharedMediaIndex {
       hasMore: page.hasMore, cached: false } satisfies SharedMediaPage;
   }
 
+  findMessage(chatId: string, messageId: string) {
+    for (const [key, entry] of this.entries) {
+      if (!key.startsWith(`${chatId}\u0000`)) continue;
+      const message = entry.messages.find(item => item.chatId === chatId && item.id === messageId);
+      if (message && !messageExpired(message)) return message;
+    }
+  }
+
   remove(chatId: string, messageIds: string[]) {
     const removed = new Set(messageIds);
     for (const [key, entry] of this.entries) {

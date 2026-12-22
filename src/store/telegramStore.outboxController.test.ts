@@ -61,6 +61,24 @@ const createHarness = () => {
 describe("telegram store outbox controller", () => {
   afterEach(() => { vi.useRealTimers(); });
 
+  it("restores the queue on a failed discard and refuses stale or sending entries", async () => {
+    const { controller, flushLocalState, getState, attachmentStore } = createHarness();
+    const original = item("one");
+    const sending = { ...item("two"), status: "sending" as const };
+    const signal = new AbortController().signal;
+    controller.setOutbox([original, sending]);
+    const before = getState().messages;
+    expect(await controller.discardOutboxItems(new Set([{ ...original }]), signal)).toBe(false);
+    expect(await controller.discardOutboxItems(new Set([sending]), signal)).toBe(false);
+    expect(flushLocalState).not.toHaveBeenCalled();
+    flushLocalState.mockRejectedValueOnce(new Error("disk full"));
+    expect(await controller.discardOutboxItems(new Set([original]), signal)).toBe(false);
+    expect(getState().outbox).toEqual([original, sending]);
+    expect(getState().messages).toEqual(before);
+    expect(getState().cacheHealth).toBe("invalid");
+    expect(attachmentStore.remove).not.toHaveBeenCalled();
+  });
+
   it("limits sends and separates account and draft reads from queue updates", () => {
     expectTypeOf<keyof OutboxTransport>().toEqualTypeOf<"sendMessage" | "sendFiles" | "sendSticker" | "sendAnimation">();
     expectTypeOf<keyof ReadState>().toEqualTypeOf<

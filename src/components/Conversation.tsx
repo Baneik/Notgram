@@ -3247,7 +3247,7 @@ export function Conversation({
         queuedAttachmentCount={queuedAttachmentCount}
         failedAttachmentCount={failedAttachmentCount}
         onSendMessage={sendMessageAndFollowLatest}
-        onEditMessage={onEditMessage}
+        onEditMessage={(messageId, text, entities) => onEditMessage(messageId, text, entities, chat.id)}
         onDraftChange={onDraftChange}
         onTypingChange={onTypingChange}
         onSendFiles={sendFilesAndFollowLatest}

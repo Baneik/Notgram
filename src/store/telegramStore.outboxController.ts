@@ -28,6 +28,7 @@ type OutboxPatch = Partial<Pick<TelegramState, "outbox" | "messages" | "operatio
 
 export interface OutboxController {
   setOutbox: (outbox: QueuedOutgoingMessage[]) => void;
+  discardOutboxItems: (items: ReadonlySet<QueuedOutgoingMessage>, signal: AbortSignal) => Promise<boolean>;
   persistOutboxState: (localOnly?: boolean) => Promise<boolean>;
   flushOutbox: () => Promise<void>;
   resetOutbox: () => void;
@@ -73,14 +74,9 @@ export const createOutboxController = ({
 
   const setOutbox = (outbox: QueuedOutgoingMessage[]) => {
     const state = get();
-    set({
-      outbox,
-      messages: messagesWithOutbox(
-        state.messages,
-        outbox,
-        state.currentUserId ?? "self",
-      ),
-    });
+    const messages = messagesWithOutbox(state.messages, outbox, state.currentUserId ?? "self");
+    set({ outbox, messages });
+    return messages;
   };
 
   const persistOutboxState = async (localOnly = false) => {
@@ -92,6 +88,32 @@ export const createOutboxController = ({
       if (savedGeneration === generation) set({ cacheHealth: "invalid" });
       return false;
     }
+  };
+
+  const discardOutboxItems = async (items: ReadonlySet<QueuedOutgoingMessage>, signal: AbortSignal) => {
+    const { activeAccountId: accountId, outbox, messages } = get();
+    const owner = generation;
+    const current = () => !signal.aborted && owner === generation && accountId === get().activeAccountId;
+    // A retry or drain can have replaced the selected projection during remote permission checks.
+    const selected = [...items];
+    if (!current() || !selected.length || selected.some(item => item.status === "sending" || !outbox.includes(item))) {
+      return false;
+    }
+    const remaining = outbox.filter(item => !items.has(item));
+    const projected = setOutbox(remaining);
+    if (!current()) return false;
+    if (!await persistOutboxState(true)) {
+      if (current() && get().outbox === remaining) {
+        // Preserve equal-timestamp ordering unless newer messages need to be merged.
+        if (get().messages === projected) set({ outbox: [...outbox], messages });
+        else setOutbox([...outbox]);
+      }
+      return false;
+    }
+    if (!current()) return false;
+    await Promise.all(selected.filter(item => item.attachments?.length)
+      .map(item => attachmentStore.remove(item.id, accountId).catch(() => undefined)));
+    return current();
   };
 
   const flushOutbox = () => {
@@ -224,5 +246,5 @@ export const createOutboxController = ({
     return tracked;
   };
 
-  return { setOutbox, persistOutboxState, flushOutbox, resetOutbox };
+  return { setOutbox, discardOutboxItems, persistOutboxState, flushOutbox, resetOutbox };
 };
