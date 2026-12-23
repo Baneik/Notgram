@@ -150,7 +150,7 @@ export interface TelegramTransport {
   getBotCommandSuggestions(chatId: string, query?: string, botUsername?: string, signal?: AbortSignal): Promise<BotCommandSuggestion[]>;
   getCallbackQueryAnswer(chatId: string, messageId: string, data: string): Promise<CallbackQueryAnswer>;
   getInlineQueryResults(chatId: string, botUsername: string, query: string, offset?: string, signal?: AbortSignal): Promise<InlineQueryResultPage>;
-  sendInlineQueryResultMessage(chatId: string, botUserId: string, queryId: string, resultId: string, replyToMessageId?: string, topicId?: string): Promise<void>;
+  sendInlineQueryResultMessage(chatId: string, botUserId: string, queryId: string, resultId: string, replyToMessageId?: string, topicId?: string, discussionThreadId?: string): Promise<void>;
   sendBotStartMessage(chatId: string, botUserId: string, parameter?: string): Promise<void>;
   getBlockedSenders(): Promise<BlockedSender[]>;
   setMessageSenderBlocked(senderId: string, kind: "user" | "chat", blocked: boolean): Promise<void>;

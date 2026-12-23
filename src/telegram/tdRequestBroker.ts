@@ -107,6 +107,7 @@ export class TdRequestBroker {
     replyQuote?: { text: string; position: number },
     disableNotification = false,
     accountId?: string,
+    discussionThreadId?: string,
   ) {
     const extra = crypto.randomUUID();
     const response = this.waitForResponse(extra, translate("附件上传未完成"), 120_000, this.onSendTimeout);
@@ -117,6 +118,7 @@ export class TdRequestBroker {
         accountId,
         chatId: numericId(chatId),
         topicId: topicId ? numericId(topicId) : undefined,
+        discussionThreadId: discussionThreadId ? numericId(discussionThreadId) : undefined,
         extra,
         files,
         caption: caption ? {

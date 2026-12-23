@@ -14,6 +14,18 @@ beforeEach(() => {
   isTauri.mockReturnValue(true);
 });
 
+it("stages a discussion attachment with separate thread and nested reply IDs", async () => {
+  isTauri.mockReturnValue(false);
+  invoke.mockResolvedValue(false);
+  await new TauriTelegramTransport().sendFiles({
+    chatId: "-99", discussionThreadId: "3145728", replyToMessageId: "4194304",
+    attachments: [{ kind: "document", file: new File(["file"], "reply.txt") }],
+  });
+  expect(invoke).toHaveBeenCalledWith("telegram_send_pasted_files", expect.objectContaining({
+    chatId: -99, topicId: undefined, discussionThreadId: 3145728, replyToMessageId: 4194304,
+  }));
+});
+
 it("shares staged draft bytes with uploads only for the same account", async () => {
   let activeAccountId = "first";
   const file = new File(["draft"], "note.txt", { type: "text/plain" });

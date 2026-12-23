@@ -1,12 +1,12 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
-import type { LoadedMessageThread, Message } from "../telegram/types";
+import { discussionHistoryKey } from "../telegram/conversationTarget";
+import type { LoadedMessageThread, Message, MessageThreadReference } from "../telegram/types";
 
 export interface DiscussionHistoryState {
   loading: boolean;
   error?: boolean;
   retryMore?: boolean;
-  replyChatId?: string;
-  replyMessageId?: string;
+  thread?: MessageThreadReference;
   nextFromMessageId?: string;
   hasMore: boolean;
 }
@@ -25,7 +25,7 @@ export function useChannelDiscussionHistory(loadPage: Loader, accountId?: string
     return () => { generation.current += 1; requests.current.clear(); };
   }, [accountId]);
   const load = useCallback((post: Message, more = false) => {
-    const key = `${post.chatId}:${post.id}`;
+    const key = discussionHistoryKey(post);
     const pending = requests.current.get(key);
     if (pending) return pending;
     const previous = statesRef.current[key];
@@ -40,15 +40,14 @@ export function useChannelDiscussionHistory(loadPage: Loader, accountId?: string
     const loading: DiscussionHistoryState = { ...previous, hasMore: previous?.hasMore ?? true, loading: true, error: false, retryMore: more };
     update(loading);
     const operation = Promise.resolve().then(() => loadPage(post.chatId, post.id, 100, before)).then(page => {
+      const thread = page ? { chatId: page.chatId, messageId: page.messageId } : previous?.thread;
       if (!page || page.error) {
-        update({ ...loading, loading: false, error: true,
-          replyChatId: page?.chatId ?? previous?.replyChatId,
-          replyMessageId: page?.messageId ?? previous?.replyMessageId });
+        update({ ...loading, loading: false, error: true, thread });
         return;
       }
       // Refreshing after a send must not discard the older-history cursor.
       const preserveCursor = !more && previous?.nextFromMessageId;
-      update({ loading: false, replyChatId: page.chatId, replyMessageId: page.messageId,
+      update({ loading: false, thread,
         nextFromMessageId: preserveCursor ? previous.nextFromMessageId : page.nextFromMessageId,
         hasMore: preserveCursor ? previous.hasMore : page.hasMore });
     }).catch(() => update({ ...loading, loading: false, error: true })).finally(() => {

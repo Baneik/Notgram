@@ -659,6 +659,7 @@ test("channel discussion actions use the linked group and preserve composer focu
   expect(sendCall?.args[0]).toBe("chat-release-discussion");
   expect(sendCall?.args[1]).toBe("discussion-action-incoming");
   expect(sendCall?.args[2]).toBe("带引用的讨论回复");
+  expect(sendCall?.args[5]).toMatchObject({ threadId: "discussion-root" });
   expect(sendCall?.args[4]).toMatchObject({
     text: "请看",
     position: 0,

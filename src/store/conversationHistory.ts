@@ -1,5 +1,6 @@
 import type { CachedHistoryContext, ChatHistoryPage, HistoryPageRequest, Message } from "../telegram/types";
 import { SyncRetryQueue } from "../telegram/syncRetryQueue";
+import { historyScopeKey } from "../telegram/conversationTarget";
 import { compareMessages, reachedCachedHistoryBoundary } from "./telegramStore.messages";
 
 // Entry and reconnect refresh the head; older repair requires reader input.
@@ -32,8 +33,7 @@ export interface ConversationHistoryState {
   recovery?: "refreshing" | "complete" | "paused" | "failed";
 }
 
-export const historyScopeKey = (chatId: string, topicId?: string) =>
-  topicId ? `${chatId}:topic:${topicId}` : chatId;
+export { historyScopeKey };
 
 export const projectHistoryWindow = (messages: Message[], view?: HistoryWindowView) => {
   if (!view) return messages;

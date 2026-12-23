@@ -26,6 +26,7 @@ import { MediaFileRestorer } from "./mediaFileRestorer";
 import { createMediaActions } from "./telegramStore.media";
 import { SyncRetryQueue } from "../telegram/syncRetryQueue";
 import { ConversationHistory } from "./conversationHistory";
+import { draftKeyFor, historyScopeKey, isTopicKeyForChat, migrateChatKey, parseConversationKey } from "../telegram/conversationTarget";
 import { yieldToBackground } from "../utils/yieldToBackground";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
@@ -171,8 +172,6 @@ const errorMessage = (error: unknown, fallback: string) => {
   return fallback;
 };
 
-const topicKey = (chatId: string, topicId?: string) => topicId ? `${chatId}:topic:${topicId}` : chatId;
-
 const diagnosticChatHash = (chatId: string) => {
   // FNV-1a keeps diagnostics correlatable without persisting a chat identifier.
   let hash = 2_166_136_261;
@@ -238,13 +237,6 @@ const migrateMessageChatId = (message: Message, fromChatId: string, toChatId: st
     forwardInfo,
   };
 };
-
-const migrateChatKey = (key: string, fromChatId: string, toChatId: string) =>
-  key === fromChatId
-    ? toChatId
-    : key.startsWith(`${fromChatId}:topic:`)
-      ? `${toChatId}${key.slice(fromChatId.length)}`
-      : key;
 
 const reloadCurrentApplication = () => {
   if (typeof window === "undefined") return;
@@ -316,6 +308,13 @@ export const createTelegramStore = (
     const storedMessage = (chatId: string, messageId: string) => {
       const message = findIndexedMessage(get().messages.get(chatId) ?? [], messageId);
       return message?.chatId === chatId && !message.isRemoving ? message : undefined;
+    };
+    const discussionContext = (chatId: string, replyId: string, threadId?: string) => {
+      const reply = storedMessage(chatId, replyId);
+      // Older cached comments used topicId for the thread root.
+      const root = reply?.messageThreadId ?? reply?.topicId;
+      if (threadId && root && root !== threadId) return undefined;
+      return { chatId, discussionThreadId: threadId ?? root ?? replyId, clearDraft: false };
     };
     const actionMessage = (chatId: string, messageId: string) => {
       const message = storedMessage(chatId, messageId);
@@ -1045,7 +1044,7 @@ export const createTelegramStore = (
         const providers = [...retentionViewports.get(chatId) ?? []];
         const viewports = providers.map(provider => provider());
         const pending = histories.get(chatId)?.loading || [...topicHistories].some(([key, state]) =>
-          key.startsWith(`${chatId}:topic:`) && state.loading);
+          isTopicKeyForChat(key, chatId) && state.loading);
         if (pending) continue;
         const ids = new Set(history.protectedIds(chatId));
         for (const item of current.outbox) {
@@ -1061,7 +1060,7 @@ export const createTelegramStore = (
         if (!removed.length) continue;
         const anchor = viewports.find(viewport => !viewport.following)?.anchorId;
         for (const patch of history.retain(chatId, items, kept, anchor)) {
-          if (patch.topicId) topicHistories.set(topicKey(chatId, patch.topicId), patch.state);
+          if (patch.topicId) topicHistories.set(historyScopeKey(chatId, patch.topicId), patch.state);
           else histories.set(chatId, patch.state);
         }
         messages.set(chatId, kept);
@@ -1076,7 +1075,7 @@ export const createTelegramStore = (
           retentionViewports.has(chatId) ||
           protectedChats.has(chatId) ||
           histories.get(chatId)?.loading ||
-          [...topicHistories].some(([key, state]) => key.startsWith(`${chatId}:topic:`) && state.loading)
+          [...topicHistories].some(([key, state]) => isTopicKeyForChat(key, chatId) && state.loading)
         ) continue;
         const replyIds = new Set([...current.drafts.values()].filter(draft => draft.chatId === chatId && draft.replyToMessageId)
           .map(draft => draft.replyToMessageId!));
@@ -1087,7 +1086,7 @@ export const createTelegramStore = (
         const keptIds = new Set(kept.map(message => message.id));
         if (kept.length) messages.set(chatId, kept); else messages.delete(chatId);
         histories.delete(chatId); history.discard(chatId);
-        for (const key of topicHistories.keys()) if (key.startsWith(`${chatId}:topic:`)) topicHistories.delete(key);
+        for (const key of topicHistories.keys()) if (isTopicKeyForChat(key, chatId)) topicHistories.delete(key);
         evictions.push({ chatId, ids: items.filter(message => !keptIds.has(message.id)).map(message => message.id) });
         transport.discardChatHistoryCache?.(chatId, [...keptIds]);
       }
@@ -1169,14 +1168,19 @@ export const createTelegramStore = (
       isReady: () => get().authorization.kind === "ready",
       getDrafts: () => get().drafts,
       setDrafts: (drafts) => set({ drafts }),
-      sendDraft: (draftKey, draft) => transport.setChatDraft({
-        chatId: draft?.chatId ?? draftKey.split(":topic:")[0],
-        topicId: draft?.topicId ?? draftKey.split(":topic:")[1],
-        text: draft?.text ?? "",
-        entities: draft?.entities,
-        replyToMessageId: draft?.replyToMessageId,
-        replyQuote: draft?.replyQuote,
-      }),
+      sendDraft: async (draftKey, draft) => {
+        // A clear has no draft payload. Its original key still owns the request.
+        const target = parseConversationKey(draftKey);
+        if (target.kind === "discussion") return;
+        await transport.setChatDraft({
+          chatId: target.chatId,
+          topicId: target.topicId,
+          text: draft?.text ?? "",
+          entities: draft?.entities,
+          replyToMessageId: draft?.replyToMessageId,
+          replyQuote: draft?.replyQuote,
+        });
+      },
       reportError: (operationError) => set({ operationError }),
       scheduleCacheWrite,
       discardLocalAttachments: discardLocalAttachmentDraft,
@@ -1330,7 +1334,9 @@ export const createTelegramStore = (
     };
 
     const hydrateCachedSnapshot = (persistedSnapshot?: CachedTelegramSnapshot, localState?: ReturnType<typeof migrateLocalUnsentState>) => {
-      const migration = migrateCachedSnapshot(persistedSnapshot);
+      const migration = persistedSnapshot?.accountId && persistedSnapshot.accountId !== get().activeAccountId
+        ? { health: "invalid" as const, snapshot: undefined }
+        : migrateCachedSnapshot(persistedSnapshot);
       const snapshot = localState ? {
         ...(migration.snapshot ?? { version: 4 as const, users: [], folders: [], chats: [], messages: [] }),
         ...localState,
@@ -1341,7 +1347,7 @@ export const createTelegramStore = (
       }
       const current = get();
       profileController.hydrateCachedProfiles(snapshot.profiles ?? []);
-      if (!snapshot.accountId || snapshot.accountId === current.activeAccountId) emojiPickerController.hydrate(snapshot);
+      emojiPickerController.hydrate(snapshot);
       const chats = new Map(snapshot.chats.map((chat) => [chat.id, chat]));
       for (const chat of snapshot.chats) if (!current.chats.has(chat.id)) cachedChatIds.add(chat.id);
       const users = new Map(snapshot.users.map((user) => [user.id, user]));
@@ -1355,7 +1361,7 @@ export const createTelegramStore = (
         ...snapshot.messages,
         ...(snapshot.locallyDeletedMessages ?? []),
       ].filter(acceptsMessage));
-      const drafts = new Map((snapshot.drafts ?? []).map((draft) => [draft.localKey ?? topicKey(draft.chatId, draft.topicId), draft]));
+      const drafts = new Map((snapshot.drafts ?? []).map((draft) => [draftKeyFor(draft), draft]));
       const localAttachmentDrafts = new Map(
         (snapshot.localAttachmentDrafts ?? []).map((draft) => [draft.draftKey, draft]),
       );
@@ -1462,7 +1468,7 @@ export const createTelegramStore = (
       online: () => get().authorization.kind === "ready" && get().connectionStatus === "online",
       active: (chatId, topicId) => get().activeChatId === chatId && get().activeTopicId === topicId,
       messages: (chatId, topicId) => (get().messages.get(chatId) ?? []).filter(message => !topicId || message.topicId === topicId),
-      state: (chatId, topicId) => topicId ? get().topicHistories.get(topicKey(chatId, topicId)) : get().histories.get(chatId),
+      state: (chatId, topicId) => topicId ? get().topicHistories.get(historyScopeKey(chatId, topicId)) : get().histories.get(chatId),
       request: (chatId, topicId, request) => {
         const traceId = request.purpose === "refresh" && !(get().messages.get(chatId)?.length)
           ? getActiveConversationTraceId() : undefined;
@@ -1481,7 +1487,7 @@ export const createTelegramStore = (
       },
       publish: (chatId, topicId, state, page) => {
         const histories = new Map(topicId ? get().topicHistories : get().histories);
-        histories.set(topicKey(chatId, topicId), state);
+        histories.set(historyScopeKey(chatId, topicId), state);
         const merged = mergeHistoryPage(page?.messages ?? []);
         set({ ...(topicId ? { topicHistories: histories } : { histories }),
           messages: merged.messages, removingMessages: merged.removingMessages,
@@ -2616,12 +2622,8 @@ export const createTelegramStore = (
       }
 
       if (event.type === "chat.draftChanged") {
-        if (event.topicId || event.draft?.topicId) {
-          const key = topicKey(event.chatId, event.topicId ?? event.draft?.topicId);
-          draftSync.acceptServerDraft(key, event.draft);
-          return;
-        }
-        draftSync.acceptServerDraft(event.chatId, event.draft);
+        const key = historyScopeKey(event.chatId, event.topicId ?? event.draft?.topicId);
+        draftSync.acceptServerDraft(key, event.draft);
         return;
       }
 
@@ -2909,14 +2911,14 @@ export const createTelegramStore = (
       set,
       flushCachedSnapshot,
       flushLocalState: flushUnsentState,
-      topicKey,
+      topicKey: historyScopeKey,
       onError: errorMessage,
     });
     const forumController = createForumController({
       transport,
       get,
       set,
-      topicKey,
+      topicKey: historyScopeKey,
       onError: errorMessage,
       captureDraftRevision: () => draftSync.captureRevision(),
       acceptTopicDraft: (key, draft, revision) => { draftSync.acceptServerDraft(key, draft, revision, true); },
@@ -3032,7 +3034,7 @@ export const createTelegramStore = (
       canWarm: () => pickerWarmingEnabled,
     });
     const sendEmojiAsset = (method: "sendSticker" | "sendAnimation"): TelegramState["sendSticker"] =>
-      async (asset, replyToMessageId, replyQuote, preferredChatId, disableNotification) => {
+      async (asset, replyToMessageId, replyQuote, preferredChatId, disableNotification, discussionThreadId) => {
         const isCurrent = beginTransfer();
         const chatId = preferredChatId ?? get().activeChatId;
         if (!chatId || !isCurrent) return false;
@@ -3042,8 +3044,9 @@ export const createTelegramStore = (
           return false;
         }
         const localOnlyReply = replyToMessageId && storedMessage(chatId, replyToMessageId)?.isLocallyDeleted;
-        const input = { chatId, topicId: get().activeChatId === chatId ? get().activeTopicId : undefined,
-          asset, replyToMessageId: localOnlyReply ? undefined : replyToMessageId,
+        const input = { chatId, discussionThreadId,
+          topicId: !discussionThreadId && get().activeChatId === chatId ? get().activeTopicId : undefined,
+          asset, replyToMessageId: localOnlyReply ? discussionThreadId : replyToMessageId ?? discussionThreadId,
           replyQuote: !localOnlyReply && replyToMessageId ? replyQuote : undefined, disableNotification };
         if (queueEmojiAsset(input)) return true;
         const pending = pendingSends.beginEmoji(input);
@@ -3213,7 +3216,7 @@ export const createTelegramStore = (
           const folders = snapshot.folders;
           const messages = messageMapFrom(snapshot.messages.filter(message =>
             acceptsMessage(message) && !incomingAlbums.capture(message)));
-          const drafts = new Map((snapshot.drafts ?? []).map((draft) => [draft.localKey ?? topicKey(draft.chatId, draft.topicId), draft]));
+          const drafts = new Map((snapshot.drafts ?? []).map((draft) => [draftKeyFor(draft), draft]));
           const current = get();
           for (const [id, chat] of current.chats) chats.set(id, chat);
           for (const chat of chats.values()) if (!transport.usesLocalReadState?.(chat.id)) forumUnreadState.seedChat(chat);
@@ -3558,7 +3561,7 @@ export const createTelegramStore = (
         const previousChatId = get().activeChatId;
         const previousTopicId = get().activeTopicId;
         if (previousChatId && previousChatId !== chatId) {
-          void draftSync.flush(topicKey(previousChatId, previousTopicId));
+          void draftSync.flush(historyScopeKey(previousChatId, previousTopicId));
         }
         const targetChat = get().chats.get(chatId);
         const restoredTopicId = targetChat?.isForum
@@ -3599,7 +3602,7 @@ export const createTelegramStore = (
         if (!chatId || !get().chats.get(chatId)?.isForum) return;
         const previousTopicId = get().activeTopicId;
         if (topicId === FORUM_ALL_TOPIC_ID) topicId = undefined;
-        if (previousTopicId && previousTopicId !== topicId) void draftSync.flush(topicKey(chatId, previousTopicId));
+        if (previousTopicId && previousTopicId !== topicId) void draftSync.flush(historyScopeKey(chatId, previousTopicId));
         if (previousTopicId !== topicId) advanceConversationGeneration();
         const lastForumTopicIds = touchForumTopic(chatId, topicId ?? FORUM_ALL_TOPIC_ID);
         set({ activeTopicId: topicId, lastForumTopicIds });
@@ -3625,10 +3628,10 @@ export const createTelegramStore = (
             messageId: message.id, immediate: true, permanent: true, source: "local" });
         }
         const drafts = new Map(get().drafts);
-        draftSync.discard(topicKey(chatId, topicId));
-        drafts.delete(topicKey(chatId, topicId));
+        draftSync.discard(historyScopeKey(chatId, topicId));
+        drafts.delete(historyScopeKey(chatId, topicId));
         const topicHistories = new Map(get().topicHistories);
-        topicHistories.delete(topicKey(chatId, topicId));
+        topicHistories.delete(historyScopeKey(chatId, topicId));
         set({ drafts, topicHistories });
         if (get().activeChatId === chatId && (wasActive || get().activeTopicId === topicId || !get().activeTopicId)) {
           get().selectForumTopic();
@@ -4102,8 +4105,8 @@ export const createTelegramStore = (
             ? get().messages.get(chatId)?.find(message => message.id === messageId)?.discussionThread
             : undefined;
           const thread = reference ? { ...reference, messages: [] } : await transport.getMessageThread(chatId, messageId);
-          if (generation !== accountGeneration) return undefined;
-          if (!thread) return { chatId, messageId, messages: [], hasMore: false };
+          // A returned page also authorizes replies to its chat and root.
+          if (generation !== accountGeneration || !thread) return undefined;
           let page: import("../telegram/types").MessageThreadHistoryPage;
           let historyError = false;
           try {
@@ -4146,24 +4149,21 @@ export const createTelegramStore = (
           const message = error instanceof Error ? error.message : String(error);
           if (/message has no (thread|comments)|can't get message thread/i.test(message)) {
             set({ operationError: undefined });
-            return { chatId, messageId, messages: [], hasMore: false };
+            return undefined;
           }
           set({ operationError: errorMessage(error, translate("无法加载帖子留言")) });
           return undefined;
         }
       },
-      sendMessageToThread: (chatId, replyToMessageId, text, entities, replyQuote, options) =>
-        get().sendMessage(text, replyToMessageId, replyQuote, entities, options?.disableNotification, {
-          chatId,
-          discussionThreadId: options?.threadId ?? get().messages.get(chatId)?.find(message => message.id === replyToMessageId)?.messageThreadId ?? get().messages.get(chatId)?.find(message => message.id === replyToMessageId)?.topicId ?? replyToMessageId,
-          clearDraft: false,
-        }),
-      sendFilesToThread: (chatId, replyToMessageId, attachments, caption, captionEntities, replyQuote, options) =>
-        get().sendFiles(attachments, caption, captionEntities, replyToMessageId, replyQuote, options?.disableNotification, {
-          chatId,
-          discussionThreadId: options?.threadId ?? get().messages.get(chatId)?.find(message => message.id === replyToMessageId)?.messageThreadId ?? get().messages.get(chatId)?.find(message => message.id === replyToMessageId)?.topicId ?? replyToMessageId,
-          clearDraft: false,
-        }),
+      sendMessageToThread: async (chatId, replyId, text, entities, quote, options) => {
+        const context = discussionContext(chatId, replyId, options?.threadId);
+        return context ? get().sendMessage(text, replyId, quote, entities, options?.disableNotification, context) : false;
+      },
+      sendFilesToThread: async (chatId, replyId, files, caption, entities, quote, options) => {
+        const context = discussionContext(chatId, replyId, options?.threadId);
+        return context ? get().sendFiles(files, caption, entities, replyId, quote, options?.disableNotification,
+          { ...context, draftKey: options?.draftKey }) : false;
+      },
       markActiveChatRead: async () => {
         const chatId = get().activeChatId;
         if (chatId) await markActiveConversationRead(chatId);
@@ -4774,10 +4774,8 @@ export const createTelegramStore = (
         } catch { return undefined; }
       },
 
-      sendInlineQueryResultMessage: (chatId, botUserId, queryId, resultId, replyToMessageId, topicId) =>
-        sendBotAction(chatId, () => transport.sendInlineQueryResultMessage(
-          chatId, botUserId, queryId, resultId, replyToMessageId, topicId,
-        ), translate("无法发送 Inline 结果")),
+      sendInlineQueryResultMessage: (chatId, ...args) =>
+        sendBotAction(chatId, () => transport.sendInlineQueryResultMessage(chatId, ...args), translate("无法发送 Inline 结果")),
 
       sendBotStartMessage: (chatId, botUserId, parameter = "") =>
         sendBotAction(chatId, () => transport.sendBotStartMessage(chatId, botUserId, parameter), translate("无法启动机器人")),
@@ -5083,7 +5081,7 @@ export const createTelegramStore = (
         const topicId = context ? context.topicId : get().activeChatId === chatId ? get().activeTopicId : undefined;
         if (topicId && get().chats.get(chatId)?.isForum &&
           !get().forumTopics.get(chatId)?.some(topic => topic.id === topicId)) return;
-        const key = topicKey(chatId, topicId);
+        const key = historyScopeKey(chatId, topicId);
         const current = get().drafts.get(key);
         const next: ChatDraft = {
           chatId,
@@ -5140,7 +5138,10 @@ export const createTelegramStore = (
       },
 
       saveLocalAttachmentDraft: async (draftKey, chatId, attachments, options) => {
-        if (!get().chats.has(chatId) || attachments.length === 0) return false;
+        if (!attachments.length) return false;
+        // A linked group may have history without appearing in the chat list.
+        if (!get().chats.has(chatId) &&
+          (parseConversationKey(draftKey).kind !== "discussion" || !get().messages.has(chatId))) return false;
         const accountId = get().activeAccountId;
         const generation = (localAttachmentDraftGenerations.get(draftKey) ?? 0) + 1;
         localAttachmentDraftGenerations.set(draftKey, generation);
@@ -5231,10 +5232,11 @@ export const createTelegramStore = (
         const signal = messageActions.signal;
         const chatId = context?.chatId ?? get().activeChatId;
         const topicId = context ? context.topicId : get().activeTopicId;
-        const clearDraft = context?.clearDraft !== false;
+        const clearDraft = !context?.discussionThreadId && context?.clearDraft !== false;
         const formatted = trimComposerFormattedText(text, entities ?? []);
         const normalizedText = formatted.text;
         if (!chatId || !normalizedText) return false;
+        const target = { chatId, topicId, discussionThreadId: context?.discussionThreadId };
         if (!context?.discussionThreadId && get().chats.get(chatId)?.kind === "group" &&
           (get().chats.get(chatId)?.isMember === false || get().chats.get(chatId)?.canSendMessages === false)) {
           set({ operationError: translate("当前会话不允许发送消息") });
@@ -5244,7 +5246,7 @@ export const createTelegramStore = (
           set({ operationError: translate("当前账号没有在此频道发布消息的权限") });
           return false;
         }
-        const draftKey = topicKey(chatId, topicId);
+        const draftKey = historyScopeKey(chatId, topicId);
         const previousDraft = clearDraft ? get().drafts.get(draftKey) : undefined;
         const queueMessage = async (retry?: RetryableSendError) => {
           if (!isCurrent()) return false;
@@ -5254,9 +5256,7 @@ export const createTelegramStore = (
           const canClearDraft = clearDraft && draftSignature(previousDrafts.get(draftKey)) === draftSignature(previousDraft);
           const item: QueuedOutgoingMessage = {
             id: globalThis.crypto.randomUUID(),
-            chatId,
-            topicId,
-            discussionThreadId: context?.discussionThreadId,
+            ...target,
             ...(clearDraft ? {} : { clearDraft: false }),
             text: normalizedText,
             ...(formatted.entities.length ? { entities: formatted.entities } : {}),
@@ -5304,7 +5304,7 @@ export const createTelegramStore = (
           }
         };
         if (!connectionPresentation(get().connectionStatus).operational) return queueMessage();
-        const pending = pendingSends.begin(chatId, context?.discussionThreadId ?? topicId,
+        const pending = pendingSends.begin(target,
           [{ content: { kind: "text", text: normalizedText, entities: formatted.entities } }], replyToMessageId, replyQuote);
         let clearGeneration: number | undefined;
         try {
@@ -5315,8 +5315,7 @@ export const createTelegramStore = (
           await transport.sendMessage({
             signal,
             sendingId: pending.sendingId,
-            chatId,
-            topicId,
+            ...target,
             text: normalizedText,
             entities: formatted.entities,
             replyToMessageId,
@@ -5580,6 +5579,7 @@ export const createTelegramStore = (
         const chatId = context?.chatId ?? get().activeChatId;
         const topicId = context ? context.topicId : get().activeTopicId;
         if (!chatId || attachments.length === 0) return false;
+        const target = { chatId, topicId, discussionThreadId: context?.discussionThreadId };
         if (!context?.discussionThreadId && get().chats.get(chatId)?.kind === "group" &&
           (get().chats.get(chatId)?.isMember === false || get().chats.get(chatId)?.canSendMessages === false)) {
           set({ operationError: translate("当前会话不允许发送消息") });
@@ -5590,7 +5590,7 @@ export const createTelegramStore = (
           return false;
         }
         const formattedCaption = trimComposerFormattedText(caption ?? "", captionEntities ?? []);
-        const attachmentDraftKey = topicKey(chatId, topicId);
+        const attachmentDraftKey = context?.draftKey ?? historyScopeKey(chatId, topicId);
         const attachmentDraftGeneration = localAttachmentDraftGenerations.get(attachmentDraftKey);
         const clearSubmittedAttachmentDraft = () => {
           if (!context && isCurrent() &&
@@ -5610,16 +5610,17 @@ export const createTelegramStore = (
           try {
             const metadata = await describeOutgoingAttachments(id, remaining);
             if (!isCurrent()) return false;
-            await attachmentOutbox.put({ id, accountId, createdAt, attachments: remaining, metadata, recovery: { chatId, topicId, discussionThreadId: context?.discussionThreadId, replyToMessageId, replyQuote, caption: captionText } });
+            await attachmentOutbox.put({
+              id, accountId, createdAt, attachments: remaining, metadata,
+              recovery: { ...target, draftKey: context?.draftKey, replyToMessageId, replyQuote, caption: captionText },
+            });
             if (!isCurrent()) return false;
             pending.finish();
             const previousOutbox = get().outbox;
             const previousMessages = get().messages;
             const item: QueuedOutgoingMessage = {
               id,
-              chatId,
-              topicId,
-              discussionThreadId: context?.discussionThreadId,
+              ...target,
               text: captionText || metadata.map(({ name }) => name).join("、"),
               caption: captionText || undefined,
               ...(!captionConsumed && formattedCaption.entities.length ? { entities: formattedCaption.entities } : {}),
@@ -5651,7 +5652,7 @@ export const createTelegramStore = (
             return false;
           }
         };
-        const pending = pendingSends.beginFiles(chatId, context?.discussionThreadId ?? topicId,
+        const pending = pendingSends.beginFiles(target,
           attachments, formattedCaption.text || undefined, formattedCaption.entities, replyToMessageId, replyQuote);
         if (!connectionPresentation(get().connectionStatus).operational) {
           return queueFiles(attachments).finally(pending.finish);
@@ -5667,8 +5668,7 @@ export const createTelegramStore = (
           const sent = await transport.sendFiles({
             signal,
             sendingId: pending.sendingId,
-            chatId,
-            topicId,
+            ...target,
             attachments: inspected,
             caption: formattedCaption.text || undefined,
             captionEntities: formattedCaption.entities,

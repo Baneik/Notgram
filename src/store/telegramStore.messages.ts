@@ -1,4 +1,5 @@
 import type { Message } from "../telegram/types";
+import { discussionTarget, type DiscussionTarget } from "../telegram/conversationTarget";
 
 const numericMessageId = (messageId: string) => {
   if (!/^-?\d+$/.test(messageId)) return undefined;
@@ -208,67 +209,50 @@ export const messageMapFrom = (messages: Message[]) => {
   return result;
 };
 
-export interface ChannelDiscussionProjection {
+export interface ChannelDiscussionProjection extends DiscussionTarget {
   root?: Message;
   comments: Message[];
-  replyChatId?: string;
-  replyMessageId?: string;
   cached: boolean;
 }
 
 export const channelDiscussionProjection = (
   post: Message,
   messages: ReadonlyMap<string, Message[]>,
+  loadedThread?: Message["discussionThread"],
 ): ChannelDiscussionProjection => {
-  const reference = post.discussionThread;
+  const reference = post.discussionThread ?? loadedThread;
   const exactRoot = reference
     ? messages.get(reference.chatId)?.find((message) => message.id === reference.messageId)
     : undefined;
   const root = exactRoot ?? messages.get(post.chatId)?.find((message) =>
     message.id === post.id
   );
-  const replyChatId = reference?.chatId ?? root?.chatId;
-  const replyMessageId = reference?.messageId ?? root?.id;
+  const target = discussionTarget(post, reference);
+  const { replyChatId, replyMessageId } = target;
   const comments: Message[] = [];
 
-  const candidateChatIds = new Set(
-    [post.chatId, reference?.chatId].filter((chatId): chatId is string => Boolean(chatId)),
-  );
-  for (const candidateChatId of candidateChatIds) {
-    const chatMessages = messages.get(candidateChatId);
-    if (!chatMessages) continue;
-    for (const message of chatMessages) {
-      if (
-        message.isChannelPost ||
-        (message.chatId === post.chatId && message.id === post.id) ||
-        (root && message.chatId === root.chatId && message.id === root.id)
-      ) continue;
-      const reply = message.replyTo?.kind === "message" ? message.replyTo : undefined;
-      const belongsToResolvedThread = Boolean(
-        replyChatId && replyMessageId && message.chatId === replyChatId && (
-          // Non-forum comments carry the thread identity even when they reply
-          // to another comment or have no direct reply reference.
-          message.messageThreadId === replyMessageId || message.topicId === replyMessageId || (
-            reply?.messageId === replyMessageId &&
-            (!reply.chatId || reply.chatId === replyChatId)
-          )
-        ),
-      );
-      const origin = reply?.origin;
-      const isLegacyDirectReply = reply?.messageId === post.id && (
-        message.chatId === post.chatId ||
-        reply.chatId === post.chatId ||
-        (origin?.kind === "channel" && origin.chatId === post.chatId)
-      );
-      if (belongsToResolvedThread || isLegacyDirectReply) comments.push(message);
+  for (const message of messages.get(replyChatId) ?? []) {
+    if (message.chatId !== replyChatId || message.isChannelPost || message.id === replyMessageId ||
+      (message.chatId === post.chatId && message.id === post.id)) continue;
+    // An explicit thread wins over a direct reply whose ID also exists in another chat.
+    const threadId = message.messageThreadId ?? message.topicId;
+    if (threadId && replyMessageId) {
+      if (threadId === replyMessageId) comments.push(message);
+      continue;
     }
+    const reply = message.replyTo;
+    if (reply?.kind !== "message") continue;
+    const sourceChatId = reply.chatId ?? message.chatId;
+    const toRoot = replyMessageId && reply.messageId === replyMessageId && sourceChatId === replyChatId;
+    const toPost = reply.messageId === post.id && (sourceChatId === post.chatId ||
+      (reply.origin?.kind === "channel" && reply.origin.chatId === post.chatId));
+    if (toRoot || toPost) comments.push(message);
   }
 
   return {
     root,
     comments: upsertMessages([], comments),
-    replyChatId,
-    replyMessageId,
+    ...target,
     cached: Boolean((reference && exactRoot) || comments.length > 0),
   };
 };

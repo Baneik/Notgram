@@ -52,7 +52,7 @@ import {
   formattedTextObject,
   listObject,
   mapAuthorizationState,
-  forumTopicObject,
+  sendTopicObject,
   numericId,
   proxyValue,
 } from "./tdlibRequests";
@@ -1547,10 +1547,10 @@ export class TauriTelegramTransport implements TelegramTransport {
     return { botUserId: bot.userId, queryId: String(result.inline_query_id ?? ""), results: mapped, nextOffset, hasMore: Boolean(nextOffset) };
   }
 
-  async sendInlineQueryResultMessage(chatId: string, botUserId: string, queryId: string, resultId: string, replyToMessageId?: string, topicId?: string): Promise<void> {
+  async sendInlineQueryResultMessage(chatId: string, botUserId: string, queryId: string, resultId: string, replyToMessageId?: string, topicId?: string, discussionThreadId?: string): Promise<void> {
     void botUserId;
     const generation = this.sessionGeneration;
-    await this.request({ "@type": "sendInlineQueryResultMessage", chat_id: numericId(chatId), topic_id: forumTopicObject(topicId), reply_to: replyToMessageId ? { "@type": "inputMessageReplyToMessage", message_id: numericId(replyToMessageId), quote: null, checklist_task_id: 0 } : null, options: { "@type": "messageSendOptions", disable_notification: false, from_background: false, protect_content: false, update_order_of_installed_sticker_sets: false, scheduling_state: null, paid_message_star_count: 0 }, query_id: numericId(queryId), result_id: resultId, hide_via_bot: false });
+    await this.request({ "@type": "sendInlineQueryResultMessage", chat_id: numericId(chatId), topic_id: sendTopicObject(topicId, discussionThreadId), reply_to: replyToMessageId ? { "@type": "inputMessageReplyToMessage", message_id: numericId(replyToMessageId), quote: null, checklist_task_id: 0 } : null, options: { "@type": "messageSendOptions", disable_notification: false, from_background: false, protect_content: false, update_order_of_installed_sticker_sets: false, scheduling_state: null, paid_message_star_count: 0 }, query_id: numericId(queryId), result_id: resultId, hide_via_bot: false });
     this.assertSessionGeneration(generation);
   }
 
@@ -2624,10 +2624,11 @@ export class TauriTelegramTransport implements TelegramTransport {
     replyQuote?: { text: string; position: number },
     disableNotification = false,
     accountId?: string,
+    discussionThreadId?: string,
   ) {
     return this.requestBroker.requestPreparedPastedFiles(chatId, files, caption, (error) => {
       this.listener?.({ type: "sync.error", message: error.message, fatal: false });
-    }, topicId, captionEntities, replyToMessageId, replyQuote, disableNotification, accountId);
+    }, topicId, captionEntities, replyToMessageId, replyQuote, disableNotification, accountId, discussionThreadId);
   }
 
 

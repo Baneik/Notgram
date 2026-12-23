@@ -36,6 +36,22 @@ describe("Mock transport fixture contracts", () => {
       .toMatchObject({ messages: [root], hasMore: false });
   });
 
+  it("finds nested comments in thread history without overwriting the group draft", async () => {
+    const transport = new MockTelegramTransport();
+    const chatId = "chat-release";
+    const discussionThreadId = "release-post-1";
+    await transport.setChatDraft({ chatId, text: "unsent" });
+    const target = { chatId, discussionThreadId, replyToMessageId: "release-comment-1" };
+    await transport.sendMessage({ ...target, text: "nested", clearDraft: false });
+    await transport.sendFiles({ ...target, attachments: [{ kind: "document", file: new File(["x"], "reply.txt") }] });
+    const { messages } = await transport.getMessageThreadHistory(chatId, discussionThreadId);
+    const nested = messages.filter(message => message.replyTo?.kind === "message" && message.replyTo.messageId === target.replyToMessageId);
+    expect(nested).toHaveLength(2);
+    expect(nested.every(message => message.messageThreadId === discussionThreadId && !message.topicId)).toBe(true);
+    expect((await transport.connect(() => {})).drafts).toContainEqual(expect.objectContaining({ chatId, text: "unsent" }));
+    await transport.disconnect();
+  });
+
   describe("bot commands and inline queries", () => {
     it("keeps each result with its original chat and page, including after a sync reset", async () => {
       const transport = new MockTelegramTransport();

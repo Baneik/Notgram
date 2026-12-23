@@ -29,6 +29,7 @@ type PickerTab = "emoji" | "sticker" | "animation";
 
 interface EmojiPickerProps {
   chatId: string;
+  discussionThreadId?: string;
   replyToMessageId?: string;
   replyQuote?: MessageReplyQuote;
   disableNotification?: boolean;
@@ -131,6 +132,7 @@ function LazyEmojiAsset({
 
 export function EmojiPicker({
   chatId,
+  discussionThreadId,
   replyToMessageId,
   replyQuote,
   disableNotification = false,
@@ -291,8 +293,8 @@ export function EmojiPicker({
     setSendingAssetIds(new Set(pendingAssets));
     onBeforeAssetSend?.();
     const sent = asset.kind === "animation"
-      ? await sendAnimation(asset, replyToMessageId, replyQuote, chatId, disableNotification)
-      : await sendSticker(asset, replyToMessageId, replyQuote, chatId, disableNotification);
+      ? await sendAnimation(asset, replyToMessageId, replyQuote, chatId, disableNotification, discussionThreadId)
+      : await sendSticker(asset, replyToMessageId, replyQuote, chatId, disableNotification, discussionThreadId);
     pendingAssets.delete(asset.fileId);
     // An acknowledgement from a closed or replaced picker cannot clear a new
     // reply, dismiss another conversation's picker, or steal composer focus.
@@ -304,7 +306,7 @@ export function EmojiPicker({
       onAssetSent();
       restoreFocus();
     }
-  }, [chatId, disableNotification, onAssetSent, onBeforeAssetSend, onClose, onCaptureComposerFocus, pendingAssets, replyQuote, replyToMessageId, sendAnimation, sendSticker]);
+  }, [chatId, discussionThreadId, disableNotification, onAssetSent, onBeforeAssetSend, onClose, onCaptureComposerFocus, pendingAssets, replyQuote, replyToMessageId, sendAnimation, sendSticker]);
 
   const closeAndRestoreComposerFocus = () => {
     onClose();

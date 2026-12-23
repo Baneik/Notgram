@@ -1,6 +1,7 @@
 import { translate } from "../i18n";
 import type { ChatDraft } from "../telegram/types";
 import { hasChatDraftContent } from "../telegram/chatDraft";
+import { draftKeyFor, migrateChatKey } from "../telegram/conversationTarget";
 import { textEntitySignature } from "../utils/formattedText";
 
 export const DRAFT_SYNC_DELAY_MS = 450;
@@ -138,7 +139,7 @@ export class DraftSyncController {
   }
 
   replaceServerDrafts(incomingDrafts: ChatDraft[], chatIds: string[]) {
-    const incoming = new Map(incomingDrafts.map((draft) => [draft.chatId, draft]));
+    const incoming = new Map(incomingDrafts.map((draft) => [draftKeyFor(draft), draft]));
     for (const chatId of chatIds) {
       const current = this.dependencies.getDrafts().get(chatId);
       if (current?.pending) continue;
@@ -172,41 +173,25 @@ export class DraftSyncController {
 
   migrateChat(fromChatId: string, toChatId: string) {
     if (fromChatId === toChatId) return;
-    const migrateKey = (key: string) => key === fromChatId
-      ? toChatId
-      : key.startsWith(`${fromChatId}:topic:`)
-        ? `${toChatId}${key.slice(fromChatId.length)}`
-        : key;
-    const oldKey = fromChatId;
-    const newKey = toChatId;
-    const entry = this.syncs.get(oldKey);
-    if (entry) {
-      this.syncs.delete(oldKey);
-      const previous = this.syncs.get(newKey);
-      if (previous) clearDraftSyncTimers(previous);
-      clearDraftSyncTimers(entry);
-      if (entry.draft?.chatId === fromChatId) entry.draft = { ...entry.draft, chatId: toChatId };
-      this.syncs.set(newKey, entry);
-      if (!entry.sent) void this.perform(newKey, entry.generation);
-    }
-    const chain = this.requestChains.get(oldKey);
-    if (chain) {
-      this.requestChains.delete(oldKey);
-      this.requestChains.set(newKey, chain);
-    }
-    for (const [key, value] of [...this.syncs]) {
-      const migratedKey = migrateKey(key);
-      if (migratedKey === key) continue;
-      this.syncs.delete(key);
-      if (this.syncs.has(migratedKey)) clearDraftSyncTimers(this.syncs.get(migratedKey)!);
-      if (value.draft?.chatId === fromChatId) value.draft = { ...value.draft, chatId: toChatId };
-      this.syncs.set(migratedKey, value);
-    }
+    const migrateKey = (key: string) => migrateChatKey(key, fromChatId, toChatId);
     for (const [key, chainValue] of [...this.requestChains]) {
       const migratedKey = migrateKey(key);
       if (migratedKey === key) continue;
       this.requestChains.delete(key);
       this.requestChains.set(migratedKey, chainValue);
+    }
+    for (const [key, entry] of [...this.syncs]) {
+      const migratedKey = migrateKey(key);
+      if (migratedKey === key) continue;
+      this.syncs.delete(key);
+      const previous = this.syncs.get(migratedKey);
+      if (previous) clearDraftSyncTimers(previous);
+      // Both delayed writes and acknowledgement timers close over the old key.
+      clearDraftSyncTimers(entry);
+      if (entry.draft?.chatId === fromChatId) entry.draft = { ...entry.draft, chatId: toChatId };
+      this.syncs.set(migratedKey, entry);
+      if (entry.sent) this.markAwaitingAck(migratedKey, entry.generation);
+      else void this.perform(migratedKey, entry.generation);
     }
     for (const [key, revision] of [...this.localRevisions]) {
       const migratedKey = migrateKey(key);

@@ -1,13 +1,42 @@
 import { describe, expect, it, vi } from "vitest";
-import { createTelegramStore } from "./telegramStore";
+import { createTelegramStore, telegramStore } from "./telegramStore";
 import { MockTelegramTransport } from "../telegram/mockTransport";
 import type { Message } from "../telegram/types";
 import { channelDiscussionProjection } from "./telegramStore.messages";
 import { attachmentOutbox } from "./attachmentOutbox";
+import { restoreAttachmentBatch } from "./attachmentRecovery";
 import { cachedSnapshotFrom, migrateCachedSnapshot } from "./telegramStore.cache";
 import { mapTdMessage } from "../telegram/tdlibMapper";
 
 describe("channel discussion history", () => {
+  it("sends text and files to the linked root while replying to a nested comment with a reused ID", async () => {
+    const transport = new MockTelegramTransport();
+    const store = createTelegramStore(transport);
+    await store.getState().initialize();
+    const comment: Message = {
+      id: "42", chatId: "group", messageThreadId: "900", senderId: "sender", outgoing: false,
+      sentAt: new Date().toISOString(), delivery: "read", content: { kind: "text", text: "nested" },
+    };
+    store.setState({ messages: new Map([
+      ["channel", [{ ...comment, chatId: "channel", messageThreadId: "other" }]],
+      ["group", [comment]],
+    ]) });
+    const text = vi.spyOn(transport, "sendMessage").mockResolvedValue(undefined);
+    const files = vi.spyOn(transport, "sendFiles").mockResolvedValue(true);
+    try {
+      expect(await store.getState().sendMessageToThread("group", "42", "wrong thread",
+        undefined, undefined, { threadId: "other" })).toBe(false);
+      expect(text).not.toHaveBeenCalled();
+      expect(await store.getState().sendMessageToThread("group", "42", "reply")).toBe(true);
+      expect(await store.getState().sendFilesToThread("group", "42",
+        [{ kind: "document", file: new File(["x"], "reply.txt") }])).toBe(true);
+      for (const request of [text.mock.calls[0][0], files.mock.calls[0][0]]) {
+        expect(request).toMatchObject({ chatId: "group", discussionThreadId: "900", replyToMessageId: "42" });
+        expect(request.topicId).toBeUndefined();
+      }
+    } finally { await transport.disconnect(); }
+  });
+
   it.each([false, true])("shows all six TDLib thread comments after loading and cache restoration (nested replies: %s)", async (nested) => {
     const transport = new MockTelegramTransport();
     const store = createTelegramStore(transport);
@@ -50,18 +79,42 @@ describe("channel discussion history", () => {
     } finally { transport.disconnect(); }
   });
 
+  it("keeps a post key while resolving the group and excludes same-ID replies from unrelated threads", () => {
+    const post: Message = {
+      id: "42", chatId: "channel", isChannelPost: true, senderId: "channel", outgoing: false,
+      sentAt: new Date().toISOString(), delivery: "read", content: { kind: "text", text: "post" },
+    };
+    const comment: Message = { ...post, isChannelPost: false, chatId: "group", messageThreadId: "900",
+      replyTo: { kind: "message", chatId: "group", messageId: "900" } };
+    const messages = new Map([
+      ["channel", [post, { ...comment, id: "other", chatId: "channel",
+        replyTo: { kind: "message" as const, chatId: "elsewhere", messageId: post.id } }]],
+      ["group", [comment, { ...comment, id: "old", messageThreadId: "901" }]],
+    ]);
+    const before = channelDiscussionProjection(post, messages);
+    expect(before.draftKey).toBe("channel:discussion:42");
+    expect(before.replyMessageId).toBeUndefined();
+    expect(before.comments).toEqual([]);
+    const resolved = channelDiscussionProjection(post, messages, { chatId: "group", messageId: "900" });
+    expect(resolved).toMatchObject({
+      draftKey: before.draftKey, replyChatId: "group", replyMessageId: "900", comments: [comment],
+    });
+  });
+
   it("restores separate local drafts for two posts sharing a discussion group", async () => {
     const transport = new MockTelegramTransport();
     const store = createTelegramStore(transport);
     await store.getState().initialize();
-    store.getState().updateThreadDraft("channel:discussion:post-1", "chat-product", "first post draft");
-    store.getState().updateThreadDraft("channel:discussion:post-2", "chat-product", "second post draft");
+    store.getState().updateThreadDraft("channel:discussion:post-1", "chat-product", "first post draft", "first");
+    store.getState().updateThreadDraft("channel:discussion:post-2", "chat-product", "second post draft", "second");
     const snapshot = cachedSnapshotFrom(store.getState());
     const restoredTransport = new MockTelegramTransport({ cachedSnapshot: snapshot });
     const restored = createTelegramStore(restoredTransport);
     await restored.getState().initialize();
-    expect(restored.getState().drafts.get("channel:discussion:post-1")?.text).toBe("first post draft");
-    expect(restored.getState().drafts.get("channel:discussion:post-2")?.text).toBe("second post draft");
+    expect(restored.getState().drafts.get("channel:discussion:post-1"))
+      .toMatchObject({ text: "first post draft", replyToMessageId: "first" });
+    expect(restored.getState().drafts.get("channel:discussion:post-2"))
+      .toMatchObject({ text: "second post draft", replyToMessageId: "second" });
     transport.disconnect();
     restoredTransport.disconnect();
   });
@@ -83,16 +136,62 @@ describe("channel discussion history", () => {
     const put = vi.spyOn(attachmentOutbox, "put").mockResolvedValue(undefined);
     try {
       expect(await store.getState().sendMessageToThread(comment.chatId, comment.id, "offline nested reply", undefined, undefined, { disableNotification: true })).toBe(true);
+      const draftKey = "chat-release:discussion:release-post-1";
       expect(await store.getState().sendFilesToThread(comment.chatId, comment.id,
-        [{ kind: "document", file: new File(["file"], "reply.txt") }], "attachment caption", undefined, undefined, { threadId: "root" })).toBe(true);
+        [{ kind: "document", file: new File(["file"], "reply.txt") }], "attachment caption", undefined, undefined, { threadId: "root", draftKey })).toBe(true);
+      expect(put.mock.calls[0][0].recovery).toMatchObject({ draftKey, chatId: comment.chatId, discussionThreadId: "root" });
       const projection = channelDiscussionProjection(post, store.getState().messages);
-      expect(projection.comments.filter(message => message.id.startsWith("outbox:"))).toHaveLength(2);
+      const queued = projection.comments.filter(message => message.id.startsWith("outbox:"));
+      expect(queued).toHaveLength(2);
+      expect(queued.every(message => message.messageThreadId === "root" && !message.topicId)).toBe(true);
       expect(store.getState().drafts.get(comment.chatId)).toEqual(groupDraft);
       expect(store.getState().outbox[0]).toMatchObject({ discussionThreadId: "root", replyToMessageId: "comment", clearDraft: false, disableNotification: true });
       const snapshot = migrateCachedSnapshot(saved.mock.calls.at(-1)![0]).snapshot!;
       expect(snapshot.outbox?.every(item => item.discussionThreadId === "root")).toBe(true);
       expect(snapshot.outbox?.[0].clearDraft).toBe(false);
     } finally { put.mockRestore(); transport.disconnect(); }
+  });
+
+  it("restores an older attachment batch by linked root without replacing the ordinary group caption", async () => {
+    const transport = new MockTelegramTransport();
+    const store = createTelegramStore(transport);
+    await store.getState().initialize();
+    const chatId = "linked-group";
+    const { activeAccountId: accountId } = store.getState();
+    const post: Message = {
+      id: "post", chatId: "channel", isChannelPost: true, senderId: "channel", outgoing: false,
+      sentAt: new Date().toISOString(), delivery: "read", content: { kind: "text", text: "post" },
+      discussionThread: { chatId, messageId: "root" },
+    };
+    const getState = vi.spyOn(telegramStore, "getState").mockImplementation(store.getState);
+    const list = vi.spyOn(attachmentOutbox, "list").mockResolvedValue([{
+      version: 1, id: "batch", accountId, metadata: [], bytes: 1, referenced: false,
+      createdAt: post.sentAt, recovery: { chatId, discussionThreadId: "root", caption: "caption" },
+    }]);
+    const get = vi.spyOn(attachmentOutbox, "get").mockResolvedValue({
+      attachments: [{ kind: "document", file: new File(["file"], "reply.txt") }], metadata: [],
+    });
+    const put = vi.spyOn(attachmentOutbox, "put").mockResolvedValue(undefined);
+    try {
+      const root = { ...post, chatId, id: "root", isChannelPost: false, discussionThread: undefined };
+      store.setState({
+        drafts: new Map([[chatId, { chatId, text: "group", updatedAt: post.sentAt }]]),
+        messages: new Map([[chatId, [root]]]),
+      });
+      await expect(restoreAttachmentBatch(accountId, "batch")).rejects.toThrow();
+      expect(put).not.toHaveBeenCalled();
+      store.setState({ messages: new Map([[post.chatId, [post]], [chatId, [root]]]) });
+      await restoreAttachmentBatch(accountId, "batch");
+      expect(store.getState().localAttachmentDrafts.get("channel:discussion:post")?.chatId).toBe(chatId);
+      expect(store.getState().drafts.get("channel:discussion:post")?.text).toBe("caption");
+      expect(store.getState().drafts.get(chatId)?.text).toBe("group");
+    } finally {
+      getState.mockRestore();
+      list.mockRestore();
+      get.mockRestore();
+      put.mockRestore();
+      await transport.disconnect();
+    }
   });
 
   it("does not report an unaccepted discussion attachment as sent", async () => {
@@ -145,6 +244,22 @@ describe("channel discussion history", () => {
     expect(store.getState().messages.get(root.chatId)).toHaveLength(40);
     expect(read).not.toHaveBeenCalledWith(root.chatId);
     transport.disconnect();
+  });
+
+  it("does not use the channel post as a reply target when thread resolution fails", async () => {
+    const transport = new MockTelegramTransport();
+    const store = createTelegramStore(transport);
+    await store.getState().initialize();
+    const history = vi.spyOn(transport, "getMessageThreadHistory");
+    vi.spyOn(transport, "getMessageThread")
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("Message has no thread"));
+    try {
+      const load = () => store.getState().loadMessageThreadHistory("chat-release", "release-post-1");
+      expect(await load()).toBeUndefined();
+      expect(await load()).toBeUndefined();
+      expect(history).not.toHaveBeenCalled();
+    } finally { await transport.disconnect(); }
   });
 
   it("reports a failed history page while retaining its resolved root for retry", async () => {

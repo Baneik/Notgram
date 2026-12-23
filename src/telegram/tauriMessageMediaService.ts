@@ -33,6 +33,7 @@ import {
 import {
   formattedTextObject,
   forumTopicObject,
+  sendTopicObject,
   inputMessageText,
   messageSendOptions,
   numericId,
@@ -237,6 +238,7 @@ export interface TauriMessageMediaServiceContext {
     replyQuote?: { text: string; position: number },
     disableNotification?: boolean,
     accountId?: string,
+    discussionThreadId?: string,
   ) => Promise<boolean>;
 }
 
@@ -687,7 +689,7 @@ export class TauriMessageMediaService {
     const response = await this.context.request({
       "@type": "sendMessage",
       chat_id: numericId(input.chatId),
-      topic_id: forumTopicObject(input.topicId),
+      topic_id: sendTopicObject(input.topicId, input.discussionThreadId),
       reply_to: inputMessageReplyTarget(input.replyToMessageId, input.replyQuote),
       options: messageSendOptions(input.disableNotification, input.sendingId),
       reply_markup: null,
@@ -713,7 +715,7 @@ export class TauriMessageMediaService {
     const response = await this.context.request({
       "@type": "sendMessage",
       chat_id: numericId(input.chatId),
-      topic_id: forumTopicObject(input.topicId),
+      topic_id: sendTopicObject(input.topicId, input.discussionThreadId),
       reply_to: inputMessageReplyTarget(input.replyToMessageId, input.replyQuote),
       options: messageSendOptions(input.disableNotification, input.sendingId),
       reply_markup: null,
@@ -750,7 +752,7 @@ export class TauriMessageMediaService {
     const response = await this.context.request({
       "@type": "sendMessage",
       chat_id: numericId(input.chatId),
-      topic_id: forumTopicObject(input.topicId),
+      topic_id: sendTopicObject(input.topicId, input.discussionThreadId),
       reply_to: inputMessageReplyTarget(input.replyToMessageId, input.replyQuote),
       options: messageSendOptions(input.disableNotification, input.sendingId),
       reply_markup: null,
@@ -1147,6 +1149,7 @@ export class TauriMessageMediaService {
           : undefined,
         input.disableNotification,
         accountId,
+        input.discussionThreadId,
       ).catch(error => { assertCurrent(); throw classifySendError(error); });
       assertCurrent();
       if (!sent) return false;

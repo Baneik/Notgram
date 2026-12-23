@@ -1,5 +1,6 @@
 import { servicePersonIds } from "../telegram/serviceMessages";
 import { useLocalUserBlocks, useLocalHiddenUserIds } from "../store/localUserBlocks";
+import type { DiscussionTarget } from "../telegram/conversationTarget";
 import { isLocalHiddenMessage, replySenderId } from "../utils/localBlockedMessages";
 import { audioMessageNeighbors } from "../media/audioMessageQueue";
 import { ConversationViewportBoundary } from "./ConversationViewportBoundary";
@@ -83,6 +84,7 @@ import { requestVideoWindowPlayback } from "../media/videoWindowBridge";
 
 interface ChannelDiscussionPanelProps {
   post: Message;
+  target: DiscussionTarget;
   channel: Chat;
   comments: Message[];
   users: ReadonlyMap<string, User>;
@@ -192,6 +194,7 @@ const avatarFor = (
 
 export function ChannelDiscussionPanel({
   post,
+  target: { draftKey, replyChatId: discussionChatId, replyMessageId: threadId },
   channel,
   comments: allComments,
   users,
@@ -241,17 +244,14 @@ export function ChannelDiscussionPanel({
   }, []);
   const inputRef = useRef<ComposerInputElement>(null);
   const insertionIdRef = useRef(0);
-  const discussionChatId = post.discussionThread?.chatId ?? comments[0]?.chatId ?? post.chatId;
   const registerHistoryRetentionViewport = useTelegramStore(state => state.registerHistoryRetentionViewport);
   useEffect(() => registerHistoryRetentionViewport(discussionChatId, () => ({
     following: false, protectedIds: [], busy: true,
   })), [activeAccountId, discussionChatId, registerHistoryRetentionViewport]);
-  const draftKey = `${post.chatId}:discussion:${post.id}`;
   const storedDiscussionChat = useTelegramStore((state) => state.chats.get(discussionChatId));
   const outbox = useTelegramStore((state) => state.outbox);
-  const threadId = post.discussionThread?.messageId ?? post.id;
   const queueCounts = useMemo(() => outboxCounts(outbox.filter(item =>
-    item.chatId === discussionChatId && item.discussionThreadId === threadId)), [outbox, discussionChatId, threadId]);
+    threadId && item.chatId === discussionChatId && item.discussionThreadId === threadId)), [outbox, discussionChatId, threadId]);
   const administratorLabels = useTelegramStore((state) => state.chatAdministratorLabels.get(discussionChatId));
   const loadChatAdministratorLabels = useTelegramStore((state) => state.loadChatAdministratorLabels);
   const updateThreadDraft = useTelegramStore((state) => state.updateThreadDraft);
@@ -348,15 +348,15 @@ export function ChannelDiscussionPanel({
   const actionCopyText = actionCaptionMessage && messageCanBeSaved(actionCaptionMessage) ? actionCaptionMessage.content.caption : undefined;
 
   const composerFocus = useComposerFocus(inputRef, `${activeAccountId}:${discussionChatId}:${draftKey}`,
-    !forwarding.selectionMode);
+    Boolean(threadId) && !forwarding.selectionMode);
   const focusComposer = composerFocus.request;
 
   useLayoutEffect(() => {
     focusComposer();
   }, [draftKey, focusComposer]);
   useLayoutEffect(() => {
-    if (!forwarding.selectionMode) focusComposer({ reason: "entry" });
-  }, [focusComposer, forwarding.selectionMode]);
+    if (threadId && !forwarding.selectionMode) focusComposer({ reason: "entry" });
+  }, [focusComposer, forwarding.selectionMode, threadId]);
 
   useEffect(() => {
     if (discussionChat.kind !== "group" && discussionChat.kind !== "channel") return;
@@ -473,7 +473,7 @@ export function ChannelDiscussionPanel({
       onOpenMessage(chatId, messageId);
       return;
     }
-    document.querySelector<HTMLElement>(
+    scrollerRef.current?.querySelector<HTMLElement>(
       `[data-message-id="${CSS.escape(messageId)}"]`,
     )?.scrollIntoView({ behavior: "smooth", block: "center" });
     setHighlightedMessageId(messageId);
@@ -750,6 +750,8 @@ export function ChannelDiscussionPanel({
             key={draftKey}
             chatId={discussionChatId}
             draftKey={draftKey}
+            discussionThreadId={threadId}
+            inert={!threadId}
             editingMessage={editingMessage}
             replyingTo={replyingTo}
             replyQuote={replyQuote}
@@ -806,14 +808,10 @@ export function ChannelDiscussionPanel({
               getBotCommandSuggestions(discussionChatId, query, botUsername)}
             onGetInlineResults={(botUsername, query, offset = "") =>
               getInlineQueryResults(discussionChatId, botUsername, query, offset)}
-            onSendInlineResult={(botUserId, queryId, resultId, replyToMessageId) =>
-              sendInlineQueryResultMessage(
-                discussionChatId,
-                botUserId,
-                queryId,
-                resultId,
-                replyToMessageId,
-              )}
+            onSendInlineResult={(botUserId, queryId, resultId, replyToMessageId) => threadId
+              ? sendInlineQueryResultMessage(discussionChatId, botUserId, queryId, resultId,
+                replyToMessageId ?? threadId, undefined, threadId)
+              : Promise.resolve(false)}
             onSendBotStart={(botUserId, parameter) =>
               sendBotStartMessage(discussionChatId, botUserId, parameter)}
           />

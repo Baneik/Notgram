@@ -12,6 +12,7 @@ import {
 } from "./mockData";
 import { isCaptionContent, isEditableMessageContent, messageContentText, messagePreviewText } from "./messageContent";
 import { hasChatDraftContent } from "./chatDraft";
+import { draftKeyFor, historyScopeKey } from "./conversationTarget";
 import { inputMediaCopy } from "./mediaCopy";
 import { messageSearchMatches } from "./messageSearch";
 import type { TelegramEventListener, TelegramTransport } from "./transport";
@@ -378,6 +379,22 @@ const mockSavedAnimations = [
   mockAnimation(7304, "💯", "#e7e7ff"),
 ];
 
+const createMockConversations = () => {
+  const snapshot = clone(mockSnapshot);
+  for (const chat of snapshot.chats) {
+    if (chat.kind !== "group" && chat.kind !== "channel") continue;
+    chat.management = deriveChatManagementCapabilities(
+      chat.kind === "channel" ? "channel" : chat.isForum ? "supergroup" : "basicGroup",
+      "owner",
+    );
+  }
+  return {
+    snapshot,
+    forumTopics: new Map<string, ForumTopic[]>(),
+    drafts: new Map((snapshot.drafts ?? []).map(draft => [draftKeyFor(draft), draft])),
+  };
+};
+
 export class MockTelegramTransport implements TelegramTransport {
   readonly kind = "mock" as const;
   readonly label = "演示数据";
@@ -396,13 +413,23 @@ export class MockTelegramTransport implements TelegramTransport {
     }
     return ids;
   }
-  private snapshot = clone(mockSnapshot);
+  private conversationsByAccount = new Map<string, ReturnType<typeof createMockConversations>>();
+  private get conversations() {
+    const id = this.accountState.activeAccountId;
+    let conversations = this.conversationsByAccount.get(id);
+    if (!conversations) {
+      conversations = createMockConversations();
+      this.conversationsByAccount.set(id, conversations);
+    }
+    return conversations;
+  }
+  private get snapshot() { return this.conversations.snapshot; }
   private mockCurrentUserBio = "Notgram 演示账号";
   private cachedSnapshots = new Map<string, CachedTelegramSnapshot>();
   private accountState: TelegramAccountState;
   private historyOffsets = new Map<string, number>();
-  private forumTopics = new Map<string, ForumTopic[]>();
-  private drafts = new Map((mockSnapshot.drafts ?? []).map((draft) => [draft.chatId, draft]));
+  private get forumTopics() { return this.conversations.forumTopics; }
+  private get drafts() { return this.conversations.drafts; }
   private createdChatSettings = new Map<string, CreateChatInput>();
   private chatManagement = new Map<string, ChatManagement>();
   private chatAudit = new Map<string, ChatEvent[]>();
@@ -572,13 +599,6 @@ export class MockTelegramTransport implements TelegramTransport {
     if (this.authFlow) {
       this.snapshot.authorization = { kind: "waitPhoneNumber" };
     }
-    for (const chat of this.snapshot.chats) {
-      if (chat.kind !== "group" && chat.kind !== "channel") continue;
-      chat.management = deriveChatManagementCapabilities(
-        chat.kind === "channel" ? "channel" : chat.isForum ? "supergroup" : "basicGroup",
-        "owner",
-      );
-    }
     this.restorePinnedOrders();
   }
 
@@ -651,7 +671,9 @@ export class MockTelegramTransport implements TelegramTransport {
 
   async selectAccount(accountId: string) {
     this.retireSession();
+    this.resetSyncState();
     this.accountState.activeAccountId = accountId;
+    this.restorePinnedOrders();
     this.restoreChatBlocks();
     this.authFlow = !this.accountState.accounts.some((account) => account.id === accountId);
     this.snapshot.authorization = this.authFlow ? { kind: "waitPhoneNumber" } : { kind: "ready" };
@@ -661,13 +683,16 @@ export class MockTelegramTransport implements TelegramTransport {
 
   async removeAccount(accountId: string) {
     this.cachedSnapshots.delete(accountId);
+    this.conversationsByAccount.delete(accountId);
     this.blockedSendersByAccount.delete(accountId);
     this.accountState.accounts = this.accountState.accounts.filter(
       (account) => account.id !== accountId,
     );
     if (this.accountState.activeAccountId === accountId) {
       this.retireSession();
+      this.resetSyncState();
       this.accountState.activeAccountId = this.accountState.accounts[0]?.id ?? "default";
+      this.restorePinnedOrders();
       this.restoreChatBlocks();
     }
     browserStorage()?.removeItem(accountId === "default" ? CACHE_KEY : `${CACHE_KEY}:${accountId}`);
@@ -1551,14 +1576,14 @@ export class MockTelegramTransport implements TelegramTransport {
     return { botUserId, queryId, results: clone(page), nextOffset: hasMore ? String(start + page.length) : undefined, hasMore };
   }
 
-  async sendInlineQueryResultMessage(chatId: string, botUserId: string, queryId: string, resultId: string, replyToMessageId?: string, topicId?: string): Promise<void> {
+  async sendInlineQueryResultMessage(chatId: string, botUserId: string, queryId: string, resultId: string, replyToMessageId?: string, topicId?: string, discussionThreadId?: string): Promise<void> {
     const page = this.inlineResults.get(queryId);
     const result = page?.results.find(item => item.id === resultId);
     if (!page || page.signal?.aborted || page.chatId !== chatId || page.botUserId !== botUserId || !result) {
       throw new Error("Inline 结果已过期");
     }
     const generation = this.sessionGeneration;
-    await this.sendMessage({ chatId, topicId, text: result.messageText, replyToMessageId });
+    await this.sendMessage({ chatId, topicId, discussionThreadId, text: result.messageText, replyToMessageId, clearDraft: !discussionThreadId });
     if (generation !== this.sessionGeneration) throw new TdSessionSupersededError();
   }
 
@@ -1948,7 +1973,7 @@ export class MockTelegramTransport implements TelegramTransport {
         lastMessage: lastMessage ? clone(lastMessage) : undefined,
         order: id === "1" ? "300" : id === "12" ? "200" : "100",
         muted: false,
-        draft: this.drafts.get(`${chatId}:topic:${id}`) ? clone(this.drafts.get(`${chatId}:topic:${id}`)) : undefined,
+        draft: clone(this.drafts.get(historyScopeKey(chatId, id))),
       };
     };
     const topics = [
@@ -2442,7 +2467,7 @@ export class MockTelegramTransport implements TelegramTransport {
     };
   }
 
-  async sendMessage({ chatId, topicId, text, entities, replyToMessageId, replyQuote, clearDraft = true, sendingId, signal }: SendMessageInput) {
+  async sendMessage({ chatId, topicId, discussionThreadId, text, entities, replyToMessageId, replyQuote, clearDraft = true, sendingId, signal }: SendMessageInput) {
     signal?.throwIfAborted();
     const replyTarget = replyToMessageId
       ? this.snapshot.messages.find(
@@ -2467,6 +2492,7 @@ export class MockTelegramTransport implements TelegramTransport {
       id: crypto.randomUUID(),
       chatId,
       topicId,
+      messageThreadId: discussionThreadId,
       senderId: this.snapshot.currentUserId,
       outgoing: true,
       sentAt: new Date().toISOString(),
@@ -2580,7 +2606,7 @@ export class MockTelegramTransport implements TelegramTransport {
           updatedAt: new Date().toISOString(),
         }
       : undefined;
-    const key = topicId ? `${chatId}:topic:${topicId}` : chatId;
+    const key = historyScopeKey(chatId, topicId);
     if (draft) this.drafts.set(key, draft);
     else this.drafts.delete(key);
     const topic = topicId ? this.forumTopics.get(chatId)?.find(topic => topic.id === topicId) : undefined;
@@ -2681,6 +2707,7 @@ export class MockTelegramTransport implements TelegramTransport {
     sendingId,
     chatId,
     topicId,
+    discussionThreadId,
     attachments,
     caption,
     captionEntities,
@@ -2708,6 +2735,7 @@ export class MockTelegramTransport implements TelegramTransport {
           id: crypto.randomUUID(),
           chatId,
           topicId,
+          messageThreadId: discussionThreadId,
           mediaAlbumId: albumId,
           senderId: this.snapshot.currentUserId,
           outgoing: true,
@@ -2881,6 +2909,7 @@ export class MockTelegramTransport implements TelegramTransport {
       id: crypto.randomUUID(),
       chatId: input.chatId,
       topicId: input.topicId,
+      messageThreadId: input.discussionThreadId,
       ...(input.sendingId ? { sendingId: input.sendingId } : {}),
       senderId: this.snapshot.currentUserId,
       outgoing: true,

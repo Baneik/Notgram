@@ -1,4 +1,4 @@
-import type { Message, OutgoingAttachment, SendEmojiAssetInput } from "../telegram/types";
+import type { Message, OutgoingAttachment, SendEmojiAssetInput, SendTarget } from "../telegram/types";
 import { messageFromOutbox } from "./telegramStore.outbox";
 import { replaceMessage, upsertMessages } from "./telegramStore.messages";
 import { groupOutgoingAttachments, outgoingAlbumCaptionIndex } from "../media/outgoingAttachments";
@@ -36,8 +36,9 @@ export const createPendingSends = (
     if (changed) set({ messages });
   };
 
-  const begin = (chatId: string, topicId: string | undefined, contents: Pick<Message, "content" | "mediaAlbumId">[], replyToMessageId?: string,
+  const begin = (target: SendTarget, contents: Pick<Message, "content" | "mediaAlbumId">[], replyToMessageId?: string,
     replyQuote?: { text: string }, urls: string[] = []) => {
+    const { chatId, topicId, discussionThreadId: messageThreadId } = target;
     const accountId = get().activeAccountId;
     const sendingId = nextSendingId = nextSendingId % 0x7ffffffe + 1;
     const messages = new Map(get().messages);
@@ -47,7 +48,7 @@ export const createPendingSends = (
     const rows = contents.map((row, index) => {
       const id = `local-send:${crypto.randomUUID()}`;
       const message: Message = {
-        id, renderKey: id, sendingId, chatId, topicId, senderId: get().currentUserId ?? "self", outgoing: true,
+        id, renderKey: id, sendingId, chatId, topicId, messageThreadId, senderId: get().currentUserId ?? "self", outgoing: true,
         sentAt: new Date(timestamp + index).toISOString(), delivery: "sending", isPending: true, ...row,
         replyTo: replyToMessageId ? { kind: "message", chatId, messageId: replyToMessageId, quote: replyQuote?.text } : undefined,
         permissions: { canReply: false, canEdit: false, canForward: false, canDeleteOnlyForSelf: false, canDeleteForAllUsers: false },
@@ -65,7 +66,7 @@ export const createPendingSends = (
     return { sendingId, finish };
   };
 
-  const beginFiles = (chatId: string, topicId: string | undefined, attachments: OutgoingAttachment[], caption?: string,
+  const beginFiles = (target: SendTarget, attachments: OutgoingAttachment[], caption?: string,
     entities?: import("../telegram/types").MessageTextEntity[], replyToMessageId?: string, replyQuote?: { text: string }) => {
     const urls: string[] = [];
     const rows = groupOutgoingAttachments(attachments).flatMap((group, groupIndex) => {
@@ -85,7 +86,7 @@ export const createPendingSends = (
             hasSpoiler: attachment.hasSpoiler, showCaptionAboveMedia: attachment.showCaptionAboveMedia } };
       });
     });
-    return begin(chatId, topicId, rows, replyToMessageId, replyQuote, urls);
+    return begin(target, rows, replyToMessageId, replyQuote, urls);
   };
 
   const accept = (message: Message) => {
@@ -109,7 +110,7 @@ export const createPendingSends = (
   const beginEmoji = (input: SendEmojiAssetInput) => {
     const { content } = messageFromOutbox({ ...input, emojiAsset: input.asset, id: "", text: "",
       status: "queued", createdAt: new Date().toISOString() }, get().currentUserId ?? "self");
-    return begin(input.chatId, input.topicId, [{ content }], input.replyToMessageId, input.replyQuote);
+    return begin(input, [{ content }], input.replyToMessageId, input.replyQuote);
   };
 
   const reset = () => {

@@ -1136,12 +1136,15 @@ export interface CachedHistoryContext {
   messageIds: string[];
 }
 
-export interface QueuedOutgoingMessage {
-  id: string;
+export interface SendTarget {
   chatId: string;
   topicId?: string;
-  /** Local thread membership; TDLib derives the send topic from reply_to. */
+  /** Non-forum thread root, independent of the immediate reply and forum topic. */
   discussionThreadId?: string;
+}
+
+export interface QueuedOutgoingMessage extends SendTarget {
+  id: string;
   clearDraft?: boolean;
   text: string;
   entities?: MessageTextEntity[];
@@ -1237,10 +1240,8 @@ interface SendScope {
   signal?: AbortSignal;
 }
 
-export interface SendMessageInput extends SendScope {
+export interface SendMessageInput extends SendScope, SendTarget {
   sendingId?: number;
-  chatId: string;
-  topicId?: string;
   text: string;
   entities?: MessageTextEntity[];
   replyToMessageId?: string;
@@ -1249,10 +1250,8 @@ export interface SendMessageInput extends SendScope {
   disableNotification?: boolean;
 }
 
-export interface SendEmojiAssetInput extends SendScope {
+export interface SendEmojiAssetInput extends SendScope, SendTarget {
   sendingId?: number;
-  chatId: string;
-  topicId?: string;
   asset: EmojiPickerAsset;
   replyToMessageId?: string;
   replyQuote?: MessageReplyQuote;
@@ -1349,11 +1348,9 @@ export interface OutgoingAttachment {
   showCaptionAboveMedia?: boolean;
 }
 
-export interface SendFilesInput extends SendScope {
+export interface SendFilesInput extends SendScope, SendTarget {
   sendingId?: number;
   onGroupAccepted?: (attachments: OutgoingAttachment[]) => Promise<void>;
-  chatId: string;
-  topicId?: string;
   attachments: OutgoingAttachment[];
   caption?: string;
   captionEntities?: MessageTextEntity[];

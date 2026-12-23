@@ -4,6 +4,9 @@ import { formattedTextObject } from "../telegram/tdlibRequests";
 import type { ChatDraft, MessageTextEntity } from "../telegram/types";
 import { composerDocument, composerFormattedText } from "../utils/composerFormatting";
 import { DraftSyncController, draftSignature } from "./telegramStore.drafts";
+import { MockTelegramTransport } from "../telegram/mockTransport";
+import { createTelegramStore } from "./telegramStore";
+import { cachedSnapshotFrom } from "./telegramStore.cache";
 
 const localDraft = (entities: MessageTextEntity[]): ChatDraft => ({
   chatId: "-1007",
@@ -36,6 +39,104 @@ function fixture(local: ChatDraft) {
 }
 
 afterEach(() => vi.useRealTimers());
+
+describe("draft ownership", () => {
+  it("does not apply topic or post drafts as the ordinary chat draft in a bulk refresh", () => {
+    const local = { ...localDraft([]), text: "ordinary", pending: false };
+    const { controller, getDraft } = fixture(local);
+    controller.replaceServerDrafts([
+      local,
+      { ...local, text: "topic", topicId: "7" },
+      { ...local, text: "discussion", localKey: "channel:discussion:7" },
+    ], [local.chatId]);
+    expect(getDraft()?.text).toBe("ordinary");
+  });
+
+  it("keeps scheduled edits and empty clears on their original topics after a chat migration", async () => {
+    vi.useFakeTimers();
+    const sendDraft = vi.fn(async () => undefined);
+    const controller = new DraftSyncController({
+      isReady: () => true, getDrafts: () => new Map(), setDrafts: vi.fn(),
+      sendDraft, reportError: vi.fn(), scheduleCacheWrite: vi.fn(),
+    });
+    controller.expect("old:topic:1", { ...localDraft([]), chatId: "old", topicId: "1" }, 450);
+    controller.expect("old:topic:12", undefined, 450);
+    controller.migrateChat("old", "new");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(sendDraft).toHaveBeenCalledTimes(2);
+    expect(sendDraft).toHaveBeenCalledWith("new:topic:1", expect.objectContaining({ chatId: "new", topicId: "1" }));
+    expect(sendDraft).toHaveBeenCalledWith("new:topic:12", undefined);
+    controller.clear();
+  });
+
+  it("round-trips ordinary, topic and discussion replies independently in the existing snapshot", async () => {
+    const transport = new MockTelegramTransport();
+    const store = createTelegramStore(transport);
+    await store.getState().initialize();
+    await store.getState().loadForumTopics("chat-forum");
+    const { updateChatDraft, updateThreadDraft } = store.getState();
+    updateChatDraft("chat-product", "group", "10");
+    updateChatDraft("chat-forum", "first", "11", undefined, undefined, { topicId: "1" });
+    updateChatDraft("chat-forum", "second", "12", undefined, undefined, { topicId: "12" });
+    updateThreadDraft("channel:discussion:1", "chat-product", "comment", "13");
+    const snapshot = cachedSnapshotFrom(store.getState());
+    const restoredTransport = new MockTelegramTransport({ cachedSnapshot: snapshot });
+    const restored = createTelegramStore(restoredTransport);
+    try {
+      await restored.getState().initialize();
+      const drafts = restored.getState().drafts;
+      expect(drafts.get("chat-product")).toMatchObject({ text: "group", replyToMessageId: "10" });
+      expect(drafts.get("chat-forum:topic:1")).toMatchObject({ text: "first", replyToMessageId: "11" });
+      expect(drafts.get("chat-forum:topic:12")).toMatchObject({ text: "second", replyToMessageId: "12" });
+      expect(drafts.get("channel:discussion:1")).toMatchObject({ chatId: "chat-product", text: "comment", replyToMessageId: "13" });
+      expect(snapshot.version).toBe(4);
+    } finally {
+      await transport.disconnect();
+      await restoredTransport.disconnect();
+    }
+  });
+
+  it("ignores a foreign snapshot even when the current account uses the same chat IDs", async () => {
+    const transport = new MockTelegramTransport({ cachedSnapshot: {
+      version: 4, savedAt: new Date().toISOString(), accountId: "another-account", currentUserId: "other",
+      users: [], chats: [], folders: [],
+      messages: [{ chatId: "chat-product", id: "foreign", senderId: "other", outgoing: true,
+        sentAt: new Date().toISOString(), delivery: "sent", content: { kind: "text", text: "private" } }],
+      drafts: [{ chatId: "chat-product", text: "private", updatedAt: new Date().toISOString() }],
+    } });
+    const store = createTelegramStore(transport);
+    try {
+      await store.getState().initialize();
+      expect(store.getState().chats.has("chat-product")).toBe(true);
+      expect(store.getState().drafts.has("chat-product")).toBe(false);
+      expect(store.getState().messages.get("chat-product")?.some(message => message.id === "foreign")).not.toBe(true);
+    } finally { await transport.disconnect(); }
+  });
+
+  it("keeps mock drafts, history and forum list echoes with the account that wrote them", async () => {
+    const transport = new MockTelegramTransport();
+    const { activeAccountId } = await transport.getAccountState();
+    const history = async () => (await transport.loadChatHistory("chat-product")).messages
+      ?.some(message => message.content.kind === "text" && message.content.text === "only on first");
+    await transport.sendMessage({ chatId: "chat-product", text: "only on first" });
+    await transport.getForumTopics({ chatId: "chat-forum" });
+    await transport.setChatDraft({ chatId: "chat-product", text: "original" });
+    await transport.setChatDraft({ chatId: "chat-forum", topicId: "12", text: "release" });
+    await transport.selectAccount("second");
+    try {
+      expect((await transport.connect(() => {})).drafts).toEqual([]);
+      expect(await history()).toBe(false);
+      expect((await transport.getForumTopic("chat-forum", "12"))?.draft).toBeUndefined();
+      await transport.setChatDraft({ chatId: "chat-forum", topicId: "12", text: "other" });
+      await transport.selectAccount(activeAccountId);
+      expect(await history()).toBe(true);
+      expect((await transport.getForumTopic("chat-forum", "12"))?.draft?.text).toBe("release");
+      await transport.removeAccount("second");
+      await transport.selectAccount("second");
+      expect((await transport.connect(() => {})).drafts).toEqual([]);
+    } finally { await transport.disconnect(); }
+  });
+});
 
 describe("draft content identity", () => {
   it.each<MessageTextEntity>([

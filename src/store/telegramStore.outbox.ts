@@ -45,7 +45,8 @@ export const messageFromOutbox = (
   return {
     id: outboxMessageId(item.id),
     chatId: item.chatId,
-    topicId: item.discussionThreadId ?? item.topicId,
+    topicId: item.topicId,
+    messageThreadId: item.discussionThreadId,
     senderId: currentUserId,
     outgoing: true,
     sentAt: item.createdAt,

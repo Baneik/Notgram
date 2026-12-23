@@ -113,7 +113,9 @@ describe("telegram store outbox controller", () => {
     const harness = createHarness();
     harness.controller.setOutbox([{ ...item("thread-reply"), discussionThreadId: "root", replyToMessageId: "comment", clearDraft: false }]);
     await harness.controller.flushOutbox();
-    expect(harness.transport.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ clearDraft: false, replyToMessageId: "comment" }));
+    expect(harness.transport.sendMessage).toHaveBeenCalledWith(expect.objectContaining({
+      clearDraft: false, discussionThreadId: "root", replyToMessageId: "comment",
+    }));
   });
   it("retains the last durable version when a new write fails", async () => {
     const harness = createHarness();
@@ -276,7 +278,7 @@ describe("telegram store outbox controller", () => {
     expect(getState().outbox).toEqual([item("files")]);
   });
 
-  it("retries only unaccepted attachment groups and consumes the caption once", async () => {
+  it.each([{ topicId: "topic" }, { discussionThreadId: "thread" }])("retries only unaccepted groups and consumes the caption once in %o", async target => {
     vi.useFakeTimers();
     const harness = createHarness();
     const attachments: OutgoingAttachment[] = ["a", "b"].map(name => ({
@@ -284,7 +286,7 @@ describe("telegram store outbox controller", () => {
     }));
     const metadata = await describeOutgoingAttachments("files", attachments);
     harness.attachmentStore.get.mockResolvedValue({ attachments, metadata });
-    harness.controller.setOutbox([{ ...item("files"), attachments: metadata, caption: "caption", replyToMessageId: "reply", topicId: "topic" }]);
+    harness.controller.setOutbox([{ ...item("files"), attachments: metadata, caption: "caption", replyToMessageId: "reply", ...target }]);
     harness.transport.sendFiles.mockImplementationOnce(async input => {
       await input.onGroupAccepted?.([input.attachments[0]]);
       throw new RetryableSendError(new Error("temporary"), 5_000);
@@ -296,7 +298,7 @@ describe("telegram store outbox controller", () => {
     expect(harness.attachmentStore.get).toHaveBeenLastCalledWith("files", "account-1");
     expect(harness.attachmentStore.remove).toHaveBeenCalledExactlyOnceWith("files", "account-1");
     expect(harness.transport.sendFiles).toHaveBeenLastCalledWith(expect.objectContaining({
-      attachments: [attachments[1]], caption: undefined, replyToMessageId: "reply", topicId: "topic",
+      attachments: [attachments[1]], caption: undefined, replyToMessageId: "reply", ...target,
     }));
     expect(harness.getState().outbox).toEqual([]);
   });

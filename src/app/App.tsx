@@ -1,7 +1,7 @@
 import { useAppShortcuts } from "../hooks/useAppShortcuts";
 import { useFolderNavigation } from "../hooks/useFolderNavigation";
 import { isTauri } from "@tauri-apps/api/core";
-import { projectHistoryWindow } from "../store/conversationHistory";
+import { historyScopeKey, projectHistoryWindow } from "../store/conversationHistory";
 import { compareMessages } from "../store/telegramStore.messages";
 import { listenForAttachmentRecovery } from "../store/attachmentRecovery";
 import { subscribeDownloadMetadata } from "../utils/downloadManager";
@@ -126,9 +126,6 @@ const writeAddAccountReturnId = (accountId?: string) => {
   }
 };
 
-const conversationIdentityFor = (chatId: string, topicId?: string) =>
-  topicId ? `${chatId}:topic:${topicId}` : chatId;
-
 type PendingConfirmation =
   | { kind: "leaveGroup"; chatId: string; title: string; channel: boolean }
   | { kind: "deleteChat"; chatId: string; title: string; offerForEveryone: boolean; forEveryone?: boolean }
@@ -196,7 +193,7 @@ export function App() {
   );
   const activeTopicId = useTelegramStore((state) => state.activeTopicId);
   const activeHistoryView = useTelegramStore(state => activeChatId
-    ? (activeTopicId ? state.topicHistories.get(`${activeChatId}:topic:${activeTopicId}`) : state.histories.get(activeChatId))?.view
+    ? (activeTopicId ? state.topicHistories.get(historyScopeKey(activeChatId, activeTopicId)) : state.histories.get(activeChatId))?.view
     : undefined);
   const activeAccountId = useTelegramStore((state) => state.activeAccountId);
   const accounts = useTelegramStore((state) => state.accounts);
@@ -803,14 +800,14 @@ export function App() {
   const prepareConversationSwitch = useCallback((targetIdentity: string) => {
     const state = telegramStore.getState();
     pendingConversationRefreshRef.current = undefined;
-    if (state.activeChatId && conversationIdentityFor(state.activeChatId, state.activeTopicId) !== targetIdentity) {
+    if (state.activeChatId && historyScopeKey(state.activeChatId, state.activeTopicId) !== targetIdentity) {
       captureActiveConversationScrollState();
     }
   }, []);
   const handleConversationViewportReady = useCallback((identity: string) => {
     const state = telegramStore.getState();
     if (pendingConversationRefreshRef.current === identity && state.activeChatId &&
-      conversationIdentityFor(state.activeChatId, state.activeTopicId) === identity) {
+      historyScopeKey(state.activeChatId, state.activeTopicId) === identity) {
       pendingConversationRefreshRef.current = undefined;
       void state.refreshActiveHistory();
     }
@@ -965,7 +962,7 @@ export function App() {
         telegramStore.setState({ operationError: unavailableChatError() });
         return;
       }
-      prepareConversationSwitch(conversationIdentityFor(location.chatId, location.topicId));
+      prepareConversationSwitch(historyScopeKey(location.chatId, location.topicId));
       flushSync(() => {
         issueConversationScrollRequest({ kind: "entry", chatId: location.chatId! });
         state.selectChat(location.chatId!, {
@@ -1075,7 +1072,7 @@ export function App() {
     else syncConversationNavigation(targetLocation);
     if (!preserveSearch) closeSearch(false, true);
     chatOpenGenerationRef.current += 1;
-    prepareConversationSwitch(conversationIdentityFor(chatId, targetTopicId));
+    prepareConversationSwitch(historyScopeKey(chatId, targetTopicId));
     flushSync(() => {
       setMobileChatOpen(true);
       issueConversationScrollRequest({
@@ -1219,7 +1216,7 @@ export function App() {
     if (!options?.preserveSearch) closeSearch(false, true);
     markConversationSwitch(performanceTraceId, "transitionStarted");
     markConversationSwitch(performanceTraceId, "selectionCommitted");
-    prepareConversationSwitch(conversationIdentityFor(chatId, targetTopicId));
+    prepareConversationSwitch(historyScopeKey(chatId, targetTopicId));
     flushSync(() => {
       setMobileChatOpen(true);
       if (preparedRequest?.kind === "message") {
@@ -1428,7 +1425,7 @@ export function App() {
     // Consume a restored cross-account route before any asynchronous work so
     // chat-list updates cannot start the same navigation a second time.
     clearPendingNotificationRoute();
-    prepareConversationSwitch(conversationIdentityFor(route.chatId, targetTopicId));
+    prepareConversationSwitch(historyScopeKey(route.chatId, targetTopicId));
     flushSync(() => {
       exitSidebarSearchScope(false);
       state.clearGlobalSearch();
@@ -1460,7 +1457,7 @@ export function App() {
       : undefined;
     if (!loadedTopicId || loadedTopicId === targetTopicId) return;
 
-    prepareConversationSwitch(conversationIdentityFor(route.chatId, loadedTopicId));
+    prepareConversationSwitch(historyScopeKey(route.chatId, loadedTopicId));
     flushSync(() => {
       syncConversationNavigation(locationForChat(route.chatId, loadedTopicId));
       issueConversationScrollRequest({
@@ -1547,7 +1544,7 @@ export function App() {
     return options.sort((left, right) => left.label.localeCompare(right.label, "zh-Hans"));
   }, [chats, groupManagement, sidebarSearchChatId, sidebarSearchMessages, users]);
   const activeOutbox = activeChatId
-    ? outbox.filter((item) => item.chatId === activeChatId && item.topicId === activeTopicId)
+    ? outbox.filter((item) => item.chatId === activeChatId && item.topicId === activeTopicId && !item.discussionThreadId)
     : [];
 
   const openLatestConversation = (chatId: string) => {
@@ -1565,7 +1562,7 @@ export function App() {
       navigationKind: 2,
     });
     markConversationSwitch(performanceTraceId, "transitionStarted");
-    prepareConversationSwitch(conversationIdentityFor(chatId, targetTopicId));
+    prepareConversationSwitch(historyScopeKey(chatId, targetTopicId));
     flushSync(() => {
       issueConversationScrollRequest({
         kind: "latest",
@@ -1608,7 +1605,7 @@ export function App() {
     });
     syncConversationNavigation(locationForChat(chatId, selectedTopicId));
     markConversationSwitch(performanceTraceId, "transitionStarted");
-    prepareConversationSwitch(conversationIdentityFor(chatId, selectedTopicId));
+    prepareConversationSwitch(historyScopeKey(chatId, selectedTopicId));
     flushSync(() => {
       issueConversationScrollRequest({
         kind: "entry",
@@ -1697,10 +1694,10 @@ export function App() {
     });
     markConversationSwitch(performanceTraceId, "transitionStarted");
     markConversationSwitch(performanceTraceId, "selectionCommitted");
-    prepareConversationSwitch(conversationIdentityFor(chatId, restoredTopicId));
+    prepareConversationSwitch(historyScopeKey(chatId, restoredTopicId));
     const deferHistory = targetMessages.length > 0 || Boolean(serverMessageId && !serverMessageLoaded && !restoreLocally);
     pendingConversationRefreshRef.current = deferHistory
-      ? conversationIdentityFor(chatId, restoredTopicId) : undefined;
+      ? historyScopeKey(chatId, restoredTopicId) : undefined;
     flushSync(() => {
       issueConversationScrollRequest({
         kind: "entry",
@@ -1839,7 +1836,7 @@ export function App() {
   const forumManagerOpen = Boolean(activeChat?.isForum && forumManagerIdentity === `${activeAccountId}:${activeChatId}`);
   const activeHistory = activeChatId
     ? (activeTopicId
-      ? topicHistories.get(`${activeChatId}:topic:${activeTopicId}`)
+      ? topicHistories.get(historyScopeKey(activeChatId, activeTopicId))
       : histories.get(activeChatId)) ?? { loading: false, hasMore: true, initialized: false }
     : { loading: false, hasMore: false, initialized: false };
 

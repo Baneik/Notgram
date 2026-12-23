@@ -168,10 +168,13 @@ export const createOutboxController = ({
         }
         if (!currentAccount()) return;
         try {
+          const target = {
+            signal, chatId: item.chatId, topicId: item.topicId, discussionThreadId: item.discussionThreadId,
+            replyToMessageId: item.replyToMessageId, replyQuote: item.replyQuote, disableNotification: item.disableNotification,
+          };
           if (item.emojiAsset) {
             preparingId = undefined;
-            const input = { signal, chatId: item.chatId, topicId: item.topicId, asset: item.emojiAsset,
-              replyToMessageId: item.replyToMessageId, replyQuote: item.replyQuote, disableNotification: item.disableNotification };
+            const input = { ...target, asset: item.emojiAsset };
             if (item.emojiAsset.kind === "sticker") await transport.sendSticker(input);
             else await transport.sendAnimation(input);
           } else if (item.attachments?.length) {
@@ -182,9 +185,7 @@ export const createOutboxController = ({
             const remaining = stored.attachments.filter((_, index) => !acceptedIds.has(stored.metadata[index].storageId));
             preparingId = undefined;
             const sent = remaining.length === 0 || await transport.sendFiles({
-              signal,
-              chatId: item.chatId,
-              topicId: item.topicId,
+              ...target,
               attachments: remaining,
               onGroupAccepted: async (attachments) => {
                 if (!currentAccount()) throw new Error("Account changed during send");
@@ -199,23 +200,15 @@ export const createOutboxController = ({
               },
               caption: item.caption,
               captionEntities: item.entities,
-              replyToMessageId: item.replyToMessageId,
-              replyQuote: item.replyQuote,
-              disableNotification: item.disableNotification,
             });
             if (!sent) throw new Error(translate("附件上传未完成"));
           } else {
             preparingId = undefined;
             await transport.sendMessage({
-              signal,
-              chatId: item.chatId,
-              topicId: item.topicId,
+              ...target,
               text: item.text,
               entities: item.entities,
-              replyToMessageId: item.replyToMessageId,
-              replyQuote: item.replyQuote,
-              disableNotification: item.disableNotification,
-              clearDraft: item.clearDraft !== false && !get().drafts.has(topicKey(item.chatId, item.topicId)),
+              clearDraft: !item.discussionThreadId && item.clearDraft !== false && !get().drafts.has(topicKey(item.chatId, item.topicId)),
             });
           }
         } catch (error) {

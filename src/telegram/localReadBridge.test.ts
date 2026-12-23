@@ -49,6 +49,24 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("sends nested replies through the native bridge without treating discussion roots as forum IDs", async () => {
+  const { transport, requests } = setup(() => ({ "@type": "ok" }));
+  const target = { chatId: "-99", discussionThreadId: "3145728", replyToMessageId: "4194304" };
+  await transport.sendMessage({ ...target, text: "reply", clearDraft: false });
+  await transport.sendSticker({ ...target, asset: { id: "sticker", kind: "sticker", fileId: 7, fileName: "a.webp" } });
+  await transport.sendAnimation({ ...target, asset: { id: "animation", kind: "animation", fileId: 8, fileName: "b.mp4" } });
+  await transport.sendInlineQueryResultMessage(target.chatId, "5", "6", "result", target.replyToMessageId, undefined, target.discussionThreadId);
+  expect(requests).toHaveLength(4);
+  for (const request of requests) {
+    expect(request).toMatchObject({
+      chat_id: -99, topic_id: { "@type": "messageTopicThread", message_thread_id: 3145728 },
+      reply_to: { "@type": "inputMessageReplyToMessage", message_id: 4194304 },
+    });
+  }
+  await transport.sendMessage({ chatId: "-99", topicId: "12", text: "forum" });
+  expect(requests.at(-1)?.topic_id).toEqual({ "@type": "messageTopicForum", forum_topic_id: 12 });
+});
+
 it("sends text and locally acknowledges a mention through the native request contract", async () => {
   const { transport, requests } = setup(request => request["@type"] === "sendMessage"
     ? { ...message(32), is_outgoing: true, contains_unread_mention: false } : message());

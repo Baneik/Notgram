@@ -8,6 +8,7 @@ import { servicePersonIds } from "../telegram/serviceMessages";
 import { audioMessageNeighbors } from "../media/audioMessageQueue";
 import { ChatMembershipBar, needsMembershipBar } from "./ChatMembershipBar";
 import { channelDiscussionAvailable, mediaAlbumMetadataMessage } from "../utils/messageMetadata";
+import { discussionHistoryKey, historyScopeKey } from "../telegram/conversationTarget";
 import { useChannelDiscussionHistory } from "../hooks/useChannelDiscussionHistory";
 import { DiscussionErrorBoundary } from "./DiscussionErrorBoundary";
 import { canPostToChannel } from "../telegram/chatManagement";
@@ -518,9 +519,7 @@ export function Conversation({
   mobileViewport = false,
   mobileChatOpen = false,
 }: ConversationProps) {
-  const conversationIdentity = chat
-    ? topic ? `${chat.id}:topic:${topic.id}` : chat.id
-    : undefined;
+  const conversationIdentity = chat ? historyScopeKey(chat.id, topic?.id) : undefined;
   const activeAccountId = useTelegramStore((state) => state.activeAccountId);
   const messageAvatarsHidden = useMessageAvatarsHidden(activeAccountId, chat?.id) && chat?.isForum === true;
   const localBlockedUsers = useLocalUserBlocks((state) => state.users);
@@ -578,6 +577,10 @@ export function Conversation({
   );
   const currentUserId = useTelegramStore((state) => state.currentUserId);
   const [discussionPost, setDiscussionPost] = useState<Message>();
+  const loadMessageThreadHistory = useTelegramStore((state) => state.loadMessageThreadHistory);
+  const { states: discussionThreads, load: loadDiscussion } = useChannelDiscussionHistory(loadMessageThreadHistory, activeAccountId);
+  const discussionThreadKey = discussionPost ? discussionHistoryKey(discussionPost) : undefined;
+  const discussionState = discussionThreadKey ? discussionThreads[discussionThreadKey] : undefined;
   const replyChatIds = useMemo(() => [...new Set(chatMessages.flatMap(message =>
     message.replyTo?.kind === "message" && message.replyTo.chatId ? [message.replyTo.chatId] : [],
   ))], [chatMessages]);
@@ -588,7 +591,8 @@ export function Conversation({
       chatIds.add(discussionPost.chatId);
       const post = state.messages.get(discussionPost.chatId)?.find(message => message.id === discussionPost.id)
         ?? discussionPost;
-      if (post.discussionThread) chatIds.add(post.discussionThread.chatId);
+      const thread = post.discussionThread ?? discussionState?.thread;
+      if (thread) chatIds.add(thread.chatId);
     }
     const scoped = new Map<string, Message[]>();
     for (const id of chatIds) {
@@ -597,7 +601,6 @@ export function Conversation({
     }
     return scoped;
   }));
-  const loadMessageThreadHistory = useTelegramStore((state) => state.loadMessageThreadHistory);
   const sendMessageToThread = useTelegramStore((state) => state.sendMessageToThread);
   const sendFilesToThread = useTelegramStore((state) => state.sendFilesToThread);
   const attentionMessageIds = useTelegramStore((state) => chat
@@ -631,7 +634,6 @@ export function Conversation({
   const consumeComposerTextInsertion = useCallback((id: string) => {
     setComposerTextInsertion((current) => current?.id === id ? undefined : current);
   }, []);
-  const { states: discussionThreads, load: loadDiscussion } = useChannelDiscussionHistory(loadMessageThreadHistory, activeAccountId);
   const chatMessagesRef = useRef(chatMessages);
   chatMessagesRef.current = chatMessages;
   const [deleteTarget, setDeleteTarget] = useState<Message>();
@@ -700,7 +702,7 @@ export function Conversation({
     identity: `${activeAccountId}:${conversationIdentity}`,
     chatId: chat?.id,
     topicId: topic?.id,
-    draftKey: chat ? topic ? `${chat.id}:topic:${topic.id}` : chat.id : undefined,
+    draftKey: conversationIdentity,
     messages: composerMessages,
     hiddenUserIds: localHiddenUserIds,
     onClearDraftReply: draft => onDraftChange(draft.chatId, draft.text, undefined, undefined, draft.entities, { topicId: topic?.id }),
@@ -870,24 +872,23 @@ export function Conversation({
     () => indexMessagesByVirtualBlock(visibleMessageBlocks),
     [visibleMessageBlocks],
   );
-  const discussionViewerMessages = useMemo(() => {
-    if (!discussionPost) return [];
-    const renderedPost = storedMessages.get(discussionPost.chatId)?.find(
-      (message) => message.id === discussionPost.id,
-    ) ?? discussionPost;
-    return channelDiscussionProjection(renderedPost, storedMessages)?.comments ?? [];
-  }, [discussionPost, storedMessages]);
+  const renderedDiscussionPost = discussionPost && discussionPost.chatId === chat?.id
+    ? storedMessages.get(discussionPost.chatId)?.find(message => message.id === discussionPost.id) ?? discussionPost
+    : undefined;
+  const renderedDiscussion = useMemo(() => renderedDiscussionPost
+    ? channelDiscussionProjection(renderedDiscussionPost, storedMessages, discussionState?.thread)
+    : undefined, [renderedDiscussionPost, storedMessages, discussionState?.thread]);
   const viewerPhotos = useMemo(() => {
     const source = pinnedViewOpen
       ? allPinnedMessages
-      : [...displayMessages, ...discussionViewerMessages];
+      : [...displayMessages, ...(renderedDiscussion?.comments ?? [])];
     const uniqueMessages = new Map<string, Message>();
     for (const message of source) {
       if (isLocalHiddenMessage(message, localHiddenUserIds)) continue;
       uniqueMessages.set(`${message.chatId}:${message.id}`, message);
     }
     return viewerMessages([...uniqueMessages.values()]);
-  }, [allPinnedMessages, discussionViewerMessages, displayMessages, localHiddenUserIds, pinnedViewOpen]);
+  }, [allPinnedMessages, renderedDiscussion, displayMessages, localHiddenUserIds, pinnedViewOpen]);
   const openMediaViewer = useCallback((messageId: string, chatId?: string, windowed = false) => {
     const activeIndex = viewerPhotos.findIndex((message) =>
       message.id === messageId && (!chatId || message.chatId === chatId),
@@ -1871,7 +1872,7 @@ export function Conversation({
     setAutoDeleteDialogOpen(false);
     closePinnedView();
     pinnedReturnAnchorRef.current = undefined;
-  }, [conversationIdentity]);
+  }, [activeAccountId, conversationIdentity]);
 
   useEffect(() => {
     if (actionMenu && !messagesById.has(actionMenu.messageId)) setActionMenu(undefined);
@@ -1900,10 +1901,10 @@ export function Conversation({
       setDiscussionPost(undefined);
       return;
     }
-    if (discussionPost?.id === discussionPostId) return;
-    const post = chatMessagesRef.current.find((message) => message.id === discussionPostId);
+    if (discussionPost?.id === discussionPostId && discussionPost.chatId === chat?.id) return;
+    const post = chatMessagesRef.current.find((message) => message.chatId === chat?.id && message.id === discussionPostId);
     if (post) openChannelDiscussion(post);
-  }, [discussionPost?.id, discussionPostId, openChannelDiscussion]);
+  }, [chat?.id, discussionPost?.chatId, discussionPost?.id, discussionPostId, openChannelDiscussion]);
 
   const repeatMessage = useCallback(async (message: Message) => {
     if (
@@ -1918,21 +1919,7 @@ export function Conversation({
     await onForwardMessages(chat.id, [message.id], chat.id, topic?.id);
   }, [chat, closeActionMenu, onForwardMessages, topic?.id]);
 
-  const discussionThreadKey = discussionPost
-    ? `${discussionPost.chatId}:${discussionPost.id}`
-    : undefined;
-  const discussionState = discussionThreadKey ? discussionThreads[discussionThreadKey] : undefined;
-  const renderedDiscussionPost = discussionPost
-    ? storedMessages.get(discussionPost.chatId)?.find((message) => message.id === discussionPost.id) ?? discussionPost
-    : undefined;
-  const renderedDiscussion = useMemo(
-    () => renderedDiscussionPost
-      ? channelDiscussionProjection(renderedDiscussionPost, storedMessages)
-      : undefined,
-    [renderedDiscussionPost, storedMessages],
-  );
   const showNavigationLoading = useStableVisibility(scrollRequest?.kind === "message" && scrollRequest.loading === true);
-  const channelDiscussionComments = renderedDiscussion?.comments ?? [];
 
   const noticeAlignmentCleanup = useRef<(() => void) | undefined>(undefined);
   const setAlignedMessageListRef = useCallback((element: HTMLElement | Window | null) => {
@@ -1958,9 +1945,7 @@ export function Conversation({
 
   const isChannelConversation = chat.kind === "channel";
   const canPostChannel = canPostToChannel(chat);
-  const reloadChannelDiscussion = async (post: Message) => {
-    openChannelDiscussion(post);
-  };
+  const { replyChatId, replyMessageId } = renderedDiscussion ?? {};
   const sendDiscussionComment = async (
     text: string,
     replyToMessageId?: string,
@@ -1968,8 +1953,6 @@ export function Conversation({
     entities?: MessageTextEntity[],
     disableNotification?: boolean,
   ) => {
-    const replyChatId = renderedDiscussion?.replyChatId ?? discussionState?.replyChatId;
-    const replyMessageId = renderedDiscussion?.replyMessageId ?? discussionState?.replyMessageId;
     if (!discussionPost || !replyChatId || !replyMessageId) return false;
     const sent = await sendMessageToThread(
       replyChatId,
@@ -1979,7 +1962,7 @@ export function Conversation({
       selectedReplyQuote,
       { threadId: replyMessageId, disableNotification },
     );
-    if (sent) await reloadChannelDiscussion(discussionPost);
+    if (sent) await loadDiscussion(discussionPost);
     return sent;
   };
   const sendDiscussionFiles = async (
@@ -1990,8 +1973,6 @@ export function Conversation({
     selectedReplyQuote?: MessageReplyQuote,
     disableNotification?: boolean,
   ) => {
-    const replyChatId = renderedDiscussion?.replyChatId ?? discussionState?.replyChatId;
-    const replyMessageId = renderedDiscussion?.replyMessageId ?? discussionState?.replyMessageId;
     if (!discussionPost || !replyChatId || !replyMessageId) return false;
     const sent = await sendFilesToThread(
       replyChatId,
@@ -2000,9 +1981,9 @@ export function Conversation({
       caption,
       captionEntities,
       selectedReplyQuote,
-      { threadId: replyMessageId, disableNotification },
+      { threadId: replyMessageId, disableNotification, draftKey: renderedDiscussion?.draftKey },
     );
-    if (sent) await reloadChannelDiscussion(discussionPost);
+    if (sent) await loadDiscussion(discussionPost);
     return sent;
   };
 
@@ -2149,9 +2130,7 @@ export function Conversation({
     // Persist the reply target immediately. Message updates can replace the
     // `messagesById` map before the composer debounce runs; without a draft
     // target the sync effect treats that update as a cancelled reply.
-    const currentDraft = telegramStore.getState().drafts.get(
-      topic ? `${chat.id}:topic:${topic.id}` : chat.id,
-    );
+    const currentDraft = telegramStore.getState().drafts.get(conversationIdentity ?? chat.id);
     onDraftChange(chat.id, currentDraft?.text ?? "", message.id, selectedReplyQuote, currentDraft?.entities, { topicId: topic?.id });
     setReplyingTo(message);
     setReplyQuote(selectedReplyQuote);
@@ -3006,12 +2985,13 @@ export function Conversation({
           )}
       </div>
 
-      {discussionPost && renderedDiscussionPost && isChannelConversation && (
+      {discussionPost && renderedDiscussionPost && renderedDiscussion && isChannelConversation && (
         <DiscussionErrorBoundary key={`${activeAccountId}:${discussionThreadKey}`} onClose={onCloseDiscussion}>
         <ChannelDiscussionPanel
           post={renderedDiscussionPost}
           channel={chat}
-          comments={channelDiscussionComments}
+          target={renderedDiscussion}
+          comments={renderedDiscussion.comments}
           users={users}
           knownNonBotUsernames={knownNonBotUsernames}
           forwardTargets={forwardTargets}
@@ -3215,9 +3195,9 @@ export function Conversation({
         <div className="forum-all-message-bar" role="status">{translate("选择话题后发送消息")}</div>
       ) : (!isChannelConversation || canPostChannel) ? (
       <ConversationComposer
-        key={topic ? `${chat.id}:${topic.id}` : chat.id}
+        key={`${activeAccountId}:${conversationIdentity}`}
         chatId={chat.id}
-        draftKey={topic ? `${chat.id}:topic:${topic.id}` : chat.id}
+        draftKey={conversationIdentity}
         editingMessage={editingMessage}
         replyingTo={replyingTo}
         replyQuote={replyQuote}

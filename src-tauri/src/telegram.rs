@@ -2036,6 +2036,7 @@ pub async fn telegram_send_pasted_files(
     account_id: Option<String>,
     chat_id: i64,
     topic_id: Option<i64>,
+    discussion_thread_id: Option<i64>,
     extra: String,
     files: Vec<PastedUploadFile>,
     caption: Option<PastedUploadCaption>,
@@ -2045,6 +2046,7 @@ pub async fn telegram_send_pasted_files(
     runtime: State<'_, TelegramRuntime>,
 ) -> Result<bool, String> {
     validate_webview_extra(&extra)?;
+    let topic = security::upload_topic(topic_id, discussion_thread_id)?;
     let sending_id = upload_sending_id(&files)?;
     let owner = runtime.active_client_id()?;
     let active_account = crate::storage::account::active_account_id(&app)?;
@@ -2059,7 +2061,6 @@ pub async fn telegram_send_pasted_files(
         .generation();
     let caption = caption.unwrap_or_default();
     if chat_id == 0
-        || topic_id.is_some_and(|id| id <= 0)
         || reply_to_message_id.is_some_and(|id| id <= 0)
         || files.is_empty()
         || files.len() > MAX_PASTED_UPLOAD_FILES
@@ -2197,7 +2198,7 @@ pub async fn telegram_send_pasted_files(
             &prepared[0],
             &caption.text,
             &caption.entities,
-            topic_id,
+            topic,
             reply_to.clone().unwrap_or(Value::Null),
         )?
     } else {
@@ -2207,7 +2208,7 @@ pub async fn telegram_send_pasted_files(
             &prepared,
             &caption.text,
             &caption.entities,
-            topic_id,
+            topic,
             reply_to.clone().unwrap_or(Value::Null),
         )?
     };
@@ -2244,7 +2245,7 @@ pub async fn telegram_send_pasted_files(
                     &fallback_uploads[0],
                     &caption.text,
                     &caption.entities,
-                    topic_id,
+                    topic,
                     reply_to.clone().unwrap_or(Value::Null),
                 )?,
             )
@@ -2256,7 +2257,7 @@ pub async fn telegram_send_pasted_files(
                     &fallback_uploads,
                     &caption.text,
                     &caption.entities,
-                    topic_id,
+                    topic,
                     reply_to.clone().unwrap_or(Value::Null),
                 )?,
             )

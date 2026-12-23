@@ -5,6 +5,7 @@ import { upsertMessages } from "./telegramStore.messages";
 import { MockTelegramTransport } from "../telegram/mockTransport";
 import { createTelegramStore } from "./telegramStore";
 import { migrateCachedSnapshot } from "./telegramStore.cache";
+import { discussionDraftKey, historyScopeKey, migrateChatKey, parseConversationKey } from "../telegram/conversationTarget";
 
 const message = (id: number): Message => ({ id: String(id), chatId: "7", senderId: "11", outgoing: false,
   sentAt: new Date(1_700_000_000_000 + id * 1000).toISOString(), delivery: "sent", content: { kind: "text", text: `message ${id}` } });
@@ -28,6 +29,23 @@ const harness = (initial: Message[], active = () => true) => {
 };
 
 describe("conversation history ownership", () => {
+  it.each(["-1007", "-1007:topic:12", "-1007:discussion:3145728000", "mock:chat:topic:mock:topic-id"])(
+    "round-trips the persisted scope %s", key => {
+      const target = parseConversationKey(key);
+      const restored = target.kind === "discussion"
+        ? discussionDraftKey(target.channelId, target.postId)
+        : historyScopeKey(target.chatId, target.topicId);
+      expect(restored).toBe(key);
+    },
+  );
+
+  it("migrates only the old chat's own history and topic keys", () => {
+    expect(migrateChatKey("7", "7", "9")).toBe("9");
+    expect(migrateChatKey("7:topic:12", "7", "9")).toBe("9:topic:12");
+    expect(migrateChatKey("77:topic:12", "7", "9")).toBe("77:topic:12");
+    expect(migrateChatKey("7:discussion:12", "7", "9")).toBe("7:discussion:12");
+  });
+
   afterEach(() => vi.useRealTimers());
 
   it.each([undefined, "2"])("pauses passive entry after one page until reader input (topic: %s)", async topicId => {

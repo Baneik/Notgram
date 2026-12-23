@@ -1823,6 +1823,29 @@ pub(super) fn prepared_upload_request_with_caption(
     prepared_upload_request_with_caption_and_topic(chat_id, extra, upload, caption, &[], None)
 }
 
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(tag = "@type")]
+pub(super) enum UploadTopic {
+    #[serde(rename = "messageTopicForum")]
+    Forum { forum_topic_id: i64 },
+    #[serde(rename = "messageTopicThread")]
+    Thread { message_thread_id: i64 },
+}
+
+pub(super) fn upload_topic(
+    forum: Option<i64>,
+    thread: Option<i64>,
+) -> Result<Option<UploadTopic>, String> {
+    match (forum, thread) {
+        (None, None) => Ok(None),
+        (Some(id), None) if id > 0 => Ok(Some(UploadTopic::Forum { forum_topic_id: id })),
+        (None, Some(id)) if id > 0 => Ok(Some(UploadTopic::Thread {
+            message_thread_id: id,
+        })),
+        _ => Err("Invalid upload topic".into()),
+    }
+}
+
 pub(super) fn prepared_upload_request_with_caption_and_topic(
     chat_id: i64,
     extra: &str,
@@ -1837,7 +1860,7 @@ pub(super) fn prepared_upload_request_with_caption_and_topic(
         upload,
         caption,
         caption_mentions,
-        topic_id,
+        upload_topic(topic_id, None)?,
         Value::Null,
     )
 }
@@ -1848,7 +1871,7 @@ pub(super) fn prepared_upload_request_with_caption_and_topic_and_reply(
     upload: &PreparedUpload,
     caption: &str,
     caption_mentions: &[PreparedTextMention],
-    topic_id: Option<i64>,
+    topic: Option<UploadTopic>,
     reply_to: Value,
 ) -> Result<Value, String> {
     if chat_id == 0 {
@@ -1859,7 +1882,7 @@ pub(super) fn prepared_upload_request_with_caption_and_topic_and_reply(
     Ok(json!({
         "@type": "sendMessage",
         "chat_id": chat_id,
-        "topic_id": topic_id.map(|id| json!({ "@type": "messageTopicForum", "forum_topic_id": id })).unwrap_or(Value::Null),
+        "topic_id": topic,
         "reply_to": reply_to,
         "options": null,
         "reply_markup": null,
@@ -1913,7 +1936,7 @@ pub(super) fn prepared_upload_album_request_with_caption_and_topic(
         uploads,
         caption,
         caption_mentions,
-        topic_id,
+        upload_topic(topic_id, None)?,
         Value::Null,
     )
 }
@@ -1924,7 +1947,7 @@ pub(super) fn prepared_upload_album_request_with_caption_and_topic_and_reply(
     uploads: &[PreparedUpload],
     caption: &str,
     caption_mentions: &[PreparedTextMention],
-    topic_id: Option<i64>,
+    topic: Option<UploadTopic>,
     reply_to: Value,
 ) -> Result<Value, String> {
     if chat_id == 0 {
@@ -1965,7 +1988,7 @@ pub(super) fn prepared_upload_album_request_with_caption_and_topic_and_reply(
     Ok(json!({
         "@type": "sendMessageAlbum",
         "chat_id": chat_id,
-        "topic_id": topic_id.map(|id| json!({ "@type": "messageTopicForum", "forum_topic_id": id })).unwrap_or(Value::Null),
+        "topic_id": topic,
         "reply_to": reply_to,
         "options": null,
         "input_message_contents": uploads.iter().enumerate().map(|(index, upload)| {
@@ -2918,6 +2941,52 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn keeps_discussion_roots_separate_from_forum_topics_and_nested_upload_replies() {
+        assert!(upload_topic(Some(12), Some(42)).is_err());
+        assert!(upload_topic(None, Some(0)).is_err());
+        assert!(upload_topic(Some(-1), None).is_err());
+        let photo = PreparedUpload::automatic(&crate::storage::UploadFileInfo {
+            path: "C:\\selected\\photo.jpg".into(),
+            size: 1024,
+        });
+        let reply = json!({"@type": "inputMessageReplyToMessage", "message_id": 43});
+        let topic = upload_topic(None, Some(42)).unwrap();
+        let single = prepared_upload_request_with_caption_and_topic_and_reply(
+            -99,
+            EXTRA,
+            &photo,
+            "",
+            &[],
+            topic,
+            reply.clone(),
+        )
+        .unwrap();
+        let album = prepared_upload_album_request_with_caption_and_topic_and_reply(
+            -99,
+            EXTRA,
+            &[photo.clone(), photo],
+            "",
+            &[],
+            topic,
+            reply.clone(),
+        )
+        .unwrap();
+        for request in [single, album] {
+            assert_eq!(request["chat_id"], -99);
+            assert_eq!(
+                request["topic_id"],
+                json!({"@type": "messageTopicThread", "message_thread_id": 42})
+            );
+            assert_eq!(request["reply_to"], reply);
+        }
+        assert_eq!(
+            json!(upload_topic(Some(12), None).unwrap()),
+            json!({"@type": "messageTopicForum", "forum_topic_id": 12})
+        );
+        assert_eq!(json!(upload_topic(None, None).unwrap()), Value::Null);
     }
 
     #[test]

@@ -1,14 +1,13 @@
 import type { TelegramTransport } from "../telegram/transport";
 
-export interface ConversationSendContext {
-  chatId: string;
-  topicId?: string;
-  discussionThreadId?: string;
+export interface ConversationSendContext extends SendTarget {
   clearDraft?: boolean;
+  draftKey?: string;
 }
 
 export interface DiscussionSendOptions {
   threadId?: string;
+  draftKey?: string;
   disableNotification?: boolean;
 }
 import type { CacheHealth } from "./telegramStore.cache";
@@ -16,6 +15,7 @@ import type { GlobalSearchState } from "./globalSearchState";
 import type { ChatMessageSearchState } from "./chatMessageSearchState";
 import type { ProfileState } from "./profileState";
 import type {
+  SendTarget,
   AuthorizationAction,
   AuthorizationState,
   Chat,
@@ -311,7 +311,7 @@ export interface TelegramState {
   getChatMentionSuggestions: (chatId: string, query: string, recentUserIds: readonly string[]) => Promise<User[]>;
   getCallbackQueryAnswer: (messageId: string, data: string, chatId?: string, signal?: AbortSignal) => Promise<CallbackQueryAnswer | undefined>;
   getInlineQueryResults: (chatId: string, botUsername: string, query: string, offset?: string) => Promise<InlineQueryResultPage | undefined>;
-  sendInlineQueryResultMessage: (chatId: string, botUserId: string, queryId: string, resultId: string, replyToMessageId?: string, topicId?: string) => Promise<boolean>;
+  sendInlineQueryResultMessage: (chatId: string, botUserId: string, queryId: string, resultId: string, replyToMessageId?: string, topicId?: string, discussionThreadId?: string) => Promise<boolean>;
   sendBotStartMessage: (chatId: string, botUserId: string, parameter?: string) => Promise<boolean>;
   loadBlockedSenders: () => Promise<void>;
   setMessageSenderBlocked: (senderId: string, kind: "user" | "chat", blocked: boolean) => Promise<boolean>;
@@ -366,6 +366,7 @@ export interface TelegramState {
     replyQuote?: MessageReplyQuote,
     chatId?: string,
     disableNotification?: boolean,
+    discussionThreadId?: string,
   ) => Promise<boolean>;
   sendAnimation: (
     asset: EmojiPickerAsset,
@@ -373,6 +374,7 @@ export interface TelegramState {
     replyQuote?: MessageReplyQuote,
     chatId?: string,
     disableNotification?: boolean,
+    discussionThreadId?: string,
   ) => Promise<boolean>;
   setSearchQuery: (query: string) => void;
   setChatFilter: (filter: ChatFilter) => void;

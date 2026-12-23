@@ -1,5 +1,6 @@
 import { translate } from "../i18n";
 import { isCaptionContent } from "../telegram/messageContent";
+import { parseConversationKey } from "../telegram/conversationTarget";
 import { useTranslation } from "react-i18next";
 import {
   Bell,
@@ -51,7 +52,7 @@ import { shortcutActionForEvent } from "../shortcuts/shortcuts";
 import { equalFormattedText } from "../utils/formattedText";
 import { activeModal, isAvailableFocusTarget } from "../utils/focusPolicy";
 import { isBlockedWebviewShortcut } from "../utils/webviewGuards";
-import { useTelegramStore } from "../store/telegramStore";
+import { telegramStore, useTelegramStore } from "../store/telegramStore";
 import { colorThemeForThemeId } from "../theme/theme";
 import type { AttachmentSendMode, BotCommandSuggestion, ConnectionStatus, InlineQueryResultPage, Message, MessageReplyQuote, MessageTextEntity, OutgoingAttachment, User } from "../telegram/types";
 import { TELEGRAM_ALBUM_MAX_ITEMS } from "../telegram/types";
@@ -83,6 +84,7 @@ import { ComposerInput, type ComposerInputElement } from "./ComposerInput";
 interface ConversationComposerProps {
   chatId: string;
   draftKey?: string;
+  discussionThreadId?: string;
   editingMessage?: Message;
   replyingTo?: Message;
   replyQuote?: MessageReplyQuote;
@@ -172,6 +174,7 @@ export const ConversationComposer = memo(function ConversationComposer({
   inert = false,
   chatId,
   draftKey = chatId,
+  discussionThreadId,
   editingMessage,
   replyingTo,
   replyQuote,
@@ -210,6 +213,8 @@ export const ConversationComposer = memo(function ConversationComposer({
 }: ConversationComposerProps) {
   const focusComposer = focus.request;
   useTranslation();
+  const target = parseConversationKey(draftKey);
+  const topicId = target.kind === "topic" ? target.topicId : undefined;
   const chatDraft = useTelegramStore((state) => state.drafts.get(draftKey));
   const getChatMentionSuggestions = useTelegramStore((state) => state.getChatMentionSuggestions);
   const activeAccountId = useTelegramStore((state) => state.activeAccountId);
@@ -594,7 +599,7 @@ export const ConversationComposer = memo(function ConversationComposer({
     draftTimerRef.current = undefined;
     const pending = pendingDraftRef.current;
     pendingDraftRef.current = undefined;
-    if (!pending) return;
+    if (!pending || telegramStore.getState().activeAccountId !== activeAccountId) return;
     localDraftDirtyRef.current = false;
     onDraftChange(
       chatId,
@@ -602,9 +607,9 @@ export const ConversationComposer = memo(function ConversationComposer({
       pending.replyToMessageId,
       pending.replyQuote,
       pending.entities,
-      { topicId: draftKey.split(":topic:")[1] },
+      { topicId },
     );
-  }, [chatId, draftKey, onDraftChange]);
+  }, [activeAccountId, chatId, topicId, onDraftChange]);
 
   const scheduleDraft = useCallback((
     text: string,
@@ -645,8 +650,8 @@ export const ConversationComposer = memo(function ConversationComposer({
     typingIdleRef.current = undefined;
     if (!typingActiveRef.current) return;
     typingActiveRef.current = false;
-    void onTypingChange(chatId, false, { topicId: draftKey.split(":topic:")[1] });
-  }, [chatId, draftKey, onTypingChange]);
+    void onTypingChange(chatId, false, { topicId });
+  }, [chatId, topicId, onTypingChange]);
 
   const keepTyping = useCallback((text: string) => {
     if (blockTypingStatus || editingMessage || !text.trim()) {
@@ -655,14 +660,14 @@ export const ConversationComposer = memo(function ConversationComposer({
     }
     if (!typingActiveRef.current) {
       typingActiveRef.current = true;
-      void onTypingChange(chatId, true, { topicId: draftKey.split(":topic:")[1] });
+      void onTypingChange(chatId, true, { topicId });
       typingRefreshRef.current = globalThis.setInterval(() => {
-        if (typingActiveRef.current) void onTypingChange(chatId, true, { topicId: draftKey.split(":topic:")[1] });
+        if (typingActiveRef.current) void onTypingChange(chatId, true, { topicId });
       }, TYPING_REFRESH_MS);
     }
     if (typingIdleRef.current) globalThis.clearTimeout(typingIdleRef.current);
     typingIdleRef.current = globalThis.setTimeout(stopTyping, TYPING_IDLE_MS);
-  }, [blockTypingStatus, chatId, draftKey, editingMessage, onTypingChange, stopTyping]);
+  }, [blockTypingStatus, chatId, topicId, editingMessage, onTypingChange, stopTyping]);
 
   const commitInputSideEffects = useCallback((value: string) => {
     if (editingMessage) return;
@@ -1029,7 +1034,7 @@ export const ConversationComposer = memo(function ConversationComposer({
     draftRef.current = "";
     mentionEntitiesRef.current = [];
     setDraft("");
-    onDraftChange(chatId, "", undefined, undefined, undefined, { topicId: draftKey.split(":topic:")[1] });
+    onDraftChange(chatId, "", undefined, undefined, undefined, { topicId });
   };
 
   const sendPendingAttachments = async () => {
@@ -1220,10 +1225,10 @@ export const ConversationComposer = memo(function ConversationComposer({
       undefined,
       undefined,
       mentionEntitiesRef.current,
-      { topicId: draftKey.split(":topic:")[1] },
+      { topicId },
     );
     onCancelReply();
-  }, [chatId, draftKey, onCancelReply, onDraftChange]);
+  }, [chatId, topicId, onCancelReply, onDraftChange]);
   const cancelReply = useCallback(() => { clearReply(); focusComposer(); }, [clearReply, focusComposer]);
 
   const handleFileDrop = useCallback((files: File[]) => {
@@ -1324,6 +1329,7 @@ export const ConversationComposer = memo(function ConversationComposer({
         {emojiPickerOpen && !editingMessage ? (
           <EmojiPicker
             chatId={chatId}
+            discussionThreadId={discussionThreadId}
             replyToMessageId={replyingTo?.id ?? chatDraft?.replyToMessageId}
             replyQuote={activeReplyQuote}
             disableNotification={disableNotification}

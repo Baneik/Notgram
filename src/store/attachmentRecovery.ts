@@ -1,5 +1,6 @@
 import { emitTo, listen } from "@tauri-apps/api/event";
 import { translate } from "../i18n";
+import { discussionDraftKey, historyScopeKey, parseConversationKey } from "../telegram/conversationTarget";
 import { attachmentOutbox } from "./attachmentOutbox";
 import { telegramStore } from "./telegramStore";
 
@@ -11,8 +12,23 @@ export async function restoreAttachmentBatch(accountId: string, id: string) {
   const route = batch.recovery;
   const chatId = typeof route?.chatId === "string" ? route.chatId : state.activeChatId;
   if (!chatId) throw new Error(translate("请先选择附件要恢复到的会话"));
-  const draftKey = typeof route?.draftKey === "string" ? route.draftKey
-    : typeof route?.topicId === "string" ? `${chatId}:topic:${route.topicId}` : chatId;
+  let draftKey = typeof route?.draftKey === "string" ? route.draftKey : undefined;
+  if (!draftKey && typeof route?.discussionThreadId === "string") {
+    // Older queued batches stored only the linked group and thread. A group
+    // draft is never a safe fallback if the originating post is unavailable.
+    for (const messages of state.messages.values()) {
+      const post = messages.find(message => message.discussionThread?.chatId === chatId &&
+        message.discussionThread.messageId === route.discussionThreadId);
+      if (post) {
+        draftKey = discussionDraftKey(post.chatId, post.id);
+        break;
+      }
+    }
+    if (!draftKey) throw new Error(translate("无法恢复附件"));
+  }
+  draftKey ??= historyScopeKey(chatId, typeof route?.topicId === "string" ? route.topicId : undefined);
+  const target = parseConversationKey(draftKey);
+  if (target.kind !== "discussion" && target.chatId !== chatId) throw new Error(translate("无法恢复附件"));
   if (state.localAttachmentDrafts.has(draftKey)) throw new Error(translate("目标会话已有附件草稿，请先处理已有草稿"));
   const stored = await attachmentOutbox.get(id, accountId, true);
   const current = telegramStore.getState();
@@ -22,8 +38,9 @@ export async function restoreAttachmentBatch(accountId: string, id: string) {
     mode: route?.mode === "file" ? "file" : "media", hasSpoiler: route?.hasSpoiler === true, muteVideos: route?.muteVideos === true,
   })) throw new Error(translate("无法恢复附件"));
   if (typeof route?.caption === "string" && route.caption.trim()) {
-    if (route?.topicId) current.updateThreadDraft(draftKey, chatId, route.caption);
-    else current.updateChatDraft(chatId, route.caption);
+    if (telegramStore.getState().activeAccountId !== accountId) throw new Error(translate("无法恢复附件"));
+    if (target.kind === "discussion") current.updateThreadDraft(draftKey, chatId, route.caption);
+    else current.updateChatDraft(chatId, route.caption, undefined, undefined, undefined, { topicId: target.topicId });
   }
 }
 

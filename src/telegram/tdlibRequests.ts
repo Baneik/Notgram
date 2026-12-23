@@ -19,6 +19,11 @@ export const forumTopicObject = (topicId?: string): TdObject | null => topicId
   ? { "@type": "messageTopicForum", forum_topic_id: numericId(topicId) }
   : null;
 
+export const sendTopicObject = (topicId?: string, discussionThreadId?: string): TdObject | null =>
+  discussionThreadId
+    ? { "@type": "messageTopicThread", message_thread_id: numericId(discussionThreadId) }
+    : forumTopicObject(topicId);
+
 export const formattedTextObject = (
   text: string,
   entities: readonly MessageTextEntity[] = [],
