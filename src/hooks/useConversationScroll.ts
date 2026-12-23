@@ -10,7 +10,7 @@ import {
   type WheelEvent as ReactWheelEvent,
 } from "react";
 import { flushSync } from "react-dom";
-import type { IndexLocationWithAlign, VirtuosoHandle } from "react-virtuoso";
+import type { VirtuosoHandle } from "react-virtuoso";
 import type { Message } from "../telegram/types";
 import { useConversationGeometry } from "../components/ConversationSurface";
 import { remeasureMessageText } from "../components/MessageTextFlow";
@@ -42,6 +42,12 @@ import {
 } from "../utils/conversationJumpSnapshot";
 import {
   appendedMessageCount,
+  BOTTOM_PROXIMITY_PX,
+  BOTTOM_WHEEL_GUARD_PX,
+  conversationEntryLocation,
+  conversationFollowIntent,
+  entryTailAction,
+  type EntryTailState,
   conversationLayouts,
   conversationGeometryKey,
   conversationScrollMemory,
@@ -87,11 +93,6 @@ import {
   type BottomReconcileState,
 } from "./conversationBottomState";
 
-const BOTTOM_PROXIMITY_PX = 32;
-// Bottom following targets the raw scroll maximum, including the end sentinel.
-// Only absorb rounding at that maximum; guarding the whole sentinel traps the
-// last message against (or underneath) the composer before its gap is visible.
-const BOTTOM_WHEEL_GUARD_PX = 1;
 const historyTriggerDistance = (element: HTMLElement) => Math.max(64, element.clientHeight);
 const BOTTOM_RECONCILE_MAX_FRAMES = 8;
 const BOTTOM_RECONCILE_STABLE_FRAMES = 2;
@@ -367,8 +368,7 @@ export const useConversationScroll = ({
     memory?: ConversationScrollMemory;
     bottom: boolean;
     fitBoundary?: string;
-    fitChecked?: boolean;
-    fitAccepted?: boolean;
+    tailState?: EntryTailState;
   } | undefined>(undefined);
   const appliedEntryMemoryRef = useRef<string | undefined>(undefined);
   const [unavailableEntryAnchor, setUnavailableEntryAnchor] = useState<string>();
@@ -543,54 +543,16 @@ export const useConversationScroll = ({
   if (initialLocationRef.current?.identity !== initialLocationIdentity ||
     (initialLocationRef.current.mode === "pending" &&
       (targetReady || unavailableEntryAnchor === entryMemoryIdentity))) {
-    const storedAnchorIndex = entryAnchor
-      ? messageItemIndexes.get(entryAnchor.messageId)
-      : undefined;
-    const targetIndex = requestedTargetId
-      ? messageItemIndexes.get(requestedTargetId)
-      : undefined;
-    let location: IndexLocationWithAlign | number = 0;
-    let mode: InitialLocation["mode"] = "empty";
-    let targetMessageId: string | undefined;
-    let targetOffset: number | undefined;
-
-    if ((requestedTargetId && targetIndex === undefined) || (entryAnchor && storedAnchorIndex === undefined)) {
-      mode = "pending";
-      targetMessageId = requestedTargetId ?? entryAnchor?.messageId;
-    } else if (virtualItemCount > 0) {
-      if (searchActive) {
-        mode = "search";
-      } else if (targetIndex !== undefined) {
-        location = { index: targetIndex, align: "center", behavior: "auto" };
-        mode = "anchor";
-        targetMessageId = requestedTargetId;
-      } else if (pendingLatestRequest || entryMemory.bottom) {
-        location = { index: "LAST", align: "end", behavior: "auto" };
-        mode = "bottom";
-      } else if (storedAnchorIndex !== undefined) {
-        const fitBoundaryIndex = entryMemory.fitBoundary
-          ? messageItemIndexes.get(entryMemory.fitBoundary) : undefined;
-        location = {
-          index: fitBoundaryIndex ?? storedAnchorIndex,
-          align: "start",
-          offset: fitBoundaryIndex !== undefined ? 0 : -(entryAnchor?.offset ?? 0),
-          behavior: "auto",
-        };
-        mode = "anchor";
-        targetMessageId = fitBoundaryIndex !== undefined ? entryMemory.fitBoundary : entryAnchor?.messageId;
-        targetOffset = fitBoundaryIndex !== undefined ? 0 : entryAnchor?.offset;
-      } else {
-        // An unavailable reading anchor is not a request to skip to latest.
-        mode = "anchor";
-      }
-    }
-    initialLocationRef.current = {
+    initialLocationRef.current = conversationEntryLocation({
       identity: initialLocationIdentity,
-      location,
-      mode,
-      targetMessageId,
-      targetOffset,
-    };
+      indexes: messageItemIndexes,
+      virtualItemCount,
+      searchActive,
+      bottom: Boolean(pendingLatestRequest || entryMemory.bottom),
+      requestedTargetId,
+      anchor: entryAnchor,
+      fitBoundary: entryMemory.fitBoundary,
+    });
   }
 
   const initialLocation = initialLocationRef.current!;
@@ -1954,12 +1916,11 @@ export const useConversationScroll = ({
       }
       const entry = entryMemoryRef.current;
       const element = messageListRef.current;
-      if (control.mode === "restoring" && entry?.fitBoundary && (!entry.fitChecked || entry.fitAccepted) && element) {
+      if (control.mode === "restoring" && entry?.fitBoundary && entry.tailState !== "restoring" && element) {
         const tail = conversationEntryTail(entry.memory, visibleMessagesRef.current);
-        const fits = tail && conversationEntryTailFits(element, tail);
-        if (!entry.fitChecked && fits) {
-          entry.fitChecked = true;
-          entry.fitAccepted = true;
+        const action = entryTailAction(entry.tailState, Boolean(tail && conversationEntryTailFits(element, tail)));
+        if (action === "pin") {
+          entry.tailState = "pinning";
           // Decide while entry is still hidden, then let the existing bottom
           // coordinator own final alignment. Never move an already shown entry.
           initialLocationRef.current = { identity, mode: "bottom", location: { index: "LAST", align: "end" } };
@@ -1968,11 +1929,10 @@ export const useConversationScroll = ({
           pinToBottom();
           settleBottomPosition(identity, expectedVirtuosoKey, generation, finishPositioning);
           return;
-        } else if (!fits) {
+        } else if (action === "restore") {
           // Include arrivals or layout changes during bottom settlement in the
           // final decision, before publishing the first visible viewport.
-          entry.fitChecked = true;
-          entry.fitAccepted = false;
+          entry.tailState = "restoring";
           element.style.setProperty("--conversation-entry-start-space", `${entry.memory?.leadingSpace ?? 0}px`);
           const pendingNewCount = (entry.memory?.pendingNewCount ?? 0) +
             appendedMessageCount(visibleMessagesRef.current, entry.memory?.lastKnownMessageId);
@@ -2056,7 +2016,7 @@ export const useConversationScroll = ({
             expectedVirtuosoKey,
             generation,
             finishPositioning,
-            Boolean(entryMemoryRef.current?.fitBoundary && !entryMemoryRef.current.fitChecked),
+            Boolean(entryMemoryRef.current?.fitBoundary && !entryMemoryRef.current.tailState),
           );
         } else finishPositioning();
       });
@@ -3068,7 +3028,7 @@ export const useConversationScroll = ({
     if (list && reconcileReadingPosition(list, pointerActiveRef.current || middleAutoScrollRef.current ||
       performance.now() <= userIntentUntilRef.current)) return;
     if (control.mode === "restoring" && entryMemoryRef.current?.fitBoundary &&
-      !entryMemoryRef.current.fitChecked) return;
+      !entryMemoryRef.current.tailState) return;
     if (
       memory?.followLatest !== false &&
       (control.mode === "following" ||
@@ -3416,7 +3376,6 @@ export const useConversationScroll = ({
     }
     reconcileReadingPosition(element, true);
     const bottomDistance = distanceFromBottom(element);
-    const atBottom = !hasNewerMessages && bottomDistance <= BOTTOM_PROXIMITY_PX;
     const previousScrollTop = userScrollTopRef.current;
     const measuredDirection = previousScrollTop === undefined
       ? undefined
@@ -3427,6 +3386,9 @@ export const useConversationScroll = ({
           : undefined;
     userScrollTopRef.current = element.scrollTop;
     const direction = timedIntent ? userScrollDirectionRef.current ?? measuredDirection : measuredDirection;
+    const { atBottom, followLatest } = conversationFollowIntent(
+      current?.followLatest, bottomDistance, hasNewerMessages, direction, pointerInitiated,
+    );
     if (pointerInitiated && measuredDirection) {
       setHighlightedMessage(undefined);
       if (pointerActiveRef.current) pointerScrolledRef.current = true;
@@ -3455,15 +3417,6 @@ export const useConversationScroll = ({
       interruptControlledPositioning(atBottom ? "following" : "detached");
       control = scrollControlRef.current;
     }
-    // The proximity threshold is useful for an existing follower. Only the
-    // actual end of the list can reacquire following after a departure.
-    const followLatest = (atBottom && direction !== "up" && (
-      current?.followLatest !== false || bottomDistance <= BOTTOM_WHEEL_GUARD_PX
-    )) || (
-      !pointerInitiated &&
-      direction === "down" &&
-      current?.followLatest === true
-    );
     control.mode = followLatest ? "following" : "detached";
     writeMemory(
       currentScrollKey,

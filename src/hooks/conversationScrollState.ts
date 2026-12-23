@@ -99,6 +99,72 @@ export interface InitialLocation {
   targetOffset?: number;
 }
 
+interface EntryOptions {
+  identity: string;
+  indexes: ReadonlyMap<string, number>;
+  virtualItemCount: number;
+  searchActive: boolean;
+  bottom: boolean;
+  requestedTargetId?: string;
+  anchor?: { messageId: string; offset: number };
+  fitBoundary?: string;
+}
+
+export const conversationEntryLocation = ({
+  identity, indexes, virtualItemCount, searchActive, bottom, requestedTargetId, anchor, fitBoundary,
+}: EntryOptions): InitialLocation => {
+  const targetIndex = requestedTargetId ? indexes.get(requestedTargetId) : undefined;
+  const storedIndex = anchor && indexes.get(anchor.messageId);
+  if ((requestedTargetId && targetIndex === undefined) || (anchor && storedIndex === undefined)) {
+    return { identity, mode: "pending", location: 0, targetMessageId: requestedTargetId ?? anchor?.messageId };
+  }
+  if (!virtualItemCount) return { identity, mode: "empty", location: 0 };
+  if (searchActive) return { identity, mode: "search", location: 0 };
+  if (targetIndex !== undefined) {
+    return { identity, mode: "anchor", targetMessageId: requestedTargetId,
+      location: { index: targetIndex, align: "center", behavior: "auto" } };
+  }
+  if (bottom) return { identity, mode: "bottom", location: { index: "LAST", align: "end", behavior: "auto" } };
+  // An unavailable reading anchor is not a request to skip to latest.
+  if (!anchor || storedIndex === undefined) return { identity, mode: "anchor", location: 0 };
+  const boundaryIndex = fitBoundary ? indexes.get(fitBoundary) : undefined;
+  const offset = boundaryIndex === undefined ? anchor.offset : 0;
+  return {
+    identity, mode: "anchor", targetMessageId: boundaryIndex === undefined ? anchor.messageId : fitBoundary,
+    targetOffset: offset,
+    location: { index: boundaryIndex ?? storedIndex, align: "start", offset: boundaryIndex === undefined ? -offset : 0, behavior: "auto" },
+  };
+};
+
+export type EntryTailState = "pinning" | "restoring";
+
+// Recheck after pinning while the viewport is still hidden. Once we fall back
+// to the saved anchor, a late resize cannot reopen the decision.
+export const entryTailAction = (state: EntryTailState | undefined, fits: boolean) => {
+  if (state === "restoring") return "publish";
+  if (!fits) return "restore";
+  return state === "pinning" ? "publish" : "pin";
+};
+
+export const BOTTOM_PROXIMITY_PX = 32;
+// Only absorb rounding at the raw scroll maximum, including the end sentinel.
+export const BOTTOM_WHEEL_GUARD_PX = 1;
+
+export const conversationFollowIntent = (
+  wasFollowing: boolean | undefined,
+  bottomDistance: number,
+  hasNewerMessages: boolean,
+  direction: "up" | "down" | undefined,
+  pointerInitiated: boolean,
+) => {
+  const atBottom = !hasNewerMessages && bottomDistance <= BOTTOM_PROXIMITY_PX;
+  // A detached reader must reach the actual end to resume following.
+  const followLatest = (atBottom && direction !== "up" && (
+    wasFollowing !== false || bottomDistance <= BOTTOM_WHEEL_GUARD_PX
+  )) || (!pointerInitiated && direction === "down" && wasFollowing === true);
+  return { atBottom, followLatest };
+};
+
 export const conversationScrollMemory = new Map<string, ConversationScrollMemory>();
 export const conversationVirtuosoSnapshots = new Map<string, {
   state: StateSnapshot;

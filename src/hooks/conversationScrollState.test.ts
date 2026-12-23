@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   captureActiveConversationScrollState,
+  conversationEntryLocation,
+  conversationFollowIntent,
+  entryTailAction,
   isMessageFullyVisible,
   matchesVirtualMessageLayout,
   matchesMeasuredMessages,
@@ -13,6 +16,47 @@ import {
   type ConversationScrollMemory,
 } from "./conversationScrollState";
 import type { Message } from "../telegram/types";
+
+describe("conversation viewport decisions", () => {
+  const options = {
+    identity: "chat", indexes: new Map([["a", 0], ["b", 1]]),
+    virtualItemCount: 2, searchActive: false, bottom: false,
+  };
+
+  it("waits for the requested message and centers it ahead of an implicit bottom", () => {
+    const request = { ...options, bottom: true, requestedTargetId: "c" };
+    expect(conversationEntryLocation(request)).toMatchObject({ mode: "pending", targetMessageId: "c" });
+    expect(conversationEntryLocation({ ...request, indexes: new Map([["c", 0]]) }))
+      .toMatchObject({ mode: "anchor", location: { index: 0, align: "center" } });
+    expect(conversationEntryLocation({ ...options, bottom: true })).toMatchObject({ mode: "bottom" });
+    expect(conversationEntryLocation({ ...options, searchActive: true, bottom: true }).mode).toBe("search");
+    expect(conversationEntryLocation({ ...options, virtualItemCount: 0 }).mode).toBe("empty");
+  });
+
+  it("tests the old tail before restoring the original fractional offset", () => {
+    const saved = { ...options, anchor: { messageId: "a", offset: -12.25 } };
+    expect(conversationEntryLocation({ ...saved, fitBoundary: "b" }))
+      .toMatchObject({ targetMessageId: "b", targetOffset: 0, location: { index: 1, align: "start" } });
+    expect(conversationEntryLocation(saved))
+      .toMatchObject({ targetMessageId: "a", targetOffset: -12.25, location: { index: 0, offset: 12.25 } });
+    expect(conversationEntryLocation(options).mode).toBe("anchor");
+    expect(entryTailAction(undefined, true)).toBe("pin");
+    expect(entryTailAction("pinning", true)).toBe("publish");
+    expect(entryTailAction("pinning", false)).toBe("restore");
+    expect(entryTailAction("restoring", true)).toBe("publish");
+  });
+
+  it("replays upward departure, approach, and reacquisition at the raw end", () => {
+    const up = conversationFollowIntent(true, 0.5, false, "up", false);
+    expect(up).toEqual({ atBottom: true, followLatest: false });
+    const near = conversationFollowIntent(up.followLatest, 2, false, "down", true);
+    expect(near).toEqual({ atBottom: true, followLatest: false });
+    expect(conversationFollowIntent(near.followLatest, 1, false, "down", true).followLatest).toBe(true);
+    expect(conversationFollowIntent(false, 0, true, "down", true).followLatest).toBe(false);
+    expect(conversationFollowIntent(true, 33, false, "down", false).followLatest).toBe(true);
+    expect(conversationFollowIntent(true, 33, false, "down", true).followLatest).toBe(false);
+  });
+});
 
 describe("conversation reentry checkpoints", () => {
   const messages = ["a", "b", "c", "d"].map((id, index) => ({
