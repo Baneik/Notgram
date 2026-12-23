@@ -1396,6 +1396,7 @@ export function Conversation({
   useEffect(() => {
     if (!messageListElement) return;
     const hideAtBottom = () => {
+      if (dateIndicatorFrameRef.current === undefined && dateIndicatorHideTimerRef.current === undefined) return;
       const distance = messageListElement.scrollHeight -
         messageListElement.clientHeight - messageListElement.scrollTop;
       if (distance <= 1) hideDateIndicator();

@@ -135,6 +135,7 @@ const conversationLeadingSpace = (element: HTMLElement) => {
 type ScrollControlMode = "following" | "detached" | "restoring" | "navigating";
 type UserScrollDirection = "up" | "down";
 type BottomPinMode = "settle" | "track" | "motion";
+type BottomGeometry = Pick<HTMLElement, "scrollHeight" | "clientHeight">;
 
 export interface ConversationUserScroll {
   element: HTMLDivElement;
@@ -752,7 +753,7 @@ export const useConversationScroll = ({
     return memory;
   }, [updateFollowingState, updateNewMessageNotice]);
 
-  const pinToBottom = useCallback((geometry?: { scrollHeight: number; clientHeight: number }) => {
+  const pinToBottom = useCallback((geometry?: BottomGeometry) => {
     const element = messageListRef.current;
     if (!element || !currentScrollKey || searchActive) return false;
     if (conversationScrollMemory.get(currentScrollKey)?.followLatest === false) return false;
@@ -770,6 +771,7 @@ export const useConversationScroll = ({
   const scheduleBottomPin = useCallback((
     onSettled?: () => void,
     mode: BottomPinMode = "settle",
+    geometry?: BottomGeometry,
   ) => {
     if (!currentScrollKey || searchActive) return false;
     if (scrollControlRef.current.mode === "restoring" && initialLocationRef.current?.mode !== "bottom") return false;
@@ -819,7 +821,7 @@ export const useConversationScroll = ({
         shouldPinImmediately = pendingRequest.mountCommitted && mode !== "settle";
       }
       if (onSettled) pendingRequest.onSettled.add(onSettled);
-      if (shouldPinImmediately) pinToBottom();
+      if (shouldPinImmediately) pinToBottom(geometry);
     } else {
       if (bottomFrameRef.current !== undefined) {
         cancelAnimationFrame(bottomFrameRef.current);
@@ -839,7 +841,7 @@ export const useConversationScroll = ({
         state: startBottomReconcile(maxFrames),
         onSettled: new Set(onSettled ? [onSettled] : []),
       };
-      if (mountCommitted && mode !== "settle") pinToBottom();
+      if (mountCommitted && mode !== "settle") pinToBottom(geometry);
     }
     if (bottomFrameRef.current !== undefined) return true;
     const reconcile = () => {
@@ -933,7 +935,7 @@ export const useConversationScroll = ({
     if (!scheduleBottomPin(onSettled)) releasePositioning();
   }, [currentScrollKey, scheduleBottomPin, searchActive]);
 
-  const reconcileBottomViewport = useCallback(() => {
+  const reconcileBottomViewport = useCallback((geometry?: BottomGeometry) => {
     const control = scrollControlRef.current;
     const followsLatest = control.mode === "following" ||
       (control.mode === "restoring" && initialLocationRef.current?.mode === "bottom");
@@ -941,19 +943,23 @@ export const useConversationScroll = ({
       ? conversationScrollMemory.get(currentScrollKey)
       : undefined;
     if (memory?.followLatest === false || !followsLatest) return false;
-    return scheduleBottomPin(undefined, "track");
+    return scheduleBottomPin(undefined, "track", geometry);
   }, [currentScrollKey, scheduleBottomPin]);
 
   useLayoutEffect(() => {
     if (!messageListElement) return;
     const viewport = messageListElement.closest<HTMLElement>(".message-list-shell") ??
       messageListElement;
-    let previousGeometry = `${messageListElement.clientHeight}:${messageListElement.scrollHeight}`;
+    let previousHeight = messageListElement.clientHeight;
+    let previousContentHeight = messageListElement.scrollHeight;
     const observer = new ResizeObserver(() => {
-      const geometry = `${messageListElement.clientHeight}:${messageListElement.scrollHeight}`;
-      if (geometry === previousGeometry) return;
-      previousGeometry = geometry;
-      reconcileBottomViewport();
+      if (messageListRef.current !== messageListElement) return;
+      const { clientHeight, scrollHeight } = messageListElement;
+      if (clientHeight === previousHeight && scrollHeight === previousContentHeight) return;
+      previousHeight = clientHeight;
+      previousContentHeight = scrollHeight;
+      // Reuse this measurement only for the synchronous pin. Later frames remeasure.
+      reconcileBottomViewport({ clientHeight, scrollHeight });
     });
     observer.observe(viewport);
     observer.observe(messageListElement);
@@ -2959,9 +2965,11 @@ export const useConversationScroll = ({
       // observer/RAF. Finish authorized bottom following before freezing that
       // transient displacement as a detached departure checkpoint. The normal
       // coordinator still yields to reading, navigation and active user input.
-      if (distanceFromBottom(element) > BOTTOM_WHEEL_GUARD_PX) reconcileBottomViewport();
+      let bottomDistance = distanceFromBottom(element);
+      if (bottomDistance > BOTTOM_WHEEL_GUARD_PX && reconcileBottomViewport()) {
+        bottomDistance = distanceFromBottom(element);
+      }
       const current = conversationScrollMemory.get(key);
-      const bottomDistance = distanceFromBottom(element);
       const followLatest = current?.followLatest ??
         bottomDistance <= BOTTOM_PROXIMITY_PX;
       const anchor = visibleAnchor(element);
