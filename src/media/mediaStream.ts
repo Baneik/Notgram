@@ -13,7 +13,7 @@ export const mediaStreamOwner = (source?: string): MediaStreamOwner | undefined 
   try {
     const url = new URL(source);
     const session = url.searchParams.get("session"), lease = url.searchParams.get("lease");
-    if (session === null || lease === null) return undefined;
+    if (!session || !lease || !/^\d+$/.test(session) || !/^\d+$/.test(lease)) return undefined;
     const result = { session: Number(session), lease: Number(lease) };
     return Object.values(result).every(value => Number.isSafeInteger(value) && value >= 0) ? result : undefined;
   } catch { return undefined; }
@@ -28,6 +28,7 @@ export const updateMediaStreamPlayback = async (
 ) => {
   if (!isTauri() || fileId === undefined) return;
   const owner = mediaStreamOwner(source);
+  if (source !== undefined && !owner) return;
   await invoke("telegram_update_media_stream", {
     fileId,
     currentTime,
@@ -39,7 +40,9 @@ export const updateMediaStreamPlayback = async (
 
 export const suspendMediaStream = async (fileId: number | undefined, source?: string) => {
   if (!isTauri() || fileId === undefined) return;
-  await invoke("telegram_suspend_media_stream", { fileId, ...mediaStreamOwner(source) });
+  const owner = mediaStreamOwner(source);
+  if (source !== undefined && !owner) return;
+  await invoke("telegram_suspend_media_stream", { fileId, ...owner });
 };
 
 export const readMediaStreamStatus = async (
@@ -48,7 +51,7 @@ export const readMediaStreamStatus = async (
 ): Promise<MediaStreamStatus | undefined> => {
   if (!isTauri() || fileId === undefined) return undefined;
   const owner = mediaStreamOwner(source);
-  if (source && !owner) return undefined;
+  if (source !== undefined && !owner) return undefined;
   return invoke<MediaStreamStatus | null>("telegram_media_stream_status", { fileId, ...(owner ? { owner } : {}) })
     .then((status) => status ?? undefined);
 };

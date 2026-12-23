@@ -53,6 +53,108 @@ const message = (file: TdObject): TdObject => ({
   content: { "@type": "messagePhoto", photo: { sizes: [{ width: 800, height: 600, photo: file }] } },
 });
 
+const mediaSession = () => {
+  const invoke = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("window", { __TAURI_INTERNALS__: {
+    invoke,
+    convertFileSrc: (id: string) => `https://notgram-media.localhost/${id}`,
+  } });
+  const transport = new TauriTelegramTransport();
+  const internal = transport as unknown as {
+    request: (request: TdObject) => Promise<TdObject>;
+    resetSessionState: () => void;
+    updateFile: (file: TdObject) => void;
+  };
+  const request = vi.fn(async (_request: TdObject) => photo(false));
+  internal.request = request;
+  return { transport, internal, request, invoke };
+};
+
+it("owns a download through its single native save and retires the wait on session reset", async () => {
+  const { transport, internal, invoke } = mediaSession();
+  let finish!: (path: string) => void;
+  invoke.mockReturnValueOnce(new Promise<string>(resolve => { finish = resolve; }));
+  const first = transport.downloadFile(91, "photo.jpg");
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
+  transport.resetSyncState();
+  internal.updateFile(photo(false));
+  const shared = transport.downloadFile(91, "photo.jpg");
+  await Promise.resolve();
+  expect(invoke).toHaveBeenCalledTimes(1);
+  internal.resetSessionState();
+  const retired = Promise.allSettled([first, shared]);
+  invoke.mockResolvedValueOnce("new.jpg");
+  const next = transport.downloadFile(91, "photo.jpg");
+  finish("old.jpg");
+  expect(await retired).toMatchObject([{ status: "rejected" }, { status: "rejected" }]);
+  await expect(next).resolves.toBe("new.jpg");
+  expect(invoke).toHaveBeenCalledTimes(2);
+});
+
+it("does not return a retained file saved by a replaced session", async () => {
+  const { transport, internal, invoke } = mediaSession();
+  invoke.mockResolvedValueOnce("old.jpg");
+  const saved = transport.downloadFile(91, "photo.jpg", "retained.jpg");
+  internal.resetSessionState();
+  await expect(saved).rejects.toThrow("TDLib session superseded");
+});
+
+it("does not queue a picker asset from the previous session after lookup", async () => {
+  const { transport, internal, request } = mediaSession();
+  request.mockResolvedValueOnce(photo(true));
+  const asset = transport.loadEmojiAsset({ id: "a", fileId: 91, kind: "sticker", fileName: "a.webp" });
+  internal.resetSessionState();
+  await expect(asset).rejects.toThrow("TDLib session superseded");
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+const stream = { fileId: 91, size: 4096 };
+
+it("only unblocks prefetch when the current session and lease are released", async () => {
+  const { transport, invoke, request } = mediaSession();
+  invoke.mockResolvedValueOnce({ session: 4, lease: 1 });
+  const source = await transport.streamFile(stream);
+  transport.resetSyncState();
+  await transport.suspendFileStream(91, "invalid");
+  expect(invoke).toHaveBeenCalledTimes(1);
+  await transport.suspendFileStream(91, source.replace("session=4", "session=3"));
+  await transport.cacheFile(91);
+  expect(request).not.toHaveBeenCalled();
+  await transport.suspendFileStream(91, source);
+  expect(invoke.mock.calls.at(-1)?.slice(0, 2)).toEqual(["telegram_suspend_media_stream", { fileId: 91, session: 4, lease: 1 }]);
+  await transport.cacheFile(91);
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it("does not undo explicit cancellation when releasing a stream", async () => {
+  const { transport, invoke, request } = mediaSession();
+  invoke.mockResolvedValueOnce({ session: 4, lease: 1 });
+  const source = await transport.streamFile(stream);
+  await transport.cancelFileDownload(91);
+  await transport.suspendFileStream(91, source);
+  await transport.cacheFile(91);
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(request).toHaveBeenCalledWith(expect.objectContaining({ "@type": "cancelDownloadFile" }));
+});
+
+it.each([false, true])("releases a late registration without disturbing its replacement (reset: %s)", async reset => {
+  const { transport, internal, request, invoke } = mediaSession();
+  let finish!: (owner: { session: number; lease: number }) => void;
+  invoke.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  const first = transport.streamFile(stream);
+  if (reset) internal.resetSessionState();
+  invoke.mockResolvedValueOnce({ session: 4, lease: 2 });
+  const source = await transport.streamFile(stream);
+  finish({ session: 4, lease: 1 });
+  await expect(first).rejects.toThrow("TDLib session superseded");
+  expect(invoke.mock.calls.at(-1)?.slice(0, 2)).toEqual(["telegram_suspend_media_stream", { fileId: 91, session: 4, lease: 1 }]);
+  await transport.cacheFile(91);
+  expect(request).not.toHaveBeenCalled();
+  await transport.suspendFileStream(91, source);
+  await transport.cacheFile(91);
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
 it.each([false, true])("keeps file completion after batched history hydration (known message: %s)", async known => {
   const transport = new TauriTelegramTransport();
   const internal = transport as unknown as {

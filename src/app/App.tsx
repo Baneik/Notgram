@@ -204,8 +204,10 @@ export function App() {
   useEffect(() => telegramStore.subscribe((state, previous) => {
     // File IDs belong to one account. Stop viewer requests synchronously when
     // an account transition starts, before its delayed prefetch can run.
-    if (state.accountSwitching || state.activeAccountId !== previous.activeAccountId) {
+    if (state.messageActionSignal !== previous.messageActionSignal ||
+        (state.accountSwitching && !previous.accountSwitching) || state.activeAccountId !== previous.activeAccountId) {
       closeActiveMediaViewerWindow();
+      audioPlaybackController.reset();
       mediaPlaybackCoordinator.clearResumePositions();
     }
   }), []);
@@ -601,22 +603,18 @@ export function App() {
     writeManagedDownloadRequests(managedDownloadRequests.values());
   }, [managedDownloadRequests]);
   const requestDownload = useCallback((fileId: number, fileName: string) => {
+    const state = telegramStore.getState();
+    if (state.accountPending || state.activeAccountId !== activeAccountId) return Promise.resolve();
     const key = `${activeAccountId}:${fileId}`;
-    setManagedDownloadRequests((current) => {
-      const next = new Map(current);
-      next.set(key, managedDownloadIndex.createRequest(
-        activeAccountId,
-        fileId,
-        fileName,
-        telegramStore.getState().chats,
-        current.get(key),
-      ));
-      return next;
-    });
+    // A cancel or retry can replace this record before the native save returns.
+    const request = managedDownloadIndex.createRequest(
+      activeAccountId, fileId, fileName, state.chats, managedDownloadRequestsRef.current.get(key),
+    );
+    setManagedDownloadRequests((current) => new Map(current).set(key, request));
     return downloadFile(fileId, fileName).then((savedPath) => {
       setManagedDownloadRequests((current) => {
         const record = current.get(key);
-        if (!record) return current;
+        if (record !== request) return current;
         const next = new Map(current);
         next.set(key, {
           ...record,
@@ -630,7 +628,7 @@ export function App() {
     }).catch((error: unknown) => {
       setManagedDownloadRequests((current) => {
         const record = current.get(key);
-        if (!record || record.status === "cancelled") return current;
+        if (record !== request) return current;
         const message = error instanceof Error ? error.message : translate("文件下载失败");
         const next = new Map(current);
         next.set(key, {
@@ -644,6 +642,8 @@ export function App() {
     });
   }, [activeAccountId, downloadFile, managedDownloadIndex]);
   const cancelManagedDownload = useCallback((fileId: number) => {
+    const state = telegramStore.getState();
+    if (state.accountPending || state.activeAccountId !== activeAccountId) return Promise.resolve();
     const key = `${activeAccountId}:${fileId}`;
     setManagedDownloadRequests((current) => {
       const record = current.get(key);
@@ -832,8 +832,6 @@ export function App() {
     setActiveDiscussionPostId(undefined);
     chatOpenGenerationRef.current += 1;
     pendingConversationRefreshRef.current = undefined;
-    audioPlaybackController.close();
-    audioPlaybackController.clear();
   }, [accountSwitching]);
   const openSettings = useCallback(() => {
     void openSettingsWindow()

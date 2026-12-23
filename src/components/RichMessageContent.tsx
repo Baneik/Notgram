@@ -48,7 +48,7 @@ interface RichMessageContentProps {
   onCancelDownload: (fileId: number) => Promise<void>;
   onRecoverFile: (fileId: number, priority?: number) => Promise<boolean>;
   onStream: (fileId: number, size: number, mimeType?: string) => Promise<string | undefined>;
-  onSuspendStream: (fileId: number) => Promise<void>;
+  onSuspendStream: (fileId: number, source?: string) => Promise<void>;
   onSearchHashtag?: (hashtag: string) => void;
   onCollapseQuote?: CollapseQuoteHandler;
   onExpandQuote?: ExpandQuoteHandler;
@@ -300,9 +300,7 @@ function RichMediaBlock({ media, context, blockKey }: {
         onRecoverFile={media.fileId !== undefined
           ? () => context.onRecoverFile(media.fileId!, 32)
           : undefined}
-        onSuspendStream={media.fileId !== undefined
-          ? () => { void context.onSuspendStream(media.fileId!); }
-          : undefined}
+        onSuspendStream={context.onSuspendStream}
         onDownload={requestDownload}
         onCancelDownload={media.isDownloading && media.fileId !== undefined
           ? () => void context.onCancelDownload(media.fileId!)

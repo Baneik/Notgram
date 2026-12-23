@@ -23,7 +23,7 @@ export interface AudioTrackDescriptor {
   downloadProgress?: number;
   onRequestStream: (fileId: number, size: number, mimeType?: string) => Promise<string | undefined>;
   onRecoverFile?: (fileId: number) => Promise<boolean>;
-  onSuspendStream?: () => void;
+  onSuspendStream?: (fileId: number, source: string) => void;
   onDownload?: () => void;
   onCancelDownload?: () => void;
 }
@@ -160,6 +160,12 @@ export class AudioPlaybackController {
 
   close() {
     this.host?.close();
+  }
+
+  reset() {
+    this.close();
+    this.tracks.clear();
+    if (this.snapshot.track) this.clear();
   }
 
   update(trackId: string, patch: Partial<Omit<AudioPlaybackSnapshot, "track">>) {

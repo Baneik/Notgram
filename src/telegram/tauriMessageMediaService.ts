@@ -225,7 +225,6 @@ export interface TauriMessageMediaServiceContext {
   patchMessage: (chatId: string, messageId: string, patch: TdObject) => void;
   refreshChat: (chatId: string) => Promise<TdObject>;
   fileDownloads: FileDownloadQueue;
-  pendingDownloads: Map<number, PendingDownload>;
   updateFile: (file?: TdObject) => void;
   requestPreparedFile: (chatId: string, topicId?: string) => Promise<boolean>;
   requestPreparedPastedFiles: (
@@ -240,8 +239,9 @@ export interface TauriMessageMediaServiceContext {
   ) => Promise<boolean>;
 }
 
-export interface PendingDownload {
+interface PendingDownload {
   fileName: string;
+  saving: boolean;
   promise: Promise<string>;
   resolve: (path: string) => void;
   reject: (error: Error) => void;
@@ -249,13 +249,27 @@ export interface PendingDownload {
 
 export class TauriMessageMediaService {
   private readonly remoteLookups = new Map<string, { generation: number; promise: Promise<MessageFileState | undefined> }>();
-  private readonly activeStreams = new Map<number, MediaStreamOwner & { generation: number }>();
+  private readonly activeStreams = new Map<number, { owner?: MediaStreamOwner }>();
+  private readonly pendingDownloads = new Map<number, PendingDownload>();
   private readonly pendingDrafts = new Map<string, symbol>();
 
   constructor(private readonly context: TauriMessageMediaServiceContext) {}
 
   private assertSessionGeneration(generation: number) {
     if (generation !== this.context.sessionGeneration()) throw new TdSessionSupersededError();
+  }
+
+  resetMedia() {
+    this.remoteLookups.clear();
+    this.context.fileDownloads.reset();
+    for (const pending of this.pendingDownloads.values()) {
+      pending.reject(new Error(translate("TDLib 会话已重置，下载未完成")));
+    }
+    this.pendingDownloads.clear();
+    for (const [fileId, { owner }] of this.activeStreams) {
+      if (owner) void this.releaseStream(fileId, owner);
+    }
+    this.activeStreams.clear();
   }
 
   async getMessageContext(chatId: string, messageId: string, limit = 31) {
@@ -600,6 +614,7 @@ export class TauriMessageMediaService {
     const generation = this.context.sessionGeneration();
     const checkSession = () => {
       if (verifyIdentity && generation !== this.context.sessionGeneration()) throw new Error("Sticker export account changed");
+      this.assertSessionGeneration(generation);
     };
     if (asset.localPath) return asset.localPath;
     // A missing frontend path does not mean the file needs downloading. Local
@@ -614,7 +629,7 @@ export class TauriMessageMediaService {
     const cachedPath = tdLocalFilePath(cached);
     if (cachedPath) return cachedPath;
     const fileId = tdNumber(cached.id) ?? asset.fileId;
-    await this.context.fileDownloads.cache(fileId, priority);
+    await this.cacheFile(fileId, priority);
     checkSession();
     const file = await this.context.request({ "@type": "getFile", file_id: fileId });
     checkSession();
@@ -884,9 +899,14 @@ export class TauriMessageMediaService {
   }
 
   async downloadFile(fileId: number, fileName: string, sourcePath?: string) {
-    if (sourcePath) return invoke<string>("telegram_save_downloaded_file", { sourcePath, fileName });
+    if (sourcePath) {
+      const generation = this.context.sessionGeneration();
+      const path = await invoke<string>("telegram_save_downloaded_file", { sourcePath, fileName });
+      this.assertSessionGeneration(generation);
+      return path;
+    }
     this.context.fileDownloads.allow(fileId);
-    const existing = this.context.pendingDownloads.get(fileId);
+    const existing = this.pendingDownloads.get(fileId);
     if (existing) return existing.promise;
     let resolveDownload!: (path: string) => void;
     let rejectDownload!: (error: Error) => void;
@@ -894,8 +914,9 @@ export class TauriMessageMediaService {
       resolveDownload = resolve;
       rejectDownload = reject;
     });
-    this.context.pendingDownloads.set(fileId, {
+    this.pendingDownloads.set(fileId, {
       fileName,
+      saving: false,
       promise,
       resolve: resolveDownload,
       reject: rejectDownload,
@@ -904,18 +925,38 @@ export class TauriMessageMediaService {
     if (cachedDownload) this.context.fileDownloads.promote(fileId);
     const download = cachedDownload ?? this.context.fileDownloads.cache(fileId, 24);
     void download.catch((error: unknown) => {
-      const pending = this.context.pendingDownloads.get(fileId);
+      const pending = this.pendingDownloads.get(fileId);
       if (pending?.promise !== promise) return;
-      this.context.pendingDownloads.delete(fileId);
+      this.pendingDownloads.delete(fileId);
       pending.reject(error instanceof Error ? error : new Error(String(error)));
     });
     return promise;
   }
 
+  async saveCompletedDownload(fileId: number, sourcePath: unknown) {
+    const pending = this.pendingDownloads.get(fileId);
+    if (!pending || pending.saving) return;
+    // TDLib may publish completion repeatedly while the native copy is still running.
+    pending.saving = true;
+    try {
+      if (typeof sourcePath !== "string" || !sourcePath) {
+        throw new Error(translate("TDLib 下载完成但未提供本地文件路径"));
+      }
+      const path = await invoke<string>("telegram_save_downloaded_file", { sourcePath, fileName: pending.fileName });
+      pending.resolve(path);
+    } catch (error) {
+      pending.reject(error instanceof Error ? error : new Error(
+        typeof error === "string" && error.trim() ? error : translate("无法保存下载文件"),
+      ));
+    } finally {
+      if (this.pendingDownloads.get(fileId) === pending) this.pendingDownloads.delete(fileId);
+    }
+  }
+
   async cancelFileDownload(fileId: number) {
-    const pending = this.context.pendingDownloads.get(fileId);
+    const pending = this.pendingDownloads.get(fileId);
     if (pending) {
-      this.context.pendingDownloads.delete(fileId);
+      this.pendingDownloads.delete(fileId);
       pending.reject(new Error(translate("文件下载已取消")));
     }
     this.context.fileDownloads.suppress(fileId);
@@ -943,6 +984,9 @@ export class TauriMessageMediaService {
   }
 
   cacheFile(fileId: number, priority = 16) {
+    // Playback suppresses prefetch only for its lifetime. Explicit cancellation
+    // belongs to the download queue and survives release of the stream.
+    if (this.activeStreams.has(fileId)) return Promise.resolve();
     return this.context.fileDownloads.cache(fileId, priority);
   }
 
@@ -973,9 +1017,7 @@ export class TauriMessageMediaService {
     await this.context.recoverFile(fileId);
     // A recovery response may arrive after account logout/switch. Never put a
     // file owned by the previous TDLib session back into the new queue.
-    if (generation !== this.context.sessionGeneration()) {
-      throw new Error("TDLib session superseded");
-    }
+    this.assertSessionGeneration(generation);
     await this.context.fileDownloads.cache(fileId, priority);
   }
 
@@ -983,8 +1025,10 @@ export class TauriMessageMediaService {
     // A preview stream owns the TDLib range request. Drop an opportunistic
     // queued cache request for the same file so the two requests cannot move
     // the file cursor or cancel each other.
-    const ownsFile = !this.context.pendingDownloads.has(fileId);
-    if (ownsFile) this.context.fileDownloads.suppress(fileId);
+    const ownsFile = !this.pendingDownloads.has(fileId);
+    if (ownsFile) this.context.fileDownloads.cancel(fileId);
+    const registration: { owner?: MediaStreamOwner } = {};
+    this.activeStreams.set(fileId, registration);
     const generation = this.context.sessionGeneration();
     let owner: MediaStreamOwner;
     try {
@@ -995,30 +1039,36 @@ export class TauriMessageMediaService {
         preserveDownload: !ownsFile,
       });
     } catch (error) {
-      if (ownsFile && generation === this.context.sessionGeneration()) this.context.fileDownloads.allow(fileId);
+      if (this.activeStreams.get(fileId) === registration) this.activeStreams.delete(fileId);
       throw error;
     }
-    if (generation !== this.context.sessionGeneration()) {
-      await invoke("telegram_suspend_media_stream", { fileId, ...owner }).catch(() => undefined);
-      throw new Error("TDLib session superseded");
+    if (generation !== this.context.sessionGeneration() || this.activeStreams.get(fileId) !== registration) {
+      await this.releaseStream(fileId, owner);
+      throw new TdSessionSupersededError();
     }
-    this.activeStreams.set(fileId, { ...owner, generation });
+    registration.owner = owner;
     return `${convertFileSrc(String(fileId), "notgram-media")}?session=${owner.session}&lease=${owner.lease}`;
   }
 
+  private releaseStream(fileId: number, owner: MediaStreamOwner) {
+    return invoke("telegram_suspend_media_stream", { fileId, ...owner }).catch(() => undefined);
+  }
+
   async suspendFileStream(fileId: number, source?: string) {
-    const stored = this.activeStreams.get(fileId);
-    const owner = mediaStreamOwner(source) ?? stored;
-    if (stored && !source && stored.generation !== this.context.sessionGeneration()) {
-      this.activeStreams.delete(fileId);
+    const registration = this.activeStreams.get(fileId);
+    if (source === undefined) {
+      // Legacy idle cancellation must never take over a registered stream.
+      if (!registration && !this.pendingDownloads.has(fileId)) {
+        await this.context.request({ "@type": "cancelDownloadFile", file_id: fileId, only_if_pending: false });
+      }
       return;
     }
-    if (!stored || !owner || owner.lease === stored.lease) this.activeStreams.delete(fileId);
-    // Native arbitration releases the exact lease and keeps a full download alive.
-    await invoke("telegram_suspend_media_stream", { fileId, ...(owner ? { session: owner.session, lease: owner.lease } : {}) }).catch(() => undefined);
-    if (!owner && !this.context.pendingDownloads.has(fileId)) {
-      await this.context.request({ "@type": "cancelDownloadFile", file_id: fileId, only_if_pending: false });
+    const owner = mediaStreamOwner(source);
+    if (!owner) return;
+    if (registration?.owner?.session === owner.session && registration.owner.lease === owner.lease) {
+      this.activeStreams.delete(fileId);
     }
+    await this.releaseStream(fileId, owner);
   }
 
   async retryMessage(chatId: string, messageId: string) {

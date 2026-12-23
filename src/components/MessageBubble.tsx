@@ -133,7 +133,7 @@ export interface MessageBubbleProps {
   onSaveFileAs: (sourcePath: string, fileName: string) => Promise<void>;
   onOpenDownloadDirectory: () => Promise<void>;
   onStream: (fileId: number, size: number, mimeType?: string) => Promise<string | undefined>;
-  onSuspendStream: (fileId: number) => Promise<void>;
+  onSuspendStream: (fileId: number, source?: string) => Promise<void>;
   onRetry: (messageId: string, chatId?: string) => Promise<void>;
   onCancelUpload: (messageId: string, chatId?: string) => Promise<void>;
   onReaction: (messageId: string, emoji: string, chosen: boolean, chatId?: string) => Promise<void>;
@@ -1162,9 +1162,7 @@ function MessageBubbleComponent({
                   onRecoverFile={content.fileId !== undefined
                     ? () => onRecoverFile(content.fileId!, 32)
                     : undefined}
-                  onSuspendStream={content.fileId !== undefined
-                    ? () => { void onSuspendStream(content.fileId!); }
-                    : undefined}
+                  onSuspendStream={onSuspendStream}
                   onDownload={canDownload && downloadFileId !== undefined
                     ? () => void onDownload(downloadFileId, downloadFileName)
                     : undefined}

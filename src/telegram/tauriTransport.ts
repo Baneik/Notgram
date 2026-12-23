@@ -75,7 +75,6 @@ import { TauriMentionService } from "./tauriMentionService";
 import {
   TauriMessageMediaService,
   mapEmojiStickerSet,
-  type PendingDownload,
 } from "./tauriMessageMediaService";
 import {
   getActiveConversationTraceId,
@@ -379,7 +378,6 @@ export class TauriTelegramTransport implements TelegramTransport {
   // Session facts, independent of the evictable raw message cache and sync resets.
   private invalidatedMessageIds = new Set<string>();
   private pendingMessagePatches = new Map<string, TdObject>();
-  private pendingDownloads = new Map<number, PendingDownload>();
   private rawMessageFileIds = new Map<string, Set<number>>();
   private fileMessageReferences = new Map<number, Set<string>>();
   private readonly chatAvatarFiles = new FileReferenceIndex();
@@ -450,7 +448,6 @@ export class TauriTelegramTransport implements TelegramTransport {
     patchMessage: (chatId, messageId, patch) => this.patchMessage(chatId, messageId, patch),
     refreshChat: (chatId) => this.refreshChat(chatId),
     fileDownloads: this.fileDownloads,
-    pendingDownloads: this.pendingDownloads,
     updateFile: (file) => this.updateFile(file),
     requestPreparedFile: (chatId, topicId) => this.requestPreparedFile(chatId, topicId),
     requestPreparedPastedFiles: (
@@ -3455,22 +3452,7 @@ export class TauriTelegramTransport implements TelegramTransport {
     this.listener?.({ type: "file.updated", file: { ...fileDetails(file), fileId } });
     if (!this.handlingUpdateBatch) this.flushPendingFileMessageUpdates(2);
 
-    const pending = this.pendingDownloads.get(fileId);
-    if (pending && local?.is_downloading_completed === true) {
-      this.pendingDownloads.delete(fileId);
-      if (typeof local.path !== "string" || !local.path) {
-        pending.reject(new Error(translate("TDLib 下载完成但未提供本地文件路径")));
-        return;
-      }
-      void invoke<string>("telegram_save_downloaded_file", {
-        sourcePath: local.path,
-        fileName: pending.fileName,
-      }).then((path) => pending.resolve(path)).catch((error: unknown) => {
-        pending.reject(error instanceof Error ? error : new Error(
-          typeof error === "string" && error.trim() ? error : translate("无法保存下载文件"),
-        ));
-      });
-    }
+    if (cacheRelevant) void this.messageMediaService.saveCompletedDownload(fileId, local.path);
   }
 
   private emitMessage(raw?: TdObject, animateEntrance = false, cacheRelevant = true) {
@@ -4165,12 +4147,8 @@ export class TauriTelegramTransport implements TelegramTransport {
     this.richMessageHydrationFailures.clear();
     this.pendingSenderChatLoads.clear();
     this.pendingSenderUserLoads.clear();
-    this.fileDownloads.reset();
+    this.messageMediaService.resetMedia();
     this.fileStates.clear();
-    for (const pending of this.pendingDownloads.values()) {
-      pending.reject(new Error(translate("TDLib 会话已重置，下载未完成")));
-    }
-    this.pendingDownloads.clear();
     this.rawFolderInfos = [];
     this.mainChatListPosition = 0;
     this.currentUserId = undefined;

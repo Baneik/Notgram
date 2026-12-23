@@ -40,7 +40,7 @@ interface AudioPlayerProps {
   downloadProgress?: number;
   onRequestStream: (fileId: number, size: number, mimeType?: string) => Promise<string | undefined>;
   onRecoverFile?: (fileId: number) => Promise<boolean>;
-  onSuspendStream?: () => void;
+  onSuspendStream?: AudioTrackDescriptor["onSuspendStream"];
   onDownload?: () => void;
   onCancelDownload?: () => void;
 }

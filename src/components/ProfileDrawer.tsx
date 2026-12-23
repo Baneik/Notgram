@@ -68,7 +68,7 @@ interface ProfileDrawerProps {
   onCancelFileDownload: (fileId: number) => Promise<void>;
   onRecoverFile: (fileId: number, priority?: number) => Promise<boolean>;
   onStreamFile: (fileId: number, size: number, mimeType?: string) => Promise<string | undefined>;
-  onSuspendFileStream: (fileId: number) => Promise<void>;
+  onSuspendFileStream: (fileId: number, source?: string) => Promise<void>;
   onLoadMessageProperties: (chatId: string, messageId: string) => Promise<import("../telegram/types").MessagePermissions | undefined>;
   onDeleteMessages: (chatId: string, messageIds: string[], revoke: boolean) => Promise<boolean>;
   onForwardMessages: (fromChatId: string, messageIds: string[], toChatId: string) => Promise<ForwardMessagesResult | undefined>;

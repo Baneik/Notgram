@@ -32,6 +32,40 @@ async function audioMessage(page: Page) {
   return page.getByRole("log").locator('[data-message-id="p-video"]');
 }
 
+test("late audio and workspace cleanup release only their own stream leases", async ({ page }) => {
+  await audioMessage(page);
+  await page.evaluate(async () => {
+    const { telegramStore } = await import("/src/store/telegramStore.ts" as string) as typeof import("../../src/store/telegramStore");
+    telegramStore.setState({
+      suspendFileStream: async (fileId, source) => {
+        const log = document.body.dataset.releases ?? "";
+        document.body.dataset.releases = log + fileId + "/" + source + " ";
+      },
+    });
+  });
+  await expect(page.locator(".audio-player").first()).toBeVisible();
+  const trackId = "chat-product:p-video";
+  await page.evaluate(async id => {
+    const { audioPlaybackController: audio } = await import("/src/media/audioPlayback.ts" as string) as typeof import("../../src/media/audioPlayback");
+    const track = audio.track(id)!;
+    let finish!: (source: string) => void;
+    audio.play({ ...track, source: undefined, onRequestStream: () => new Promise(resolve => { finish = resolve; }) });
+    audio.play({ ...track, source: undefined, onRequestStream: async () => "/mock-video.mp4?session=5&lease=2" });
+    finish("/mock-video.mp4?session=5&lease=1");
+  }, trackId);
+  await expect(page.locator(".persistent-audio-engine")).toHaveAttribute("src", /lease=2/);
+  const released = "4242//mock-video.mp4?session=5&lease=1 ";
+  await expect(page.locator("body")).toHaveAttribute("data-releases", released);
+  const canReplay = await page.evaluate(async id => {
+    const { audioPlaybackController: audio } = await import("/src/media/audioPlayback.ts" as string) as typeof import("../../src/media/audioPlayback");
+    const { telegramStore } = await import("/src/store/telegramStore.ts" as string) as typeof import("../../src/store/telegramStore");
+    telegramStore.setState({ accountPending: true, accountSwitching: false, messageActionSignal: new AbortController().signal });
+    return audio.playById(id);
+  }, trackId);
+  expect(canReplay).toBe(false);
+  await expect(page.locator("body")).toHaveAttribute("data-releases", released + "4242//mock-video.mp4?session=5&lease=2 ");
+});
+
 test("audio CD follows play and pause and respects both reduced motion preferences", async ({ page }) => {
   const row = await audioMessage(page);
   const player = row.locator(".audio-player");

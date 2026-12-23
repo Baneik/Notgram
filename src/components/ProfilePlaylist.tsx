@@ -15,7 +15,7 @@ interface ProfilePlaylistProps {
   onCancelDownload: (fileId: number) => Promise<void>;
   onRecoverFile: (fileId: number, priority?: number) => Promise<boolean>;
   onRequestStream: (fileId: number, size: number, mimeType?: string) => Promise<string | undefined>;
-  onSuspendStream: (fileId: number) => Promise<void>;
+  onSuspendStream: (fileId: number, source?: string) => Promise<void>;
 }
 
 export function ProfilePlaylist({
@@ -72,7 +72,7 @@ export function ProfilePlaylist({
               downloadProgress={content.progress}
               onRequestStream={onRequestStream}
               onRecoverFile={fileId !== undefined ? () => onRecoverFile(fileId, 32) : undefined}
-              onSuspendStream={fileId !== undefined ? () => { void onSuspendStream(fileId); } : undefined}
+              onSuspendStream={onSuspendStream}
               onDownload={
                 fileId !== undefined && content.canDownload !== false && !content.isDownloaded
                   ? () => void onDownload(fileId, content.fileName)

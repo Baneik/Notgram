@@ -52,7 +52,7 @@ function PersistentAudioEngine() {
   const playbackRateRef = useRef(1);
   const volumeRef = useRef(audioPlaybackController.getSnapshot().volume);
   const mutedRef = useRef(audioPlaybackController.getSnapshot().muted);
-  const streamingTrackIdRef = useRef<string | undefined>(undefined);
+  const streamRef = useRef<{ track: AudioTrackDescriptor; fileId: number; source: string } | undefined>(undefined);
   const recoveryAttemptsRef = useRef(new Set<string>());
   const audioContextRef = useRef<AudioContext | undefined>(undefined);
   const mediaSourceRef = useRef<MediaElementAudioSourceNode | undefined>(undefined);
@@ -64,17 +64,18 @@ function PersistentAudioEngine() {
 
   const mediaTelemetryDetails = (audio: HTMLAudioElement) => ({
     mediaKind: 2,
-    streaming: streamingTrackIdRef.current === trackRef.current?.id,
+    streaming: Boolean(streamRef.current),
     bufferedAheadMs: audio.buffered.length > 0
       ? Math.max(0, (audio.buffered.end(audio.buffered.length - 1) - audio.currentTime) * 1_000)
       : 0,
   });
 
-  const suspendTrackStream = (track?: AudioTrackDescriptor) => {
-    if (!track || streamingTrackIdRef.current !== track.id) return;
-    streamingTrackIdRef.current = undefined;
+  const suspendTrackStream = () => {
+    const stream = streamRef.current;
+    if (!stream) return;
+    streamRef.current = undefined;
     lastStreamSyncAtRef.current = 0;
-    track.onSuspendStream?.();
+    stream.track.onSuspendStream?.(stream.fileId, stream.source);
   };
 
   const syncTrackStream = (
@@ -82,16 +83,17 @@ function PersistentAudioEngine() {
     audio: HTMLAudioElement,
     force = false,
   ) => {
-    if (!track || track.fileId === undefined || streamingTrackIdRef.current !== track.id) return;
+    const stream = streamRef.current;
+    if (!stream || stream.track.id !== track?.id) return;
     const now = performance.now();
     if (!force && now - lastStreamSyncAtRef.current < 500) return;
     lastStreamSyncAtRef.current = now;
     void updateMediaStreamPlayback(
-      track.fileId,
+      stream.fileId,
       Number.isFinite(audio.currentTime) ? audio.currentTime : 0,
       Number.isFinite(audio.duration) ? audio.duration : track.durationHint ?? 0,
       audio.paused,
-      audio.currentSrc,
+      stream.source,
     ).catch(() => undefined);
   };
 
@@ -148,11 +150,11 @@ function PersistentAudioEngine() {
     audio.load();
     await ensureAudioOutput(audio);
     if (requestGenerationRef.current !== generation || trackRef.current?.id !== track.id) return;
-    await audio.play().catch(() => audioPlaybackController.update(track.id, {
-      failed: true,
-      loading: false,
-      playing: false,
-    }));
+    await audio.play().catch(() => {
+      if (generation === requestGenerationRef.current) {
+        audioPlaybackController.update(track.id, { failed: true, loading: false, playing: false });
+      }
+    });
   };
 
   const play = async (track: AudioTrackDescriptor) => {
@@ -163,10 +165,14 @@ function PersistentAudioEngine() {
     const audioOutputReady = ensureAudioOutput(audio);
     const current = trackRef.current;
     if (current?.id === track.id && audio.getAttribute("src")) {
+      const generation = requestGenerationRef.current;
       trackRef.current = track;
       audioPlaybackController.registerTrack(track);
       await audioOutputReady;
-      await audio.play().catch(() => audioPlaybackController.update(track.id, { failed: true }));
+      if (generation !== requestGenerationRef.current) return;
+      await audio.play().catch(() => {
+        if (generation === requestGenerationRef.current) audioPlaybackController.update(track.id, { failed: true });
+      });
       return;
     }
 
@@ -176,7 +182,7 @@ function PersistentAudioEngine() {
       mediaPlaybackCoordinator.remember(current.id, audio.currentTime, audio.duration);
       audio.pause();
       mediaPlaybackCoordinator.release(audio);
-      suspendTrackStream(current);
+      suspendTrackStream();
     }
     trackRef.current = track;
     lastRememberedSecondRef.current = 0;
@@ -186,21 +192,21 @@ function PersistentAudioEngine() {
     audioPlaybackController.activate(track);
 
     let source = track.source;
-    let streamed = false;
     if (!source && track.fileId !== undefined && track.size && track.size > 0) {
       audioPlaybackController.update(track.id, { loading: true });
       try {
         source = await track.onRequestStream(track.fileId, track.size, track.mimeType);
-        streamed = Boolean(source);
       } catch {
         source = undefined;
       }
+      if (requestGenerationRef.current !== generation || trackRef.current?.id !== track.id) {
+        if (source) track.onSuspendStream?.(track.fileId, source);
+        return;
+      }
+      // The descriptor can be refreshed while playing. Only the original
+      // registration can identify this attempt's native stream.
+      if (source) streamRef.current = { track, fileId: track.fileId, source };
     }
-    if (requestGenerationRef.current !== generation || trackRef.current?.id !== track.id) {
-      if (streamed) track.onSuspendStream?.();
-      return;
-    }
-    if (streamed) streamingTrackIdRef.current = track.id;
     audioPlaybackController.update(track.id, { loading: false });
     if (!source) {
       audioPlaybackController.update(track.id, { failed: true });
@@ -277,7 +283,8 @@ function PersistentAudioEngine() {
       audio.removeAttribute("src");
       audio.load();
     }
-    suspendTrackStream(track);
+    suspendTrackStream();
+    recoveryAttemptsRef.current.clear();
     trackRef.current = undefined;
     audioPlaybackController.clear(track?.id);
   };
@@ -418,7 +425,10 @@ function PersistentAudioEngine() {
         const id = event.currentTarget.dataset.playbackId;
         if (!id) return;
         syncTrackStream(trackRef.current, event.currentTarget, true);
-        suspendTrackStream(trackRef.current);
+        if (streamRef.current) {
+          suspendTrackStream();
+          event.currentTarget.removeAttribute("src");
+        }
         mediaPlaybackCoordinator.clear(id);
         mediaPlaybackCoordinator.release(event.currentTarget);
         audioPlaybackController.update(id, { playing: false, currentTime: 0 });
@@ -434,14 +444,19 @@ function PersistentAudioEngine() {
         const id = audio.dataset.playbackId;
         if (!id) return;
         const track = trackRef.current;
+        const generation = requestGenerationRef.current;
         const recoveryKey = `${id}:${audio.currentSrc}`;
+        if (streamRef.current) {
+          suspendTrackStream();
+          audio.removeAttribute("src");
+        }
         if (
           track?.id === id && track.fileId !== undefined && track.onRecoverFile &&
           !recoveryAttemptsRef.current.has(recoveryKey)
         ) {
           recoveryAttemptsRef.current.add(recoveryKey);
           void track.onRecoverFile(track.fileId).then((recovered) => {
-            if (!recovered || trackRef.current?.id !== id) return;
+            if (!recovered || generation !== requestGenerationRef.current || trackRef.current?.id !== id) return;
             const refreshed = audioPlaybackController.track(id);
             if (refreshed) trackRef.current = refreshed;
             audio.removeAttribute("src");

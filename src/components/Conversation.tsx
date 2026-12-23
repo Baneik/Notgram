@@ -380,7 +380,7 @@ interface ConversationProps {
   onSaveFileAs: (sourcePath: string, fileName: string) => Promise<void>;
   onOpenDownloadDirectory: () => Promise<void>;
   onStreamFile: (fileId: number, size: number, mimeType?: string) => Promise<string | undefined>;
-  onSuspendFileStream: (fileId: number) => Promise<void>;
+  onSuspendFileStream: (fileId: number, source?: string) => Promise<void>;
   onRetryMessage: (messageId: string, chatId?: string) => Promise<void>;
   onSendFiles: (
     attachments: import("../telegram/types").OutgoingAttachment[],
@@ -1097,9 +1097,7 @@ export function Conversation({
       nextId: neighbors?.nextId,
       downloadProgress: content.progress,
       onRequestStream: onStreamFile,
-      onSuspendStream: content.fileId !== undefined
-        ? () => { void onSuspendFileStream(content.fileId!); }
-        : undefined,
+      onSuspendStream: onSuspendFileStream,
       onDownload: canDownload && content.fileId !== undefined
         ? () => { void onDownloadFile(content.fileId!, content.fileName); }
         : undefined,
