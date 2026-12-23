@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MockTelegramTransport } from "../telegram/mockTransport";
 import { mockSnapshot } from "../telegram/mockData";
+import { FORUM_ALL_TOPIC_ID } from "../telegram/types";
 import type { TelegramEventListener } from "../telegram/transport";
 import type { BlockedSender, Chat, ChatHistoryPage, DeviceSession, Message, NewChatKind } from "../telegram/types";
 import { createTelegramStore } from "./telegramStore";
@@ -297,6 +298,236 @@ describe("account switch recovery", () => {
     const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
     return { promise, resolve, reject };
   };
+
+  describe("read requests", () => {
+    const chatId = "chat-product";
+    const mention = { ...message("mention"), outgoing: false, containsUnreadMention: true };
+
+    it.each(["save", "logout"])("releases the chat queue even when %s fails", async failure => {
+      const { store, transport } = await setup();
+      const old = deferred<void>();
+      const read = vi.spyOn(transport, "markChatRead").mockResolvedValue(undefined).mockReturnValueOnce(old.promise);
+      const first = store.getState().markActiveChatRead();
+      await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+      const queued = store.getState().markActiveChatRead();
+      vi.spyOn(transport, failure === "save" ? "saveCachedSnapshot" : "logOut").mockRejectedValueOnce(new Error(failure));
+      const leaving = failure === "save" ? store.getState().switchAccount("secondary") : store.getState().logOutCurrentAccount();
+      const during = store.getState().markActiveChatRead();
+      expect(await leaving).toBe(false);
+      store.setState({ operationError: "current" });
+      const next = store.getState().markActiveChatRead();
+      try {
+        await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+        await Promise.all([first, queued, during, next]);
+      } finally {
+        old.reject(new Error("retired"));
+      }
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(store.getState().operationError).toBe("current");
+    });
+
+    it("cancels delayed reads and ignores events during logout without losing later reads", async () => {
+      const { store, transport } = await setup();
+      vi.useFakeTimers();
+      const read = vi.spyOn(transport, "markChatRead").mockResolvedValue(undefined);
+      const logout = deferred<void>();
+      vi.spyOn(transport, "logOut").mockReturnValueOnce(logout.promise);
+      const incoming = (id: string) => transport.events!({
+        type: "message.upsert", message: { ...message(id), outgoing: false }, animateEntrance: true,
+      });
+      incoming("before");
+      const leaving = store.getState().logOutCurrentAccount();
+      await vi.advanceTimersByTimeAsync(150);
+      incoming("during");
+      logout.reject(new Error("logout failed"));
+      expect(await leaving).toBe(false);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(read).not.toHaveBeenCalled();
+      incoming("after");
+      incoming("latest");
+      await vi.advanceTimersByTimeAsync(150);
+      expect(read).toHaveBeenCalledExactlyOnceWith(chatId);
+    });
+
+    it("does not let an old folder read finish a replacement account's operation", async () => {
+      const { store, transport } = await setup();
+      const old = deferred<void>();
+      const current = deferred<void>();
+      const read = vi.spyOn(transport, "markChatRead").mockResolvedValue(undefined).mockReturnValueOnce(old.promise);
+      const previous = store.getState().markChatFolderRead("folder:work");
+      await vi.waitFor(() => expect(read).toHaveBeenCalled());
+      expect(await store.getState().switchAccount("secondary")).toBe(true);
+      read.mockReturnValueOnce(current.promise);
+      const next = store.getState().markChatFolderRead("folder:work");
+      old.resolve();
+      expect(await previous).toBe(false);
+      expect(store.getState().folderManagementPending).toBe(true);
+      current.resolve();
+      expect(await next).toBe(true);
+      expect(store.getState().folderManagementPending).toBe(false);
+    });
+
+    it("ignores topic acknowledgements after a failed logout", async () => {
+      const { store, transport } = await setup();
+      const old = deferred<void>();
+      const read = vi.spyOn(transport, "markForumTopicRead").mockReturnValueOnce(old.promise);
+      store.getState().selectChat("chat-forum", { forumTopicId: "12" });
+      await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+      vi.spyOn(transport, "logOut").mockRejectedValueOnce(new Error("logout failed"));
+      expect(await store.getState().logOutCurrentAccount()).toBe(false);
+      old.resolve();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(store.getState().forumTopics.get("chat-forum")?.find(topic => topic.id === "12")?.unreadCount).toBe(3);
+      expect(store.getState().chats.get("chat-forum")?.unreadCount).toBe(4);
+    });
+
+    it("does not turn a delayed topic read into a whole-group read on navigation", async () => {
+      const { store, transport } = await setup();
+      await store.getState().loadForumTopics("chat-forum");
+      vi.useFakeTimers();
+      const read = vi.spyOn(transport, "markChatRead");
+      store.getState().selectChat("chat-forum", { forumTopicId: "12", deferHistory: true });
+      transport.events!({ type: "message.upsert", message: {
+        ...message("new-topic-message"), outgoing: false, chatId: "chat-forum", topicId: "12",
+      } });
+      store.getState().selectChat("chat-forum", { forumTopicId: FORUM_ALL_TOPIC_ID, deferHistory: true });
+      await vi.advanceTimersByTimeAsync(150);
+      expect(read).not.toHaveBeenCalledWith("chat-forum");
+      await store.getState().markActiveChatRead();
+      expect(read).toHaveBeenCalledExactlyOnceWith("chat-forum");
+    });
+
+    it.each(["before", "during"])("does not start a receipt for history requested %s a failed switch", async when => {
+      const { store, transport } = await setup();
+      await store.getState().loadForumTopics("chat-forum");
+      const history = deferred<ChatHistoryPage>();
+      const page = await transport.loadForumTopicHistory("chat-forum", "12");
+      const load = vi.spyOn(transport, "loadForumTopicHistory").mockReturnValueOnce(history.promise);
+      const read = vi.spyOn(transport, "markForumTopicRead");
+      const select = () => store.getState().selectChat("chat-forum", { forumTopicId: "12" });
+      vi.spyOn(transport, "saveCachedSnapshot").mockRejectedValueOnce(new Error("save failed"));
+      if (when === "before") select();
+      const leaving = store.getState().switchAccount("secondary");
+      if (when === "during") select();
+      expect(await leaving).toBe(false);
+      await vi.waitFor(() => expect(load).toHaveBeenCalledOnce());
+      history.resolve(page);
+      await vi.waitFor(() => expect(store.getState().messages.get("chat-forum")?.some(
+        item => item.id === "forum-release-1",
+      )).toBe(true));
+      expect(read).not.toHaveBeenCalled();
+      await store.getState().markActiveChatRead();
+      expect(read).toHaveBeenCalledExactlyOnceWith("chat-forum", "12", "forum-release-1");
+    });
+
+    it.each(["markMessageThreadRead", "viewChannelMessages"] as const)(
+      "releases %s callers without reporting a stale success", async method => {
+        const { store, transport } = await setup();
+        const target = method === "viewChannelMessages" ? "chat-release" : chatId;
+        const item = { ...message("visible"), chatId: target, outgoing: false, isChannelPost: target !== chatId };
+        store.setState({ activeChatId: target, messages: new Map([[target, [item]]]) });
+        const old = deferred<void>();
+        const read = vi.spyOn(transport, method).mockReturnValueOnce(old.promise);
+        const visible = () => store.getState()[method](target, [item.id]);
+        const pending = visible();
+        expect(read).toHaveBeenCalledOnce();
+        vi.spyOn(transport, "saveCachedSnapshot").mockRejectedValueOnce(new Error("save failed"));
+        const leaving = store.getState().switchAccount("secondary");
+        expect(await visible()).toBe(false);
+        expect(await leaving).toBe(false);
+        expect(await pending).toBe(false);
+        old.resolve();
+        expect(await visible()).toBe(true);
+        expect(read).toHaveBeenCalledTimes(2);
+      },
+    );
+
+    it.each(["switch", "new sender", "new message"])("preserves unread reactions after %s", async change => {
+      const { store, transport } = await setup();
+      const old = deferred<void>();
+      const read = vi.spyOn(transport, "markAllChatReactionsRead").mockReturnValueOnce(old.promise);
+      const reaction = (id: string, senderId: string) => transport.events!({ type: "message.upsert", message: {
+        ...message(id), outgoing: true, containsUnreadReaction: true,
+        unreadReactions: [{ senderId, type: { kind: "emoji", emoji: "👍" } }],
+      } });
+      transport.events!({ type: "chat.upsert", chat: { ...store.getState().chats.get(chatId)!, unreadReactionCount: 1 } });
+      reaction("first", "u-mia");
+      store.getState().dismissMessageAttention(chatId, ["first"]);
+      expect(read).toHaveBeenCalledOnce();
+      const latest = change === "new message" ? "second" : "first";
+      if (change === "switch") {
+        vi.spyOn(transport, "saveCachedSnapshot").mockRejectedValueOnce(new Error("save failed"));
+        expect(await store.getState().switchAccount("secondary")).toBe(false);
+      } else {
+        reaction(latest, "u-jules");
+      }
+      old.resolve();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(store.getState().unreadAttentionMessageIds.get(chatId)).toContain(latest);
+      expect(store.getState().chats.get(chatId)?.unreadReactionCount).toBe(1);
+      store.getState().dismissMessageAttention(chatId, [latest]);
+      expect(read).toHaveBeenCalledTimes(2);
+    });
+
+    it("keeps the pending mention across recovery but releases it on a failed account switch", async () => {
+      const { store, transport } = await setup();
+      const old = deferred<void>();
+      const current = deferred<void>();
+      const read = vi.spyOn(transport, "markMessageAttentionRead")
+        .mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise);
+      transport.events!({ type: "message.upsert", message: mention });
+      const dismiss = () => store.getState().dismissMessageAttention(chatId, [mention.id]);
+      dismiss();
+      transport.setConnectionStatus("offline");
+      transport.setConnectionStatus("online");
+      transport.events!({ type: "sync.required" });
+      dismiss();
+      expect(read).toHaveBeenCalledOnce();
+      vi.spyOn(transport, "saveCachedSnapshot").mockRejectedValueOnce(new Error("save failed"));
+      const leaving = store.getState().switchAccount("secondary");
+      dismiss();
+      expect(await leaving).toBe(false);
+      expect(read).toHaveBeenCalledOnce();
+      dismiss();
+      expect(read).toHaveBeenCalledTimes(2);
+      store.setState({ operationError: "current" });
+      old.reject(new Error("retired"));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      dismiss();
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(store.getState().operationError).toBe("current");
+      current.resolve();
+    });
+
+    it("does not transfer in-flight attention locks to a migrated group", async () => {
+      const { store, transport } = await setup();
+      const old = deferred<void>();
+      const read = vi.spyOn(transport, "markMessageAttentionRead").mockReturnValueOnce(old.promise);
+      transport.events!({ type: "message.upsert", message: mention });
+      store.getState().dismissMessageAttention(chatId, [mention.id]);
+      transport.events!({ type: "chat.migrated", fromChatId: chatId, toChatId: "upgraded" });
+      old.reject(new Error("retired"));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      store.getState().dismissMessageAttention("upgraded", [mention.id]);
+      expect(read.mock.calls).toEqual([[chatId, [mention.id]], ["upgraded", [mention.id]]]);
+      expect(store.getState().operationError).toBeUndefined();
+    });
+
+    it("stops paged mention recovery when logout starts, even if it fails", async () => {
+      const { store, transport } = await setup();
+      const old = deferred<Awaited<ReturnType<typeof transport.searchChatMessages>>>();
+      const search = vi.spyOn(transport, "searchChatMessages").mockReturnValueOnce(old.promise);
+      transport.events!({ type: "chat.upsert", chat: { ...store.getState().chats.get(chatId)!, unreadMentionCount: 2 } });
+      const loading = store.getState().refreshUnreadMentions(chatId);
+      vi.spyOn(transport, "logOut").mockRejectedValueOnce(new Error("logout failed"));
+      expect(await store.getState().logOutCurrentAccount()).toBe(false);
+      old.resolve({ messages: [mention], hasMore: true, nextFromMessageId: mention.id });
+      await loading;
+      expect(search).toHaveBeenCalledOnce();
+      expect(store.getState().unreadAttentionMessageIds.get(chatId)).toBeUndefined();
+    });
+  });
 
   describe("message edits and deletion", () => {
     const chatId = "chat-product";

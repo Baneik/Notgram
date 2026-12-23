@@ -17,6 +17,8 @@ import { senderNameForMessage } from "../telegram/messageSender";
 import { MessageFileIndex } from "./messageFileIndex";
 import { IncomingMediaAlbums } from "./incomingMediaAlbums";
 import { ForumUnreadState } from "./forumUnreadState";
+import { ReadRequests } from "./telegramStore.readRequests";
+import { unreadReactionSignature } from "../telegram/localReadState";
 import { withLocalReadState } from "../telegram/localReadTransport";
 import { localReadDependencies } from "./localReadDependencies";
 import { bindMessageFile, matchesFileIdentity, messageFileCacheChanged, updateMessageFile } from "../telegram/messageFileState";
@@ -382,10 +384,16 @@ export const createTelegramStore = (
     };
     let registeredAccountKey: string | undefined;
     let accountRegistration = Promise.resolve();
-    const readTimers = new Map<string, ReturnType<typeof setTimeout>>();
-    const readRequestChains = new Map<string, Promise<void>>();
+    const readRequests = new ReadRequests();
+    let folderRead: symbol | undefined;
+    const suspendReads = () => {
+      readRequests.suspend();
+      // Folder edits share the pending flag. Only release it for our own batch.
+      if (!folderRead) return {};
+      folderRead = undefined;
+      return { folderManagementPending: false };
+    };
     const forumUnreadState = new ForumUnreadState();
-    const topicReadRequests = new Map<string, Promise<boolean>>();
     const forumTopicsRefreshedAt = new Map<string, number>();
     const forumRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
     // Only the latest page can populate the single management view.
@@ -407,15 +415,8 @@ export const createTelegramStore = (
     const removalDeadlines = new WeakMap<Message, number>();
     const localAttachmentDraftGenerations = new Map<string, number>();
     const liveAttentionCandidates = new Set<string>();
-    // Visibility observers can fire repeatedly before TDLib publishes the mention-read update.
-    const attentionReadRequests = new Set<string>();
     const acknowledgedAttentionMessages = new Set<string>();
     const seenReactionMessageIds = new Map<string, Set<string>>();
-    const reactionAttentionLoads = new Map<string, Promise<void>>();
-    const mentionAttentionLoads = new Map<string, Promise<void>>();
-    const reactionReadRequests = new Set<string>();
-    const blockedReactionReadRequests = new Set<string>();
-    let attentionReadGeneration = 0;
     const messageChangeListeners = new Set<MessageChangeListener>();
     const retainedMessages = new MessageFileIndex(message => message.isLocallyDeleted === true);
     const messageFiles = new MessageFileIndex();
@@ -643,9 +644,31 @@ export const createTelegramStore = (
       }
       set({ chats, forumTopics });
     };
+    const acknowledgeReactions = (chatId: string, unread: Message[], fallback: string) =>
+      readRequests.run<void>(chatId, undefined, async pending => {
+        if (pending.readingReactions) return;
+        pending.readingReactions = true;
+        const covered = new Map(unread.map(message => [message.id, unreadReactionSignature(message)]));
+        const count = expectedUnreadReactionCount(chatId);
+        try {
+          await transport.markAllChatReactionsRead(chatId);
+          if (pending.retired) return;
+          // A chat-wide receipt cannot confirm reactions that arrived while it was pending.
+          if (expectedUnreadReactionCount(chatId) > count || get().messages.get(chatId)?.some(message =>
+            message.containsUnreadReaction && covered.get(message.id) !== unreadReactionSignature(message)
+          )) return;
+          clearChatReactionUnreadState(chatId);
+          if (pending.retired) return;
+          set({ operationError: undefined });
+          scheduleCacheWrite();
+        } catch (error) {
+          if (!pending.retired) set({ operationError: errorMessage(error, fallback) });
+        } finally {
+          pending.readingReactions = false;
+        }
+      });
     const markBlockedChatReactionsRead = (chatId: string, pendingMessages: readonly Message[] = []): Promise<void> => {
-      if (get().authorization.kind !== "ready" || blockedReactionReadRequests.has(chatId) ||
-        reactionReadRequests.has(chatId)) return Promise.resolve();
+      if (get().authorization.kind !== "ready") return Promise.resolve();
       const blockedSenderIds = localBlockedReactionUserIds();
       const currentMessages = new Map((get().messages.get(chatId) ?? []).map(message => [message.id, message]));
       for (const message of pendingMessages) currentMessages.set(message.id, message);
@@ -654,25 +677,7 @@ export const createTelegramStore = (
         unreadMessages.length < expectedUnreadReactionCount(chatId) ||
         unreadMessages.some(message => messageHasVisibleUnreadReaction(message, blockedSenderIds))
       ) return Promise.resolve();
-      const requestGeneration = attentionReadGeneration;
-      blockedReactionReadRequests.add(chatId);
-      reactionReadRequests.add(chatId);
-      return transport.markAllChatReactionsRead(chatId)
-        .then(() => {
-          if (requestGeneration !== attentionReadGeneration) return;
-          clearChatReactionUnreadState(chatId);
-          set({ operationError: undefined });
-          scheduleCacheWrite();
-        })
-        .catch((error) => {
-          if (requestGeneration !== attentionReadGeneration) return;
-          set({ operationError: errorMessage(error, translate("无法更新屏蔽回应的已读状态")) });
-        })
-        .finally(() => {
-          if (requestGeneration !== attentionReadGeneration) return;
-          blockedReactionReadRequests.delete(chatId);
-          reactionReadRequests.delete(chatId);
-        });
+      return acknowledgeReactions(chatId, unreadMessages, translate("无法更新屏蔽回应的已读状态"));
     };
     const queueBlockedReactionReads = (messages: readonly Message[]) => {
       const blockedSenderIds = localBlockedReactionUserIds();
@@ -715,7 +720,8 @@ export const createTelegramStore = (
           (previous?.containsUnreadMention && !message.containsUnreadMention && !hasUnreadReaction)) {
         removeUnreadAttention(message.chatId, [message.id]);
       }
-      if (previous?.containsUnreadReaction === true && !hasUnreadReaction) {
+      if (previous?.containsUnreadReaction === true && (!hasUnreadReaction ||
+        unreadReactionSignature(previous) !== unreadReactionSignature(message))) {
         seenReactionMessageIds.get(message.chatId)?.delete(message.id);
       }
       if (message.outgoing && !hasUnreadReaction) {
@@ -761,121 +767,81 @@ export const createTelegramStore = (
         get().connectionStatus !== "online" ||
         expectedUnreadCount() <= 0
       ) return Promise.resolve();
-      const loads = kind === "mention" ? mentionAttentionLoads : reactionAttentionLoads;
-      const existing = loads.get(chatId);
-      if (existing) return existing;
-      const generation = accountGeneration;
-      const expectedCount = expectedUnreadCount();
-      const before = new Map((get().messages.get(chatId) ?? []).map(message => [message.id, message]));
-      const request = (async () => {
-        const found: Message[] = [];
-        let fromMessageId: string | undefined;
-        const maximumPages = Math.min(100, Math.max(1, Math.ceil(expectedCount / 100) + 1));
-        for (let pageIndex = 0; pageIndex < maximumPages; pageIndex += 1) {
-          const page = await transport.searchChatMessages({
-            chatId,
-            filter: kind === "mention" ? "unreadMention" : "unreadReaction",
-            fromMessageId,
-            limit: 100,
-          });
-          if (generation !== accountGeneration || expectedUnreadCount() <= 0) return;
-          found.push(...page.messages);
+      return readRequests.load(chatId, kind, async pending => {
+        const expectedCount = expectedUnreadCount();
+        const before = new Map((get().messages.get(chatId) ?? []).map(message => [message.id, message]));
+        try {
+          const found: Message[] = [];
+          let fromMessageId: string | undefined;
+          const maximumPages = Math.min(100, Math.max(1, Math.ceil(expectedCount / 100) + 1));
+          for (let pageIndex = 0; pageIndex < maximumPages; pageIndex += 1) {
+            const page = await transport.searchChatMessages({
+              chatId,
+              filter: kind === "mention" ? "unreadMention" : "unreadReaction",
+              fromMessageId,
+              limit: 100,
+            });
+            if (pending.retired || expectedUnreadCount() <= 0) return;
+            found.push(...page.messages);
+            if (
+              found.length >= expectedCount ||
+              !page.hasMore ||
+              !page.nextFromMessageId ||
+              page.nextFromMessageId === fromMessageId
+            ) break;
+            fromMessageId = page.nextFromMessageId;
+          }
           if (
-            found.length >= expectedCount ||
-            !page.hasMore ||
-            !page.nextFromMessageId ||
-            page.nextFromMessageId === fromMessageId
-          ) break;
-          fromMessageId = page.nextFromMessageId;
-        }
-        if (
-          generation !== accountGeneration ||
-          !get().chats.has(chatId) ||
-          expectedUnreadCount() <= 0 ||
-          (kind === "mention" && expectedUnreadCount() < expectedCount) ||
-          found.length === 0
-        ) return;
-        const current = new Map((get().messages.get(chatId) ?? []).map(message => [message.id, message]));
-        // Search snapshots must not resurrect a deletion or overwrite a newer read/content update.
-        const recovered = found.filter(message => acceptsMessage(message) &&
-          !message.isLocallyDeleted && !message.isRemoving &&
-          current.get(message.id) === before.get(message.id) &&
-          (kind !== "mention" || !acknowledgedAttentionMessages.has(messageEventKey(message))));
-        if (recovered.length === 0) return;
-        const messages = new Map(get().messages);
-        messages.set(chatId, upsertMessages(messages.get(chatId) ?? [], recovered));
-        set({ messages, operationError: undefined });
-        queueBlockedReactionReads(recovered);
-        addUnreadServerAttention(recovered);
-        publishMessageChange({ type: "upsert", messages: recovered, liveMessages: [] });
-      })()
-        .catch((error) => {
-          if (generation === accountGeneration) {
+            pending.retired ||
+            !get().chats.has(chatId) ||
+            expectedUnreadCount() <= 0 ||
+            (kind === "mention" && expectedUnreadCount() < expectedCount) ||
+            found.length === 0
+          ) return;
+          const current = new Map((get().messages.get(chatId) ?? []).map(message => [message.id, message]));
+          // Search snapshots must not resurrect a deletion or overwrite a newer read/content update.
+          const recovered = found.filter(message => message.chatId === chatId && acceptsMessage(message) &&
+            !message.isLocallyDeleted && !message.isRemoving &&
+            current.get(message.id) === before.get(message.id) &&
+            (kind !== "mention" || !acknowledgedAttentionMessages.has(messageEventKey(message))));
+          if (recovered.length === 0) return;
+          const messages = new Map(get().messages);
+          messages.set(chatId, upsertMessages(messages.get(chatId) ?? [], recovered));
+          set({ messages, operationError: undefined });
+          if (pending.retired) return;
+          queueBlockedReactionReads(recovered);
+          addUnreadServerAttention(recovered);
+          publishMessageChange({ type: "upsert", messages: recovered, liveMessages: [] });
+        } catch (error) {
+          if (!pending.retired) {
             set({ operationError: errorMessage(error, kind === "mention"
               ? translate("无法加载历史消息") : translate("无法恢复未读回应")) });
           }
-        })
-        .finally(() => {
-          if (loads.get(chatId) === request) {
-            loads.delete(chatId);
-          }
-        });
-      loads.set(chatId, request);
-      return request;
+        }
+      });
     };
     const refreshUnreadReactionAttention = (chatId: string) => refreshUnreadAttention(chatId, "reaction");
     const markSeenChatReactionsRead = (chatId: string, visibleMessageIds: string[]) => {
       const chatMessages = get().messages.get(chatId) ?? [];
-      const knownReactionMessageIds = chatMessages
-        .filter((message) => message.containsUnreadReaction === true)
-        .map((message) => message.id);
-      const visibleReactionIds = new Set(visibleMessageIds.filter((messageId) =>
-        knownReactionMessageIds.includes(messageId),
-      ));
-      if (visibleReactionIds.size === 0) return;
+      const unread = chatMessages.filter(message => message.containsUnreadReaction);
+      const visible = new Set(visibleMessageIds);
+      const visibleReactionIds = unread.filter(message => visible.has(message.id)).map(message => message.id);
+      if (visibleReactionIds.length === 0) return;
       const seen = new Set(seenReactionMessageIds.get(chatId) ?? []);
       for (const messageId of visibleReactionIds) seen.add(messageId);
       seenReactionMessageIds.set(chatId, seen);
       const expectedCount = expectedUnreadReactionCount(chatId);
       if (
-        reactionReadRequests.has(chatId) ||
         expectedCount <= 0 ||
-        knownReactionMessageIds.length === 0 ||
-        knownReactionMessageIds.length < expectedCount ||
-        knownReactionMessageIds.some((messageId) => !seen.has(messageId))
+        unread.length < expectedCount ||
+        unread.some(message => !seen.has(message.id))
       ) {
-        if (knownReactionMessageIds.length < expectedCount) {
+        if (unread.length < expectedCount) {
           void refreshUnreadReactionAttention(chatId);
         }
         return;
       }
-      const requestGeneration = attentionReadGeneration;
-      reactionReadRequests.add(chatId);
-      void transport.markAllChatReactionsRead(chatId)
-        .then(() => {
-          if (requestGeneration !== attentionReadGeneration) return;
-          clearUnreadReactionAttention(chatId);
-          const chats = new Map(get().chats);
-          const chat = chats.get(chatId);
-          if (chat) chats.set(chatId, { ...chat, unreadReactionCount: 0 });
-          const forumTopics = new Map(get().forumTopics);
-          if (forumTopics.has(chatId)) {
-            forumTopics.set(chatId, (forumTopics.get(chatId) ?? []).map((topic) => ({
-              ...topic,
-              unreadReactionCount: 0,
-            })));
-          }
-          set({ chats, forumTopics, operationError: undefined });
-          scheduleCacheWrite();
-        })
-        .catch((error) => {
-          if (requestGeneration !== attentionReadGeneration) return;
-          set({ operationError: errorMessage(error, translate("无法更新回应已读状态")) });
-        })
-        .finally(() => {
-          if (requestGeneration !== attentionReadGeneration) return;
-          reactionReadRequests.delete(chatId);
-        });
+      void acknowledgeReactions(chatId, unread, translate("无法更新回应已读状态"));
     };
     let expiryMessages: TelegramState["messages"] | undefined;
     let expiryChats: TelegramState["chats"] | undefined;
@@ -1212,6 +1178,8 @@ export const createTelegramStore = (
     });
 
     const clearCachedData = (clearSnapshot = true) => {
+      readRequests.clear();
+      folderRead = undefined;
       retireMessageActions();
       cachedChatIds.clear();
       incomingAlbums.reset();
@@ -1250,19 +1218,9 @@ export const createTelegramStore = (
       localAttachmentDraftGenerations.clear();
       clearTypingUsers();
       liveAttentionCandidates.clear();
-      attentionReadRequests.clear();
       acknowledgedAttentionMessages.clear();
       seenReactionMessageIds.clear();
-      reactionAttentionLoads.clear();
-      mentionAttentionLoads.clear();
-      reactionReadRequests.clear();
-      blockedReactionReadRequests.clear();
-      attentionReadGeneration += 1;
-      for (const timer of readTimers.values()) globalThis.clearTimeout(timer);
-      readTimers.clear();
-      readRequestChains.clear();
       forumUnreadState.reset();
-      topicReadRequests.clear();
       invalidateGroupManagementLoad();
       chatAdministratorLabelLoads.clear();
       chatAdministratorLabelsUpdatedAt.clear();
@@ -1630,125 +1588,101 @@ export const createTelegramStore = (
     const documentIsVisible = () =>
       typeof document === "undefined" || document.visibilityState === "visible";
 
-    const markChatRead = (chatId: string, activeOnly = true) => {
-      const generation = accountGeneration;
-      const previous = readRequestChains.get(chatId) ?? Promise.resolve();
-      let succeeded = false;
-      const operation = previous
-        .catch(() => undefined)
-        .then(async () => {
-          const state = get();
-          const chat = state.chats.get(chatId);
-          const saved = chat?.kind === "saved";
-          if (
-            generation !== accountGeneration ||
-            state.authorization.kind !== "ready" ||
-            (activeOnly && state.activeChatId !== chatId) ||
-            (activeOnly && chat?.isForum && (state.activeTopicId !== undefined ||
-              state.lastForumTopicIds.get(chatId) !== FORUM_ALL_TOPIC_ID)) ||
-            (!saved && !documentIsVisible()) ||
-            (saved && (state.connectionStatus !== "online" || chat.unreadCount === 0))
-          ) {
-            return;
-          }
+    const markChatRead = (chatId: string, activeOnly = true) =>
+      readRequests.enqueue(chatId, "chat", async pending => {
+        const state = get();
+        const chat = state.chats.get(chatId);
+        const saved = chat?.kind === "saved";
+        if (
+          state.authorization.kind !== "ready" ||
+          (activeOnly && state.activeChatId !== chatId) ||
+          (activeOnly && chat?.isForum && (state.activeTopicId !== undefined ||
+            state.lastForumTopicIds.get(chatId) !== FORUM_ALL_TOPIC_ID)) ||
+          (!saved && !documentIsVisible()) ||
+          (saved && (state.connectionStatus !== "online" || chat.unreadCount === 0))
+        ) return false;
+        try {
           await transport.markChatRead(chatId);
-          succeeded = true;
-        })
-        .catch((error) => {
-          if (generation !== accountGeneration) return;
-          set({ operationError: error instanceof Error ? error.message : translate("无法更新已读状态") });
-        });
-      const tracked = operation.finally(() => {
-        if (readRequestChains.get(chatId) === tracked) readRequestChains.delete(chatId);
+          return !pending.retired;
+        } catch (error) {
+          if (!pending.retired) {
+            set({ operationError: error instanceof Error ? error.message : translate("无法更新已读状态") });
+          }
+          return false;
+        }
       });
-      readRequestChains.set(chatId, tracked);
-      return tracked.then(() => succeeded);
-    };
 
-    const markForumTopicRead = (chatId: string, topicId: string): Promise<boolean> => {
-      const generation = accountGeneration;
-      const key = chatId;
-      const previous = topicReadRequests.get(key) ?? Promise.resolve(false);
-      const reading = previous.catch(() => false)
-        .then(() => generation === accountGeneration ? readForumTopic(chatId, topicId) : false)
-        .finally(() => {
-          if (topicReadRequests.get(key) === reading) topicReadRequests.delete(key);
-        });
-      topicReadRequests.set(key, reading);
-      return reading;
-    };
-
-    const readForumTopic = async (chatId: string, topicId: string) => {
-      const generation = accountGeneration;
-      if (
-        get().authorization.kind !== "ready" ||
-        get().activeChatId !== chatId ||
-        get().activeTopicId !== topicId ||
-        !documentIsVisible()
-      ) return false;
-      const messages = get().messages.get(chatId) ?? [];
-      let latestIncoming: Message | undefined;
-      for (let index = messages.length - 1; index >= 0; index -= 1) {
-        const message = messages[index];
-        if (message.topicId === topicId && !message.outgoing && !message.isLocallyDeleted && !message.isRemoving) {
-          latestIncoming = message;
-          break;
+    const markForumTopicRead = (chatId: string, topicId: string) =>
+      readRequests.enqueue(chatId, "topic", async pending => {
+        if (
+          get().authorization.kind !== "ready" ||
+          get().activeChatId !== chatId ||
+          get().activeTopicId !== topicId ||
+          !documentIsVisible()
+        ) return false;
+        const messages = get().messages.get(chatId) ?? [];
+        let latestIncoming: Message | undefined;
+        for (let index = messages.length - 1; index >= 0; index -= 1) {
+          const message = messages[index];
+          if (message.topicId === topicId && !message.outgoing && !message.isLocallyDeleted && !message.isRemoving) {
+            latestIncoming = message;
+            break;
+          }
         }
-      }
-      if (!latestIncoming) return false;
-      const topic = get().forumTopics.get(chatId)?.find((candidate) => candidate.id === topicId);
-      const boundaryId = forumUnreadState.readBoundary(chatId, topicId) ?? topic?.lastReadInboxMessageId;
-      const readBoundary = messages.find(message => message.id === boundaryId);
-      const unreadMessages = boundaryId ? messages.filter(message =>
-        message.topicId === topicId && !message.outgoing && !message.isLocallyDeleted && !message.isRemoving &&
-        compareMessages(message, readBoundary ?? { id: boundaryId, sentAt: "" }) > 0).length : 0;
-      if (
-        topic?.lastReadInboxMessageId === latestIncoming.id &&
-        topic.unreadCount === 0
-      ) return false;
-      const readCount = transport.usesLocalReadState?.(chatId) ? undefined : forumUnreadState.captureRead(chatId, topicId, latestIncoming.id,
-        Math.max(topic?.unreadCount ?? 0, unreadMessages), boundaryId, unreadMessages);
-      try {
-        await transport.markForumTopicRead(chatId, topicId, latestIncoming.id);
-        if (generation !== accountGeneration) return false;
-        // updateForumTopic can acknowledge the boundary before its counts arrive.
-        // Preserve newer counts, while allowing that ack to settle the old count.
-        const currentTopic = get().forumTopics.get(chatId)?.find(candidate => candidate.id === topicId);
-        const hasNewIncoming = (get().messages.get(chatId) ?? []).some(message =>
+        if (!latestIncoming) return false;
+        const topic = get().forumTopics.get(chatId)?.find((candidate) => candidate.id === topicId);
+        const boundaryId = forumUnreadState.readBoundary(chatId, topicId) ?? topic?.lastReadInboxMessageId;
+        const readBoundary = messages.find(message => message.id === boundaryId);
+        const unreadMessages = boundaryId ? messages.filter(message =>
           message.topicId === topicId && !message.outgoing && !message.isLocallyDeleted && !message.isRemoving &&
-          compareMessages(message, latestIncoming!) > 0);
-        // The receipt still covers the captured boundary when newer messages or
-        // topic metadata arrive. Preserve their topic state without losing the
-        // acknowledged group deduction or the boundary used by the next read.
-        const unreadCount = forumUnreadState.acknowledgeRead(readCount);
-        const chat = get().chats.get(chatId);
-        const chats = new Map(get().chats);
-        if (chat && unreadCount !== undefined) chats.set(chatId, { ...chat, unreadCount });
-        if (hasNewIncoming || (currentTopic !== topic && (
-          currentTopic?.lastReadInboxMessageId !== latestIncoming.id ||
-          (currentTopic?.unreadCount ?? 0) > (topic?.unreadCount ?? 0)
-        ))) {
-          set({ chats });
-          scheduleCacheWrite();
+          compareMessages(message, readBoundary ?? { id: boundaryId, sentAt: "" }) > 0).length : 0;
+        if (
+          topic?.lastReadInboxMessageId === latestIncoming.id &&
+          topic.unreadCount === 0
+        ) return false;
+        const readCount = transport.usesLocalReadState?.(chatId) ? undefined : forumUnreadState.captureRead(chatId, topicId, latestIncoming.id,
+          Math.max(topic?.unreadCount ?? 0, unreadMessages), boundaryId, unreadMessages);
+        try {
+          await transport.markForumTopicRead(chatId, topicId, latestIncoming.id);
+          if (pending.retired) return false;
+          // updateForumTopic can acknowledge the boundary before its counts arrive.
+          // Preserve newer counts, while allowing that ack to settle the old count.
+          const currentTopic = get().forumTopics.get(chatId)?.find(candidate => candidate.id === topicId);
+          const hasNewIncoming = (get().messages.get(chatId) ?? []).some(message =>
+            message.topicId === topicId && !message.outgoing && !message.isLocallyDeleted && !message.isRemoving &&
+            compareMessages(message, latestIncoming!) > 0);
+          // The receipt still covers the captured boundary when newer messages or
+          // topic metadata arrive. Preserve their topic state without losing the
+          // acknowledged group deduction or the boundary used by the next read.
+          const unreadCount = forumUnreadState.acknowledgeRead(readCount);
+          const chat = get().chats.get(chatId);
+          const chats = new Map(get().chats);
+          if (chat && unreadCount !== undefined) chats.set(chatId, { ...chat, unreadCount });
+          if (hasNewIncoming || (currentTopic !== topic && (
+            currentTopic?.lastReadInboxMessageId !== latestIncoming.id ||
+            (currentTopic?.unreadCount ?? 0) > (topic?.unreadCount ?? 0)
+          ))) {
+            set({ chats });
+            if (!pending.retired) scheduleCacheWrite();
+            return true;
+          }
+          const forumTopics = new Map(get().forumTopics);
+          forumTopics.set(chatId, (forumTopics.get(chatId) ?? []).map((topic) => topic.id === topicId
+            ? {
+                ...topic,
+                unreadCount: 0,
+                lastReadInboxMessageId: latestIncoming.id,
+              }
+            : topic));
+          set({ forumTopics, chats });
+          if (!pending.retired) scheduleCacheWrite();
           return true;
+        } catch (error) {
+          if (pending.retired) return false;
+          set({ operationError: errorMessage(error, translate("无法更新话题已读状态")) });
+          return false;
         }
-        const forumTopics = new Map(get().forumTopics);
-        forumTopics.set(chatId, (forumTopics.get(chatId) ?? []).map((topic) => topic.id === topicId
-          ? {
-              ...topic,
-              unreadCount: 0,
-              lastReadInboxMessageId: latestIncoming.id,
-            }
-          : topic));
-        set({ forumTopics, chats });
-        scheduleCacheWrite();
-        return true;
-      } catch (error) {
-        if (generation !== accountGeneration) return false;
-        set({ operationError: errorMessage(error, translate("无法更新话题已读状态")) });
-        return false;
-      }
-    };
+      });
 
     const markActiveConversationRead = (chatId: string) => {
       const current = get();
@@ -1756,18 +1690,28 @@ export const createTelegramStore = (
       if (current.chats.get(chatId)?.isForum) {
         if (current.activeTopicId) return markForumTopicRead(chatId, current.activeTopicId);
         if (current.lastForumTopicIds.get(chatId) !== FORUM_ALL_TOPIC_ID) return Promise.resolve(false);
-        const generation = accountGeneration;
+        const owner = messageActions.signal;
         const hadUnread = (current.chats.get(chatId)?.unreadCount ?? 0) > 0;
         return markChatRead(chatId).then(async succeeded => {
           // Read updates can arrive within the normal topic-refresh throttle.
           // Refresh once after the ack so tabs reflect the whole-group boundary.
-          if (succeeded && hadUnread && generation === accountGeneration) {
+          if (succeeded && hadUnread && !owner.aborted) {
             await forumController.loadForumTopics(chatId);
           }
           return succeeded;
         });
       }
       return markChatRead(chatId);
+    };
+
+    const loadHistoryAndRead = async (chatId: string, topicId?: string) => {
+      const owner = readRequests.active ? messageActions.signal : undefined;
+      const navigation = conversationGeneration;
+      const sync = syncGeneration;
+      if (topicId) await loadForumTopicHistory(chatId, topicId, "ensure");
+      else await loadHistory(chatId, "ensure");
+      if (!owner || owner.aborted || navigation !== conversationGeneration || sync !== syncGeneration) return;
+      await markActiveConversationRead(chatId);
     };
 
     const migrateChatState = (fromChatId: string, toChatId: string) => {
@@ -1874,19 +1818,13 @@ export const createTelegramStore = (
       chatAdministratorLabels.delete(fromChatId);
       if (labels && !chatAdministratorLabels.has(toChatId)) chatAdministratorLabels.set(toChatId, labels);
 
-      for (const [key, timer] of [...readTimers]) {
-        if (key === fromChatId) {
-          globalThis.clearTimeout(timer);
-          readTimers.delete(key);
-        }
-      }
+      readRequests.discard(fromChatId);
       for (const [key, timer] of [...typingTimers]) {
         if (key.startsWith(`${fromChatId}:`)) {
           globalThis.clearTimeout(timer);
           typingTimers.delete(key);
         }
       }
-      readRequestChains.delete(fromChatId);
       forumUnreadState.discard(fromChatId);
       forumUnreadState.discard(toChatId);
       if (groupManagementLoad?.chatId === fromChatId) invalidateGroupManagementLoad();
@@ -1906,7 +1844,7 @@ export const createTelegramStore = (
         localAttachmentDraftGenerations.delete(key);
         if (generation !== undefined) localAttachmentDraftGenerations.set(migratedKey, generation);
       }
-      for (const collection of [attentionReadRequests, acknowledgedAttentionMessages, liveAttentionCandidates]) {
+      for (const collection of [acknowledgedAttentionMessages, liveAttentionCandidates]) {
         for (const key of [...collection]) {
           if (!key.startsWith(`${fromChatId}:`)) continue;
           collection.delete(key);
@@ -1921,9 +1859,6 @@ export const createTelegramStore = (
           ...previousSeenReactions,
         ]));
       }
-      reactionAttentionLoads.delete(fromChatId);
-      mentionAttentionLoads.delete(fromChatId);
-      reactionReadRequests.delete(fromChatId);
       const profile = current.profile.target?.kind === "chat" && current.profile.target.chatId === fromChatId
         ? emptyProfileState()
         : current.profile;
@@ -1960,16 +1895,12 @@ export const createTelegramStore = (
     };
 
     const scheduleChatRead = (chatId: string, delayMs = 120) => {
-      const generation = accountGeneration;
-      const currentTimer = readTimers.get(chatId);
-      if (currentTimer) globalThis.clearTimeout(currentTimer);
-      readTimers.set(chatId, globalThis.setTimeout(() => {
-        readTimers.delete(chatId);
-        if (generation !== accountGeneration) return;
+      const navigation = conversationGeneration;
+      readRequests.schedule(chatId, delayMs, () => {
         // Saved Messages belongs to the account itself and is read even in the background.
         if (get().chats.get(chatId)?.kind === "saved") void markChatRead(chatId, false);
-        else void markActiveConversationRead(chatId);
-      }, delayMs));
+        else if (navigation === conversationGeneration) void markActiveConversationRead(chatId);
+      });
     };
 
     const scheduleSavedMessagesRead = (chat: Chat) => {
@@ -2148,7 +2079,7 @@ export const createTelegramStore = (
               else void loadHistory(activeChatId, "ensure");
               void refreshForumConversation(activeChatId);
             } else {
-              void loadHistory(activeChatId, "ensure").then(() => markChatRead(activeChatId));
+              void loadHistoryAndRead(activeChatId);
               if (get().chats.get(activeChatId)?.kind === "channel") {
                 void get().loadChatSponsoredMessages(activeChatId);
               }
@@ -2210,7 +2141,7 @@ export const createTelegramStore = (
               else void loadHistory(activeChatId, "ensure");
               void refreshForumConversation(activeChatId);
             } else {
-              void loadHistory(activeChatId, "ensure").then(() => markChatRead(activeChatId));
+              void loadHistoryAndRead(activeChatId);
               if (get().chats.get(activeChatId)?.kind === "channel") {
                 void get().loadChatSponsoredMessages(activeChatId);
               }
@@ -2376,11 +2307,11 @@ export const createTelegramStore = (
         if (activeChatModeChanged && activeChatId && activeChat) {
           history.discard(activeChatId);
           if (activeChat.isForum) void refreshForumConversation(activeChatId);
-          else void loadHistory(activeChatId, "ensure").then(() => markChatRead(activeChatId));
+          else void loadHistoryAndRead(activeChatId);
         }
         if (firstChat) {
           if (chats.get(firstChat)?.isForum) void refreshForumConversation(firstChat);
-          else void loadHistory(firstChat, "ensure").then(() => markChatRead(firstChat));
+          else void loadHistoryAndRead(firstChat);
         }
         return;
       }
@@ -2765,6 +2696,7 @@ export const createTelegramStore = (
       let disconnectStarted = false;
       accountTransition = true;
       accountGeneration += 1;
+      const readPatch = suspendReads();
       invalidateGroupManagementLoad();
       incomingAlbums.reset();
       resetOutbox();
@@ -2775,6 +2707,7 @@ export const createTelegramStore = (
       set({
         accountPending: true,
         accountSwitching,
+        ...readPatch,
         ...retireMessageActions(),
         ...retireChatCreation(),
         ...blockedSendersController.reset(),
@@ -2811,6 +2744,8 @@ export const createTelegramStore = (
           error: undefined,
           operationError: undefined,
         });
+        // The new workspace needs its own initial reads while accountPending is still true.
+        readRequests.resume();
         await get().initialize({ preserveAccountPending: true, skipAccountState: true });
         if (get().phase === "error") {
           throw new Error(get().error ?? translate("无法切换账号"));
@@ -2822,6 +2757,8 @@ export const createTelegramStore = (
         return true;
       } catch (error) {
         accountTransition = false;
+        if (disconnectStarted) readRequests.suspend();
+        else readRequests.resume();
         set({
           accountPending: false,
           accountSwitching: false,
@@ -2989,8 +2926,7 @@ export const createTelegramStore = (
     };
     const loadActiveForumTopic = (chatId: string, topicId: string) => {
       if (get().authorization.kind !== "ready") return;
-      void loadForumTopicHistory(chatId, topicId, "ensure")
-        .then(() => markForumTopicRead(chatId, topicId));
+      void loadHistoryAndRead(chatId, topicId);
     };
     const refreshForumConversation = async (chatId: string, changed = false) => {
       const topics = get().forumTopics.get(chatId) ?? [];
@@ -3294,8 +3230,7 @@ export const createTelegramStore = (
               else await loadHistory(refreshChatId, "ensure");
               await refreshForumConversation(refreshChatId);
             } else {
-              await loadHistory(refreshChatId, "ensure");
-              await markChatRead(refreshChatId);
+              await loadHistoryAndRead(refreshChatId);
             }
           }
           if (authorization.kind === "ready") {
@@ -3484,12 +3419,14 @@ export const createTelegramStore = (
 
       logOutCurrentAccount: async () => {
         const accountId = get().activeAccountId;
+        let disconnectStarted = false;
         let disconnected = false;
         accountTransition = true;
         registeredAccountKey = undefined;
         set({
           accountPending: true,
           accountSwitching: false,
+          ...suspendReads(),
           ...retireMessageActions(),
           ...retireChatCreation(),
           ...blockedSendersController.reset(),
@@ -3503,6 +3440,7 @@ export const createTelegramStore = (
           await flushCachedSnapshot();
           await transport.logOut();
           globalThis.localStorage?.setItem("notgram:pending-account-cleanup", accountId);
+          disconnectStarted = true;
           await transport.disconnect();
           disconnected = true;
           await attachmentOutbox.removeAccount(accountId);
@@ -3519,6 +3457,7 @@ export const createTelegramStore = (
           return true;
         } catch (error) {
           accountTransition = false;
+          if (!disconnectStarted) readRequests.resume();
           set({
             accountPending: false,
             accountSwitching: false,
@@ -3561,8 +3500,7 @@ export const createTelegramStore = (
         if (get().authorization.kind !== "ready") return;
         void restoreMediaFiles();
         if (targetChat?.isForum) {
-          if (restoredTopicId && !options?.deferHistory) loadActiveForumTopic(chatId, restoredTopicId);
-          else if (!options?.deferHistory) void loadHistory(chatId, "ensure").then(() => markActiveConversationRead(chatId));
+          if (!options?.deferHistory) void loadHistoryAndRead(chatId, restoredTopicId);
           void refreshForumConversation(chatId);
         } else {
           if (!options?.deferHistory) void loadHistory(chatId, "ensure");
@@ -3584,8 +3522,7 @@ export const createTelegramStore = (
         const lastForumTopicIds = touchForumTopic(chatId, topicId ?? FORUM_ALL_TOPIC_ID);
         set({ activeTopicId: topicId, lastForumTopicIds });
         scheduleCacheWrite();
-        if (topicId) loadActiveForumTopic(chatId, topicId);
-        else if (get().authorization.kind === "ready") void loadHistory(chatId, "ensure").then(() => markActiveConversationRead(chatId));
+        if (get().authorization.kind === "ready") void loadHistoryAndRead(chatId, topicId);
       },
 
       loadForumTopics: forumController.loadForumTopics,
@@ -3965,6 +3902,7 @@ export const createTelegramStore = (
       markChatFolderRead: async (folderId) => {
         const state = get();
         if (
+          accountTransition || !readRequests.active ||
           state.authorization.kind !== "ready" ||
           state.folderManagementPending ||
           !state.folders.some((folder) => folder.id === folderId)
@@ -3974,16 +3912,22 @@ export const createTelegramStore = (
           .map((chat) => chat.id);
         if (unreadChatIds.length === 0) return true;
 
+        const owner = Symbol();
+        folderRead = owner;
         set({ folderManagementPending: true, operationError: undefined });
         try {
+          if (folderRead !== owner) return false;
           const results = await Promise.all(
             unreadChatIds.map((chatId) => markChatRead(chatId, false)),
           );
-          if (results.some((result) => !result)) return false;
+          if (folderRead !== owner || results.some((result) => !result)) return false;
           scheduleCacheWrite();
           return true;
         } finally {
-          set({ folderManagementPending: false });
+          if (folderRead === owner) {
+            folderRead = undefined;
+            set({ folderManagementPending: false });
+          }
         }
       },
       focusHistoryWindow: (chatId, messageId, topicId) => {
@@ -3996,16 +3940,14 @@ export const createTelegramStore = (
       },
       refreshActiveHistory: async () => {
         const { activeChatId: chatId, activeTopicId: topicId } = get();
-        const generation = accountGeneration;
+        const owner = messageActions.signal;
         const navigationGeneration = conversationGeneration;
-        if (!chatId) return;
+        if (!chatId || accountTransition) return;
         await yieldToBackground();
-        if (generation !== accountGeneration || navigationGeneration !== conversationGeneration ||
+        if (owner.aborted || navigationGeneration !== conversationGeneration ||
           get().authorization.kind !== "ready") return;
-        if (topicId) await loadForumTopicHistory(chatId, topicId, "ensure");
+        if (get().chats.get(chatId)?.isForum) await loadHistoryAndRead(chatId, topicId);
         else await loadHistory(chatId, "ensure");
-        if (generation === accountGeneration && navigationGeneration === conversationGeneration &&
-          get().chats.get(chatId)?.isForum) await markActiveConversationRead(chatId);
       },
       loadMoreHistory: (chatId) => {
         const topicId = get().activeChatId === chatId ? get().activeTopicId : undefined;
@@ -4150,12 +4092,10 @@ export const createTelegramStore = (
           .filter(message => requested.has(message.id) && !message.outgoing && !outboxItemId(message.id))
           .map(message => message.id);
         if (!visibleIds.length) return true;
-        try {
+        return readRequests.run(chatId, false, async pending => {
           await transport.markMessageThreadRead(chatId, visibleIds);
-          return true;
-        } catch {
-          return false;
-        }
+          return !pending.retired;
+        }).catch(() => false);
       },
       viewChannelMessages: async (chatId, messageIds) => {
         const state = get();
@@ -4166,12 +4106,10 @@ export const createTelegramStore = (
           message.isChannelPost && !message.isLocallyDeleted && !message.isRemoving &&
           !outboxItemId(message.id) && message.delivery !== "sending" && message.delivery !== "failed").map(message => message.id);
         if (!ids.length) return true;
-        try {
+        return readRequests.run(chatId, false, async pending => {
           await transport.viewChannelMessages(chatId, ids);
-          return true;
-        } catch {
-          return false;
-        }
+          return !pending.retired;
+        }).catch(() => false);
       },
       markLocalBlockedUserReactionsRead: async (userId) => {
         const blockedSenderIds = localBlockedReactionUserIds();
@@ -4188,25 +4126,23 @@ export const createTelegramStore = (
       refreshUnreadMentions: (chatId) => refreshUnreadAttention(chatId, "mention"),
 
       dismissMessageAttention: (chatId, messageIds) => {
-        const uniqueMessageIds = [...new Set(messageIds.filter(Boolean))];
-        markSeenChatReactionsRead(chatId, uniqueMessageIds);
-        const chatMessages = get().messages.get(chatId) ?? [];
-        const pendingMessageIds = uniqueMessageIds.filter((messageId) => {
-          const key = `${chatId}:${messageId}`;
-          const message = chatMessages.find((candidate) => candidate.id === messageId);
-          return Boolean(
-            message && messageHasPrimaryAttention(message) &&
-            !attentionReadRequests.has(key) && !acknowledgedAttentionMessages.has(key),
-          );
-        });
-        if (pendingMessageIds.length === 0) return;
-        const requestGeneration = attentionReadGeneration;
-        for (const messageId of pendingMessageIds) {
-          attentionReadRequests.add(`${chatId}:${messageId}`);
-        }
-        void transport.markMessageAttentionRead(chatId, pendingMessageIds)
-          .then(() => {
-            if (requestGeneration !== attentionReadGeneration) return;
+        if (get().authorization.kind !== "ready") return;
+        void readRequests.run<void>(chatId, undefined, async pending => {
+          const uniqueMessageIds = [...new Set(messageIds.filter(Boolean))];
+          markSeenChatReactionsRead(chatId, uniqueMessageIds);
+          if (pending.retired) return;
+          const chatMessages = get().messages.get(chatId) ?? [];
+          const pendingMessageIds = uniqueMessageIds.filter((messageId) => {
+            const message = chatMessages.find((candidate) => candidate.id === messageId);
+            return message && messageHasPrimaryAttention(message) &&
+              !pending.attention.has(messageId) && !acknowledgedAttentionMessages.has(messageEventKey(message));
+          });
+          if (pendingMessageIds.length === 0) return;
+          // Visibility observers can fire repeatedly before the server confirms the read.
+          for (const id of pendingMessageIds) pending.attention.add(id);
+          try {
+            await transport.markMessageAttentionRead(chatId, pendingMessageIds);
+            if (pending.retired) return;
             const unreadAttentionMessageIds = new Map(get().unreadAttentionMessageIds);
             // A successful view request precedes TDLib's authoritative mention-read update.
             // Keep server-backed mentions reachable until that update also clears the sidebar count.
@@ -4227,17 +4163,12 @@ export const createTelegramStore = (
               );
             }
             set({ unreadAttentionMessageIds });
-          })
-          .catch((error) => {
-            if (requestGeneration !== attentionReadGeneration) return;
-            set({ operationError: errorMessage(error, translate("无法更新提醒已读状态")) });
-          })
-          .finally(() => {
-            if (requestGeneration !== attentionReadGeneration) return;
-            for (const messageId of pendingMessageIds) {
-              attentionReadRequests.delete(`${chatId}:${messageId}`);
-            }
-          });
+          } catch (error) {
+            if (!pending.retired) set({ operationError: errorMessage(error, translate("无法更新提醒已读状态")) });
+          } finally {
+            for (const id of pendingMessageIds) pending.attention.delete(id);
+          }
+        });
       },
 
       loadMessageProperties: async (chatId, messageId, force = false, signal) => {

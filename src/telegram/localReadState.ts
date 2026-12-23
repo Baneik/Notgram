@@ -27,7 +27,7 @@ export const compareReadCursors = (left: ReadCursor, right: ReadCursor) => {
 export const readCursor = (message: Pick<Message, "id" | "sentAt">): ReadCursor => ({ id: message.id, sentAt: message.sentAt });
 export const atReadCursor = (message: Pick<Message, "id" | "sentAt">, cursor?: ReadCursor) =>
   Boolean(cursor && compareReadCursors(readCursor(message), cursor) <= 0);
-const reactionSignature = (message: Message) => JSON.stringify(message.unreadReactions ?? []);
+export const unreadReactionSignature = (message: Message) => JSON.stringify(message.unreadReactions ?? []);
 const scopeKey = (chatId: string, topicId?: string) => JSON.stringify([chatId, topicId ?? null]);
 const validCount = (value: unknown) => value === undefined || (Number.isSafeInteger(value) && Number(value) >= 0);
 export type ReadCountSource = Pick<Chat, "id" | "unreadCount" | "unreadMentionCount" | "unreadReactionCount" | "lastReadInboxMessageId"> & {
@@ -110,14 +110,14 @@ export class LocalReadState {
     }
     if (message.containsUnreadReaction) {
       record.reactions = (record.reactions ?? []).filter(entry => entry.id !== message.id);
-      record.reactions.push({ id: message.id, topicId: message.topicId, signature: reactionSignature(message) });
+      record.reactions.push({ id: message.id, topicId: message.topicId, signature: unreadReactionSignature(message) });
     }
   }
   mentionRead(message: Pick<Message, "chatId" | "id">) {
     return this.get(message.chatId)?.mentions?.some(entry => entry.id === message.id) ?? false;
   }
   reactionRead(message: Message) {
-    return this.get(message.chatId)?.reactions?.some(entry => entry.id === message.id && entry.signature === reactionSignature(message)) ?? false;
+    return this.get(message.chatId)?.reactions?.some(entry => entry.id === message.id && entry.signature === unreadReactionSignature(message)) ?? false;
   }
   projectMessage(message: Message): Message {
     const mention = message.containsUnreadMention && this.mentionRead(message);
