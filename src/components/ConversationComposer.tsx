@@ -212,7 +212,8 @@ export const ConversationComposer = memo(function ConversationComposer({
   const chatDraft = useTelegramStore((state) => state.drafts.get(draftKey));
   const getChatMentionSuggestions = useTelegramStore((state) => state.getChatMentionSuggestions);
   const activeAccountId = useTelegramStore((state) => state.activeAccountId);
-  const sendScope = useMemo(() => ({ active: true }), [activeAccountId, draftKey]);
+  const messageActionSignal = useTelegramStore((state) => state.messageActionSignal);
+  const sendScope = useMemo(() => ({ active: true }), [activeAccountId, draftKey, messageActionSignal]);
   useLayoutEffect(() => {
     sendScope.active = true;
     return () => { sendScope.active = false; };
@@ -1074,7 +1075,7 @@ export const ConversationComposer = memo(function ConversationComposer({
 
     const sent = await pendingSend;
     inFlightAttachmentSendsRef.current--;
-    if (!sendScope.active) {
+    if (!sendScope.active || messageActionSignal.aborted) {
       for (const attachment of submittedAttachments) if (attachment.previewUrl) URL.revokeObjectURL(attachment.previewUrl);
       return;
     }
@@ -1183,7 +1184,7 @@ export const ConversationComposer = memo(function ConversationComposer({
       submitted.entities,
       disableNotification,
     );
-    if (!sendScope.active) return;
+    if (!sendScope.active || messageActionSignal.aborted) return;
     if (!sent) {
       const restored = prependComposerFormattedText(
         submitted,

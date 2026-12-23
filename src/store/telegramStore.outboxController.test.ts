@@ -242,6 +242,22 @@ describe("telegram store outbox controller", () => {
     expect(harness.transport.sendMessage).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps an interrupted pre-submit write queued and ignores its late completion", async () => {
+    const { controller, getState, flushCachedSnapshot, transport } = createHarness();
+    let release!: () => void;
+    flushCachedSnapshot.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    controller.setOutbox([item("before-submit")]);
+    const old = controller.flushOutbox();
+    expect(getState().outbox[0].status).toBe("sending");
+    controller.resetOutbox();
+    expect(getState().outbox).toEqual([item("before-submit")]);
+    await controller.flushOutbox();
+    release();
+    await old;
+    expect(transport.sendMessage).toHaveBeenCalledOnce();
+    expect(getState().outbox).toEqual([]);
+  });
+
   it("discards an attachment lookup that completes after an account switch", async () => {
     const { controller, attachmentStore, transport, updateInputs, getState } = createHarness();
     const attachments: OutgoingAttachment[] = [{ file: new File(["a"], "a"), kind: "document" }];

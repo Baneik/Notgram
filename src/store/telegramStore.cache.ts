@@ -20,6 +20,7 @@ import type {
 import { normalizeIdentityText, sanitizeIdentityText } from "../telegram/identityText";
 import { isPerformanceMonitoringEnabled, logPerformance } from "../utils/performanceMonitor";
 import { channelDiscussionProjection } from "./telegramStore.messages";
+import { restoreOutbox } from "./telegramStore.outbox";
 import { isEmojiPickerAsset, migrateEmojiPickerCache } from "./telegramStore.emojiCache";
 import type { TelegramState } from "./telegramStore.types";
 
@@ -229,12 +230,6 @@ const isQueuedMessage = (item: unknown): item is QueuedOutgoingMessage =>
   (item.caption === undefined || typeof item.caption === "string") &&
   (item.error === undefined || typeof item.error === "string") &&
   (item.attachments === undefined || (Array.isArray(item.attachments) && item.attachments.length > 0 && item.attachments.every(isQueuedAttachment)));
-
-const restoreOutbox = (items: QueuedOutgoingMessage[]) => items.map((item): QueuedOutgoingMessage =>
-  item.status === "sending"
-    ? { ...item, status: "failed", error: translate("发送中断，请先核对聊天记录再重试") }
-    : item,
-);
 
 export const migrateLocalUnsentState = (value: unknown): LocalUnsentState | undefined => {
   if (value === undefined || value === null) return undefined;

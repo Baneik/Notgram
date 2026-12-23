@@ -343,6 +343,10 @@ export const createTelegramStore = (
         ? entry.permissions : undefined;
     };
     const pendingSends = createPendingSends(get, set);
+    const retireSends = () => {
+      resetOutbox();
+      pendingSends.reset();
+    };
     const cachedChatIds = new Set<string>();
     const chatJoinTargets = new Map<string, string>();
     const pendingPinnedReorders = new Map<string, {
@@ -1187,8 +1191,7 @@ export const createTelegramStore = (
       boundedMessages = undefined;
       boundedMessageCount = 0;
       retentionViewports.clear();
-      resetOutbox();
-      pendingSends.reset();
+      retireSends();
       chatJoinTargets.clear();
       history.clear();
       pendingPinnedReorders.clear();
@@ -1950,15 +1953,15 @@ export const createTelegramStore = (
 
     // A failed shutdown can leave the old ready snapshot visible until reload.
     // Never use its file IDs once the transport has detached.
-    let mediaDetached = false;
-    const beginMediaAction = () => mediaDetached ? undefined : beginMessageAction();
+    let workspaceDetached = false;
+    const beginTransfer = () => workspaceDetached ? undefined : beginMessageAction();
     const mediaFileRestorer = new MediaFileRestorer({
-      canRestore: () => !mediaDetached && !accountTransition && get().authorization.kind === "ready" && get().connectionStatus === "online",
+      canRestore: () => !workspaceDetached && !accountTransition && get().authorization.kind === "ready" && get().connectionStatus === "online",
       currentMessage: (chatId, messageId) => findIndexedMessage(get().messages.get(chatId) ?? [], messageId),
       sources: remoteId => messageFiles.iterateRemoteFile(remoteId),
       resolveFile: remoteId => transport.resolveRemoteFile(remoteId),
       refreshMessage: async message => {
-        const isCurrent = beginMediaAction();
+        const isCurrent = beginTransfer();
         if (!isCurrent) return;
         const fresh = await transport.getMessage(message.chatId, message.id);
         if (!fresh || !isCurrent() || !acceptsMessage(fresh) ||
@@ -2020,8 +2023,8 @@ export const createTelegramStore = (
       pendingFileUpdates.clear();
       latestFileStates.clear();
     };
-    const detachMedia = () => {
-      mediaDetached = true;
+    const detachWorkspace = () => {
+      workspaceDetached = true;
       resetFileUpdates();
     };
     function* fileUpdateSources() {
@@ -2715,8 +2718,7 @@ export const createTelegramStore = (
       const readPatch = suspendReads();
       invalidateGroupManagementLoad();
       incomingAlbums.reset();
-      resetOutbox();
-      pendingSends.reset();
+      retireSends();
       mediaFileRestorer.suspend();
       registeredAccountKey = undefined;
       set({
@@ -2739,7 +2741,7 @@ export const createTelegramStore = (
         ]);
         // The read wrapper detaches before native shutdown can fail.
         disconnectStarted = true;
-        detachMedia();
+        detachWorkspace();
         await transport.disconnect();
         if (discardPreviousAccount) {
           await transport.removeAccount(previousAccountId);
@@ -2766,9 +2768,11 @@ export const createTelegramStore = (
         if (get().phase === "error") {
           throw new Error(get().error ?? translate("无法切换账号"));
         }
-        mediaDetached = false;
+        workspaceDetached = false;
         accountTransition = false;
         set({ accountPending: false });
+        // Initialization can reach online while accountPending still blocks the drainer.
+        void flushOutbox();
         void restoreMediaFiles();
         void registerCurrentAccount();
         return true;
@@ -2782,7 +2786,10 @@ export const createTelegramStore = (
           accountError: error instanceof Error ? error.message : translate("无法切换账号"),
         });
         if (disconnectStarted) updateConnectionStatus("offline");
-        else resumeMediaDiscovery();
+        else {
+          resumeMediaDiscovery();
+          void flushOutbox();
+        }
         if (disconnectStarted) reloadApplication();
         return false;
       }
@@ -2882,6 +2889,7 @@ export const createTelegramStore = (
     });
     const { setOutbox, discardOutboxItems, persistOutboxState, flushOutbox, resetOutbox } = createOutboxController({
       transport,
+      canDrain: () => !workspaceDetached && !accountTransition,
       get,
       set,
       flushCachedSnapshot,
@@ -3008,7 +3016,40 @@ export const createTelegramStore = (
       onCacheChanged: scheduleCacheWrite,
       canWarm: () => pickerWarmingEnabled,
     });
-    const queueEmojiAsset = (input: SendEmojiAssetInput) => {
+    const sendEmojiAsset = (method: "sendSticker" | "sendAnimation"): TelegramState["sendSticker"] =>
+      async (asset, replyToMessageId, replyQuote, preferredChatId, disableNotification) => {
+        const isCurrent = beginTransfer();
+        const chatId = preferredChatId ?? get().activeChatId;
+        if (!chatId || !isCurrent) return false;
+        const signal = messageActions.signal;
+        if (!connectionPresentation(get().connectionStatus).operational) {
+          set({ operationError: method === "sendSticker" ? translate("联网后才能发送贴纸") : translate("联网后才能发送 GIF") });
+          return false;
+        }
+        const localOnlyReply = replyToMessageId && storedMessage(chatId, replyToMessageId)?.isLocallyDeleted;
+        const input = { chatId, topicId: get().activeChatId === chatId ? get().activeTopicId : undefined,
+          asset, replyToMessageId: localOnlyReply ? undefined : replyToMessageId,
+          replyQuote: !localOnlyReply && replyToMessageId ? replyQuote : undefined, disableNotification };
+        if (queueEmojiAsset(input)) return true;
+        const pending = pendingSends.beginEmoji(input);
+        try {
+          if (!isCurrent()) return false;
+          await transport[method]({ ...input, signal, sendingId: pending.sendingId });
+          if (!isCurrent()) return false;
+          if (method === "sendSticker") emojiPickerController.rememberSentSticker(asset);
+          recordConversationSentMessages(get().activeAccountId, chatId);
+          set({ operationError: undefined });
+          scheduleCacheWrite();
+          return true;
+        } catch (error) {
+          if (isCurrent()) set({ operationError: errorMessage(error,
+            method === "sendSticker" ? translate("贴纸发送失败") : translate("GIF 发送失败")) });
+          return false;
+        } finally {
+          pending.finish();
+        }
+      };
+    const queueEmojiAsset = (input: Omit<SendEmojiAssetInput, "signal" | "sendingId">) => {
       // Only stable Telegram identities can safely survive a queued send and restart.
       if (!input.asset.remoteId) return false;
       const asset = { ...input.asset,
@@ -3436,10 +3477,12 @@ export const createTelegramStore = (
       switchAccount: selectAccountAndReconnect,
 
       logOutCurrentAccount: async () => {
+        if (get().accountPending) return false;
         const accountId = get().activeAccountId;
         let disconnectStarted = false;
         let disconnected = false;
         accountTransition = true;
+        retireSends();
         mediaFileRestorer.suspend();
         registeredAccountKey = undefined;
         set({
@@ -3460,7 +3503,7 @@ export const createTelegramStore = (
           await transport.logOut();
           globalThis.localStorage?.setItem("notgram:pending-account-cleanup", accountId);
           disconnectStarted = true;
-          detachMedia();
+          detachWorkspace();
           await transport.disconnect();
           disconnected = true;
           await attachmentOutbox.removeAccount(accountId);
@@ -3483,7 +3526,10 @@ export const createTelegramStore = (
             accountSwitching: false,
             accountError: error instanceof Error ? error.message : translate("退出登录失败"),
           });
-          if (!disconnectStarted) resumeMediaDiscovery();
+          if (!disconnectStarted) {
+            resumeMediaDiscovery();
+            void flushOutbox();
+          }
           if (disconnected) set({ phase: "error", error: translate("账号已退出，本地数据清理未完成。重启后将继续清理。") });
           return false;
         }
@@ -5000,88 +5046,8 @@ export const createTelegramStore = (
       getCachedEmojiAsset: emojiPickerController.getCachedEmojiAsset,
       loadEmojiAsset: emojiPickerController.loadEmojiAsset,
 
-      sendSticker: async (asset, replyToMessageId, replyQuote, preferredChatId, disableNotification) => {
-        const accountId = get().activeAccountId;
-        const chatId = preferredChatId ?? get().activeChatId;
-        const topicId = get().activeChatId === chatId ? get().activeTopicId : undefined;
-        if (!chatId) return false;
-        if (!connectionPresentation(get().connectionStatus).operational) {
-          set({ operationError: translate("联网后才能发送贴纸") });
-          return false;
-        }
-        const localOnlyReply = replyToMessageId
-          ? get().messages.get(chatId)?.some((message) => message.id === replyToMessageId && message.isLocallyDeleted) === true
-          : false;
-        if (queueEmojiAsset({ chatId, topicId, asset, replyToMessageId: localOnlyReply ? undefined : replyToMessageId,
-          replyQuote: localOnlyReply ? undefined : replyToMessageId ? replyQuote : undefined, disableNotification })) return true;
-        const pending = pendingSends.beginEmoji({ chatId, topicId, asset,
-          replyToMessageId: localOnlyReply ? undefined : replyToMessageId,
-          replyQuote: localOnlyReply ? undefined : replyToMessageId ? replyQuote : undefined });
-        try {
-          await transport.sendSticker({
-            sendingId: pending.sendingId,
-            chatId,
-            topicId,
-            asset,
-            replyToMessageId: localOnlyReply ? undefined : replyToMessageId,
-            replyQuote: localOnlyReply ? undefined : replyToMessageId ? replyQuote : undefined,
-            disableNotification,
-          });
-          if (get().activeAccountId !== accountId) return false;
-          emojiPickerController.rememberSentSticker(asset);
-          recordConversationSentMessages(get().activeAccountId, chatId);
-          set({ operationError: undefined });
-          scheduleCacheWrite();
-          return true;
-        } catch (error) {
-          if (get().activeAccountId !== accountId) return false;
-          set({ operationError: errorMessage(error, translate("贴纸发送失败")) });
-          return false;
-        } finally {
-          pending.finish();
-        }
-      },
-
-      sendAnimation: async (asset, replyToMessageId, replyQuote, preferredChatId, disableNotification) => {
-        const accountId = get().activeAccountId;
-        const chatId = preferredChatId ?? get().activeChatId;
-        const topicId = get().activeChatId === chatId ? get().activeTopicId : undefined;
-        if (!chatId) return false;
-        if (!connectionPresentation(get().connectionStatus).operational) {
-          set({ operationError: translate("联网后才能发送 GIF") });
-          return false;
-        }
-        const localOnlyReply = replyToMessageId
-          ? get().messages.get(chatId)?.some((message) => message.id === replyToMessageId && message.isLocallyDeleted) === true
-          : false;
-        if (queueEmojiAsset({ chatId, topicId, asset, replyToMessageId: localOnlyReply ? undefined : replyToMessageId,
-          replyQuote: localOnlyReply ? undefined : replyToMessageId ? replyQuote : undefined, disableNotification })) return true;
-        const pending = pendingSends.beginEmoji({ chatId, topicId, asset,
-          replyToMessageId: localOnlyReply ? undefined : replyToMessageId,
-          replyQuote: localOnlyReply ? undefined : replyToMessageId ? replyQuote : undefined });
-        try {
-          await transport.sendAnimation({
-            sendingId: pending.sendingId,
-            chatId,
-            topicId,
-            asset,
-            replyToMessageId: localOnlyReply ? undefined : replyToMessageId,
-            replyQuote: localOnlyReply ? undefined : replyToMessageId ? replyQuote : undefined,
-            disableNotification,
-          });
-          if (get().activeAccountId !== accountId) return false;
-          recordConversationSentMessages(get().activeAccountId, chatId);
-          set({ operationError: undefined });
-          scheduleCacheWrite();
-          return true;
-        } catch (error) {
-          if (get().activeAccountId !== accountId) return false;
-          set({ operationError: errorMessage(error, translate("GIF 发送失败")) });
-          return false;
-        } finally {
-          pending.finish();
-        }
-      },
+      sendSticker: sendEmojiAsset("sendSticker"),
+      sendAnimation: sendEmojiAsset("sendAnimation"),
 
       setSearchQuery: searchController.setSearchQuery,
       setChatFilter: (chatFilter) => {
@@ -5214,6 +5180,7 @@ export const createTelegramStore = (
       },
 
       clearLocalAttachmentDraft: async (draftKey) => {
+        const accountId = get().activeAccountId;
         const current = get().localAttachmentDrafts.get(draftKey);
         localAttachmentDraftGenerations.set(
           draftKey,
@@ -5224,7 +5191,7 @@ export const createTelegramStore = (
         localAttachmentDrafts.delete(draftKey);
         set({ localAttachmentDrafts });
         await flushUnsentState();
-        await attachmentOutbox.remove(current.batchId).catch(() => undefined);
+        await attachmentOutbox.remove(current.batchId, accountId).catch(() => undefined);
       },
 
       setChatTyping: async (chatId, typing, context) => {
@@ -5237,7 +5204,9 @@ export const createTelegramStore = (
       },
 
       sendMessage: async (text, replyToMessageId, replyQuote, entities, disableNotification, context) => {
-        const sendGeneration = accountGeneration;
+        const isCurrent = beginTransfer();
+        if (!isCurrent) return false;
+        const signal = messageActions.signal;
         const chatId = context?.chatId ?? get().activeChatId;
         const topicId = context ? context.topicId : get().activeTopicId;
         const clearDraft = context?.clearDraft !== false;
@@ -5256,7 +5225,7 @@ export const createTelegramStore = (
         const draftKey = topicKey(chatId, topicId);
         const previousDraft = clearDraft ? get().drafts.get(draftKey) : undefined;
         const queueMessage = async (retry?: RetryableSendError) => {
-          if (sendGeneration !== accountGeneration) return false;
+          if (!isCurrent()) return false;
           const previousOutbox = get().outbox;
           const previousMessages = get().messages;
           const previousDrafts = get().drafts;
@@ -5292,12 +5261,12 @@ export const createTelegramStore = (
           });
           try {
             await flushCachedSnapshot();
-            if (sendGeneration !== accountGeneration) return false;
+            if (!isCurrent()) return false;
             recordConversationSentMessages(get().activeAccountId, chatId);
             void flushOutbox();
             return true;
           } catch (error) {
-            if (sendGeneration !== accountGeneration) return false;
+            if (!isCurrent()) return false;
             if (clearGeneration !== undefined) draftSync.cancelExpectation(draftKey, clearGeneration);
             if (canClearDraft && previousDraft?.pending) {
               draftSync.expect(draftKey, draftForSync(previousDraft));
@@ -5317,10 +5286,12 @@ export const createTelegramStore = (
           [{ content: { kind: "text", text: normalizedText, entities: formatted.entities } }], replyToMessageId, replyQuote);
         let clearGeneration: number | undefined;
         try {
+          if (!isCurrent()) return false;
           if (clearDraft) await draftSync.flush(draftKey);
-          if (sendGeneration !== accountGeneration) return false;
+          if (!isCurrent()) return false;
           clearGeneration = clearDraft ? draftSync.expect(draftKey, undefined) : undefined;
           await transport.sendMessage({
+            signal,
             sendingId: pending.sendingId,
             chatId,
             topicId,
@@ -5331,7 +5302,7 @@ export const createTelegramStore = (
             disableNotification,
             clearDraft,
           });
-          if (sendGeneration !== accountGeneration) return false;
+          if (!isCurrent()) return false;
           if (clearGeneration !== undefined) draftSync.markAwaitingAck(draftKey, clearGeneration);
           const currentDraft = get().drafts.get(draftKey);
           if (clearDraft && draftSignature(currentDraft) === draftSignature(previousDraft)) {
@@ -5345,7 +5316,7 @@ export const createTelegramStore = (
           recordConversationSentMessages(get().activeAccountId, chatId);
           return true;
         } catch (error) {
-          if (sendGeneration !== accountGeneration) return false;
+          if (!isCurrent()) return false;
           if (clearGeneration !== undefined) draftSync.cancelExpectation(draftKey, clearGeneration);
           if (error instanceof RetryableSendError) {
             pending.finish();
@@ -5487,7 +5458,7 @@ export const createTelegramStore = (
 
       ...createMediaActions({
         transport,
-        beginAction: beginMediaAction,
+        beginAction: beginTransfer,
         retainedPath: fileId => {
           const retained = retainedMessages.forFile(fileId).find(({ content }) =>
             (content.kind === "media" || content.kind === "file") && content.fileId === fileId &&
@@ -5500,6 +5471,7 @@ export const createTelegramStore = (
       }),
 
       retryMessage: async (messageId, preferredChatId) => {
+        if (workspaceDetached) return;
         const itemId = outboxItemId(messageId);
         if (itemId) {
           const retryGeneration = accountGeneration;
@@ -5548,21 +5520,25 @@ export const createTelegramStore = (
       },
 
       sendFile: async (file) => {
+        const isCurrent = beginTransfer();
         const chatId = get().activeChatId;
         const topicId = get().activeTopicId;
-        if (!chatId) return false;
-        if (file && !connectionPresentation(get().connectionStatus).operational) {
-          return get().sendFiles([await inspectOutgoingAttachment(file)]);
-        }
+        if (!chatId || !isCurrent) return false;
         try {
-          const sent = await transport.sendFile({ chatId, topicId, file });
+          if (file && !connectionPresentation(get().connectionStatus).operational) {
+            const attachment = await inspectOutgoingAttachment(file);
+            if (!isCurrent()) return false;
+            return get().sendFiles([attachment], undefined, undefined, undefined, undefined, undefined, { chatId, topicId });
+          }
+          const sent = await transport.sendFile({ chatId, topicId, file, signal: messageActions.signal });
+          if (!isCurrent()) return false;
           if (sent) {
             recordConversationSentMessages(get().activeAccountId, chatId);
             set({ operationError: undefined });
           }
           return sent;
         } catch (error) {
-          set({ operationError: error instanceof Error ? error.message : translate("文件发送失败") });
+          if (isCurrent()) set({ operationError: error instanceof Error ? error.message : translate("文件发送失败") });
           return false;
         }
       },
@@ -5576,7 +5552,9 @@ export const createTelegramStore = (
         disableNotification,
         context,
       ) => {
-        const sendGeneration = accountGeneration;
+        const isCurrent = beginTransfer();
+        if (!isCurrent) return false;
+        const signal = messageActions.signal;
         const chatId = context?.chatId ?? get().activeChatId;
         const topicId = context ? context.topicId : get().activeTopicId;
         if (!chatId || attachments.length === 0) return false;
@@ -5593,13 +5571,15 @@ export const createTelegramStore = (
         const attachmentDraftKey = topicKey(chatId, topicId);
         const attachmentDraftGeneration = localAttachmentDraftGenerations.get(attachmentDraftKey);
         const clearSubmittedAttachmentDraft = () => {
-          if (!context && sendGeneration === accountGeneration &&
+          if (!context && isCurrent() &&
             localAttachmentDraftGenerations.get(attachmentDraftKey) === attachmentDraftGeneration) {
-            void get().clearLocalAttachmentDraft(attachmentDraftKey).catch(() => set({ cacheHealth: "invalid" }));
+            void get().clearLocalAttachmentDraft(attachmentDraftKey).catch(() => {
+              if (isCurrent()) set({ cacheHealth: "invalid" });
+            });
           }
         };
         const queueFiles = async (remaining: typeof attachments, retry?: RetryableSendError, captionConsumed = false) => {
-          if (sendGeneration !== accountGeneration) return false;
+          if (!isCurrent()) return false;
           if (remaining.length === 0) return true;
           const id = globalThis.crypto.randomUUID();
           const createdAt = new Date().toISOString();
@@ -5607,9 +5587,9 @@ export const createTelegramStore = (
           const accountId = get().activeAccountId;
           try {
             const metadata = await describeOutgoingAttachments(id, remaining);
-            if (sendGeneration !== accountGeneration) return false;
+            if (!isCurrent()) return false;
             await attachmentOutbox.put({ id, accountId, createdAt, attachments: remaining, metadata, recovery: { chatId, topicId, discussionThreadId: context?.discussionThreadId, replyToMessageId, replyQuote, caption: captionText } });
-            if (sendGeneration !== accountGeneration) return false;
+            if (!isCurrent()) return false;
             pending.finish();
             const previousOutbox = get().outbox;
             const previousMessages = get().messages;
@@ -5633,19 +5613,19 @@ export const createTelegramStore = (
             setOutbox([...get().outbox, item]);
             set({ operationError: undefined });
             if (!await persistOutboxState()) {
-              if (sendGeneration !== accountGeneration) return false;
+              if (!isCurrent()) return false;
               set({ outbox: previousOutbox, messages: previousMessages });
               return false;
             }
-            if (sendGeneration !== accountGeneration) return false;
+            if (!isCurrent()) return false;
             recordConversationSentMessages(get().activeAccountId, chatId, attachments.length);
             clearSubmittedAttachmentDraft();
             void flushOutbox();
             return true;
           } catch (error) {
-            if (sendGeneration !== accountGeneration) return false;
+            if (!isCurrent()) return false;
             await attachmentOutbox.remove(id, accountId).catch(() => undefined);
-            set({ operationError: errorMessage(error, translate("无法保存离线附件")) });
+            if (isCurrent()) set({ operationError: errorMessage(error, translate("无法保存离线附件")) });
             return false;
           }
         };
@@ -5661,8 +5641,9 @@ export const createTelegramStore = (
             if (attachment.kind === "document" || attachment.width || attachment.duration) return attachment;
             return { ...attachment, ...await inspectOutgoingAttachment(attachment.file), kind: attachment.kind };
           }));
-          if (sendGeneration !== accountGeneration) return false;
+          if (!isCurrent()) return false;
           const sent = await transport.sendFiles({
+            signal,
             sendingId: pending.sendingId,
             chatId,
             topicId,
@@ -5672,12 +5653,15 @@ export const createTelegramStore = (
             replyToMessageId,
             replyQuote: replyToMessageId ? replyQuote : undefined,
             disableNotification,
-            onGroupAccepted: async group => { group.forEach(attachment => {
-              const index = inspected.indexOf(attachment);
-              if (index >= 0) accepted.add(attachments[index]);
-            }); },
+            onGroupAccepted: async group => {
+              signal.throwIfAborted();
+              group.forEach(attachment => {
+                const index = inspected.indexOf(attachment);
+                if (index >= 0) accepted.add(attachments[index]);
+              });
+            },
           });
-          if (sendGeneration !== accountGeneration) return false;
+          if (!isCurrent()) return false;
           if (sent) {
             clearSubmittedAttachmentDraft();
             recordConversationSentMessages(get().activeAccountId, chatId, attachments.length);
@@ -5685,7 +5669,7 @@ export const createTelegramStore = (
           }
           return sent;
         } catch (error) {
-          if (sendGeneration !== accountGeneration) return false;
+          if (!isCurrent()) return false;
           if (error instanceof RetryableSendError) {
             return queueFiles(attachments.filter(attachment => !accepted.has(attachment)), error, accepted.size > 0);
           }

@@ -1,6 +1,14 @@
 import { translate } from "../i18n";
 import type { Message, QueuedOutgoingMessage } from "../telegram/types";
 
+// Only an active drainer can prove that a persisted "sending" item has not reached the transport.
+export const restoreOutbox = (items: readonly QueuedOutgoingMessage[], preparingId?: string) =>
+  items.map((item): QueuedOutgoingMessage => {
+    if (item.status !== "sending") return item;
+    if (item.id === preparingId) return { ...item, status: "queued" };
+    return { ...item, status: "failed", error: translate("发送中断，请先核对聊天记录再重试") };
+  });
+
 export const outboxCounts = (items: readonly QueuedOutgoingMessage[]) => {
   const counts = { queuedMessageCount: 0, failedQueuedMessageCount: 0, queuedAttachmentCount: 0, failedAttachmentCount: 0 };
   for (const item of items) {

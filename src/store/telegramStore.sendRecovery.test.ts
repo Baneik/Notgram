@@ -7,6 +7,160 @@ import { migrateLocalUnsentState } from "./telegramStore.cache";
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
+const setup = async () => {
+  const transport = new MockTelegramTransport();
+  const store = createTelegramStore(transport);
+  await store.getState().initialize();
+  return { transport, store };
+};
+
+const deferred = <T>() => {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: Error) => void;
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+};
+
+const sticker = { id: "sticker", kind: "sticker" as const, fileId: 123, fileName: "local.webp" };
+const photo = { kind: "photo" as const, file: new File(["photo"], "a.png"), width: 40, height: 30 };
+
+it.each(["switch", "logout"])("retires pending sends and their URLs synchronously on a failed %s", async action => {
+  const { transport, store } = await setup();
+  const upload = deferred<boolean>();
+  const text = deferred<void>();
+  const asset = deferred<void>();
+  const release = vi.spyOn(URL, "revokeObjectURL");
+  const sendFiles = vi.spyOn(transport, "sendFiles").mockReturnValueOnce(upload.promise);
+  const sendMessage = vi.spyOn(transport, "sendMessage").mockReturnValueOnce(text.promise);
+  const sendSticker = vi.spyOn(transport, "sendSticker").mockReturnValueOnce(asset.promise);
+  const state = store.getState();
+  const requests = [state.sendFiles([photo]), state.sendMessage("original"), state.sendSticker(sticker)];
+  await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledOnce());
+  expect(sendFiles).toHaveBeenCalledOnce();
+  const pending = () => store.getState().messages.get("chat-product")!.filter(row => row.isPending);
+  expect(pending()).toHaveLength(3);
+  const url = pending()[0].content;
+  if (url.kind !== "media") throw new Error("Expected the pending photo");
+  vi.spyOn(transport, "saveCachedSnapshot").mockRejectedValueOnce(new Error("cannot save"));
+  const leaving = action === "switch" ? state.switchAccount("secondary") : state.logOutCurrentAccount();
+  const cleared = pending();
+  const released = release.mock.calls.slice();
+  const blocked = await Promise.all([state.sendMessage("late"), state.sendFiles([photo]),
+    state.sendAnimation({ ...sticker, kind: "animation", remoteId: "remote" }), state.sendFile(photo.file)]);
+  expect(await leaving).toBe(false);
+  store.setState({ operationError: "new workspace" });
+  upload.resolve(true);
+  text.reject(new RetryableSendError(new Error("old rejection"), 5_000));
+  asset.reject(new Error("old sticker failure"));
+  expect(await Promise.all(requests)).toEqual([false, false, false]);
+  expect(cleared).toEqual([]);
+  expect(released).toEqual([[url.previewDataUrl]]);
+  expect(release).toHaveBeenCalledOnce();
+  expect(blocked).toEqual([false, false, false, false]);
+  for (const call of [sendMessage, sendFiles, sendSticker]) {
+    expect(call).toHaveBeenCalledOnce();
+    expect(call.mock.calls[0][0].signal?.aborted).toBe(true);
+  }
+  expect(store.getState()).toMatchObject({ operationError: "new workspace", outbox: [] });
+  expect(await state.sendMessage("after failed transition")).toBe(true);
+});
+
+it.each(["sendSticker", "sendAnimation", "sendFile"] as const)(
+  "ignores a late %s completion even after returning to the same account", async method => {
+    const { transport, store } = await setup();
+    const operation = deferred<boolean>();
+    if (method === "sendFile") vi.spyOn(transport, method).mockReturnValueOnce(operation.promise);
+    else vi.spyOn(transport, method).mockImplementationOnce(async () => { await operation.promise; });
+    const state = store.getState();
+    const sent = method === "sendFile" ? state.sendFile() : state[method]({
+      ...sticker, kind: method === "sendSticker" ? "sticker" : "animation",
+    });
+    expect(await state.switchAccount("secondary")).toBe(true);
+    expect(await state.switchAccount(state.activeAccountId)).toBe(true);
+    store.setState({ operationError: "current" });
+    operation.resolve(true);
+    expect(await sent).toBe(false);
+    expect(store.getState().operationError).toBe("current");
+  });
+
+it("keeps an offline file bound to the chat selected before inspection", async () => {
+  const { transport, store } = await setup();
+  transport.setConnectionStatus("offline");
+  const sent = store.getState().sendFile(new File(["doc"], "doc.txt", { type: "text/plain" }));
+  store.getState().selectChat("chat-mia");
+  expect(await sent).toBe(true);
+  expect(store.getState().outbox).toMatchObject([{ chatId: "chat-product", kind: "attachments" }]);
+});
+
+it.each(["switch", "logout", "return"])("restores the original retry deadline after %s", async action => {
+  const { transport, store } = await setup();
+  vi.useFakeTimers();
+  const state = store.getState();
+  const sends = vi.spyOn(transport, "sendMessage")
+    .mockRejectedValueOnce(new RetryableSendError(new Error("retry"), 10_000));
+  expect(await state.sendMessage("retry once")).toBe(true);
+  await vi.advanceTimersByTimeAsync(2_000);
+  if (action === "return") {
+    expect(await state.switchAccount("secondary")).toBe(true);
+    // Mock disconnect leaves the next session offline. Go online before initialization completes.
+    const connect = transport.connect.bind(transport);
+    vi.spyOn(transport, "connect").mockImplementationOnce(listener => {
+      transport.setConnectionStatus("online");
+      return connect(listener);
+    });
+    expect(await state.switchAccount(state.activeAccountId)).toBe(true);
+    expect(store.getState().connectionStatus).toBe("online");
+  } else {
+    const gate = deferred<void>();
+    vi.spyOn(transport, "saveCachedSnapshot").mockReturnValueOnce(gate.promise);
+    const leaving = action === "logout" ? state.logOutCurrentAccount() : state.switchAccount("secondary");
+    await vi.advanceTimersByTimeAsync(1_000);
+    gate.reject(new Error("cannot save"));
+    expect(await leaving).toBe(false);
+  }
+  const delay = store.getState().outbox[0].retryAt! - Date.now();
+  expect(delay).toBeGreaterThan(0);
+  await vi.advanceTimersByTimeAsync(delay - 1);
+  expect(sends).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(sends).toHaveBeenCalledTimes(2);
+  expect(store.getState().outbox).toEqual([]);
+});
+
+it.each(["switch", "logout"])("keeps interrupted submissions for manual review after failed %s", async action => {
+  const { transport, store } = await setup();
+  const gate = deferred<void>();
+  const send = vi.spyOn(transport, "sendSticker").mockReturnValueOnce(gate.promise);
+  const state = store.getState();
+  await state.sendSticker({ ...sticker, remoteId: "remote" });
+  await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+  vi.spyOn(transport, "saveCachedSnapshot").mockRejectedValueOnce(new Error("cannot save"));
+  expect(await (action === "switch" ? state.switchAccount("secondary") : state.logOutCurrentAccount())).toBe(false);
+  gate.reject(new RetryableSendError(new Error("late"), 5_000));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(store.getState().outbox).toMatchObject([{ status: "failed", error: expect.stringContaining("核对") }]);
+  expect(send.mock.calls[0][0].signal?.aborted).toBe(true);
+  expect(send).toHaveBeenCalledOnce();
+  expect(store.getState().operationError).toBeUndefined();
+});
+
+it("retains the same pending upload and preview across a network recovery", async () => {
+  const { transport, store } = await setup();
+  const operation = deferred<boolean>();
+  const send = vi.spyOn(transport, "sendFiles").mockReturnValueOnce(operation.promise);
+  const release = vi.spyOn(URL, "revokeObjectURL");
+  const result = store.getState().sendFiles([photo]);
+  await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+  transport.setConnectionStatus("recovering");
+  transport.setConnectionStatus("online");
+  expect(release).not.toHaveBeenCalled();
+  expect(send.mock.calls[0][0].signal?.aborted).toBe(false);
+  operation.resolve(true);
+  expect(await result).toBe(true);
+  expect(send).toHaveBeenCalledOnce();
+  expect(release).toHaveBeenCalledOnce();
+});
+
 it("publishes sending before a stalled draft sync and reconciles once when the server accepts", async () => {
   const transport = new MockTelegramTransport();
   const store = createTelegramStore(transport);

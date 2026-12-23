@@ -2,7 +2,7 @@ import { translate } from "../i18n";
 import type { TelegramTransport } from "../telegram/transport";
 import type { QueuedOutgoingMessage } from "../telegram/types";
 import { attachmentOutbox } from "./attachmentOutbox";
-import { messagesWithOutbox } from "./telegramStore.outbox";
+import { messagesWithOutbox, restoreOutbox } from "./telegramStore.outbox";
 import type { TelegramState } from "./telegramStore.types";
 import { RetryableSendError } from "../telegram/sendErrors";
 
@@ -37,6 +37,7 @@ export interface OutboxController {
 export interface OutboxControllerOptions {
   transport: Pick<TelegramTransport, "sendMessage" | "sendFiles" | "sendSticker" | "sendAnimation">;
   attachmentStore?: Pick<typeof attachmentOutbox, "get" | "remove">;
+  canDrain?: () => boolean;
   get: () => OutboxReadState;
   set: (patch: OutboxPatch) => void;
   flushCachedSnapshot: () => Promise<void>;
@@ -53,6 +54,7 @@ export interface OutboxControllerOptions {
 export const createOutboxController = ({
   transport,
   attachmentStore = attachmentOutbox,
+  canDrain = () => true,
   get,
   set,
   flushCachedSnapshot,
@@ -62,14 +64,20 @@ export const createOutboxController = ({
 }: OutboxControllerOptions): OutboxController => {
   let outboxFlush: Promise<void> | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
-  let generation = 0;
+  let lifetime = new AbortController();
+  let preparingId: string | undefined;
   let flushAgain = false;
   const resetOutbox = () => {
-    generation += 1;
+    lifetime.abort();
+    lifetime = new AbortController();
     if (retryTimer) globalThis.clearTimeout(retryTimer);
     retryTimer = undefined;
     outboxFlush = undefined;
     flushAgain = false;
+    const outbox = get().outbox;
+    const preparing = preparingId;
+    preparingId = undefined;
+    if (outbox.some(item => item.status === "sending")) setOutbox(restoreOutbox(outbox, preparing));
   };
 
   const setOutbox = (outbox: QueuedOutgoingMessage[]) => {
@@ -80,20 +88,20 @@ export const createOutboxController = ({
   };
 
   const persistOutboxState = async (localOnly = false) => {
-    const savedGeneration = generation;
+    const { signal } = lifetime;
     try {
       await (localOnly && flushLocalState ? flushLocalState() : flushCachedSnapshot());
       return true;
     } catch {
-      if (savedGeneration === generation) set({ cacheHealth: "invalid" });
+      if (!signal.aborted) set({ cacheHealth: "invalid" });
       return false;
     }
   };
 
   const discardOutboxItems = async (items: ReadonlySet<QueuedOutgoingMessage>, signal: AbortSignal) => {
     const { activeAccountId: accountId, outbox, messages } = get();
-    const owner = generation;
-    const current = () => !signal.aborted && owner === generation && accountId === get().activeAccountId;
+    const owner = lifetime.signal;
+    const current = () => !signal.aborted && !owner.aborted && accountId === get().activeAccountId;
     // A retry or drain can have replaced the selected projection during remote permission checks.
     const selected = [...items];
     if (!current() || !selected.length || selected.some(item => item.status === "sending" || !outbox.includes(item))) {
@@ -117,15 +125,16 @@ export const createOutboxController = ({
   };
 
   const flushOutbox = () => {
+    if (!canDrain()) return Promise.resolve();
     if (outboxFlush) {
       flushAgain = true;
       return outboxFlush;
     }
     if (retryTimer) globalThis.clearTimeout(retryTimer);
     retryTimer = undefined;
-    const currentGeneration = generation;
+    const { signal } = lifetime;
     const accountId = get().activeAccountId;
-    const currentAccount = () => generation === currentGeneration && get().activeAccountId === accountId;
+    const currentAccount = () => !signal.aborted && get().activeAccountId === accountId;
     const operation = (async () => {
       while (
         currentAccount() &&
@@ -148,16 +157,20 @@ export const createOutboxController = ({
           }, Math.min(delay, 2_147_483_647));
         }
         if (!item) return;
+        preparingId = item.id;
         setOutbox(get().outbox.map((candidate) => candidate.id === item.id ? { ...candidate, status: "sending" } : candidate));
+        if (!currentAccount()) return;
         if (!await persistOutboxState(item.kind === "emoji")) {
           if (!currentAccount()) return;
+          preparingId = undefined;
           setOutbox(get().outbox.map((candidate) => candidate.id === item.id ? { ...candidate, status: "failed" } : candidate));
           return;
         }
         if (!currentAccount()) return;
         try {
           if (item.emojiAsset) {
-            const input = { chatId: item.chatId, topicId: item.topicId, asset: item.emojiAsset,
+            preparingId = undefined;
+            const input = { signal, chatId: item.chatId, topicId: item.topicId, asset: item.emojiAsset,
               replyToMessageId: item.replyToMessageId, replyQuote: item.replyQuote, disableNotification: item.disableNotification };
             if (item.emojiAsset.kind === "sticker") await transport.sendSticker(input);
             else await transport.sendAnimation(input);
@@ -167,7 +180,9 @@ export const createOutboxController = ({
             if (!stored) throw new Error(translate("离线附件已过期或文件内容已变更，请重新选择"));
             const acceptedIds = new Set(item.acceptedAttachmentIds ?? []);
             const remaining = stored.attachments.filter((_, index) => !acceptedIds.has(stored.metadata[index].storageId));
+            preparingId = undefined;
             const sent = remaining.length === 0 || await transport.sendFiles({
+              signal,
               chatId: item.chatId,
               topicId: item.topicId,
               attachments: remaining,
@@ -190,7 +205,9 @@ export const createOutboxController = ({
             });
             if (!sent) throw new Error(translate("附件上传未完成"));
           } else {
+            preparingId = undefined;
             await transport.sendMessage({
+              signal,
               chatId: item.chatId,
               topicId: item.topicId,
               text: item.text,
@@ -203,6 +220,7 @@ export const createOutboxController = ({
           }
         } catch (error) {
           if (!currentAccount()) return;
+          preparingId = undefined;
           if (error instanceof RetryableSendError) {
             // An accepted group may already have updated the durable item.
             // Preserve that progress, caption consumption and the original scope.
@@ -231,7 +249,7 @@ export const createOutboxController = ({
         if (!currentAccount()) return;
         setOutbox(get().outbox.filter((candidate) => candidate.id !== item.id));
         if (!await persistOutboxState(item.kind === "emoji")) return;
-        if (item.attachments?.length) await attachmentStore.remove(item.id, accountId);
+        if (currentAccount() && item.attachments?.length) await attachmentStore.remove(item.id, accountId);
       }
     })();
     const tracked = operation.finally(() => {
@@ -242,7 +260,7 @@ export const createOutboxController = ({
         void flushOutbox();
       }
     });
-    outboxFlush = tracked;
+    if (currentAccount()) outboxFlush = tracked;
     return tracked;
   };
 
