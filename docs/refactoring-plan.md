@@ -1,10 +1,10 @@
 # Notgram 重构与优化计划
 
-**状态**　阶段 A、B 和 C1、C2 已验收 · 下一项 C3 · **审查基线**　`main@d4ff186`（`0.5.0-rc.5`）· **适用范围**　Windows 桌面客户端
+**状态**　阶段 A、B 及 C1 至 C3 已验收 · 下一项 C4 · **审查基线**　`main@d4ff186`（`0.5.0-rc.5`）· **适用范围**　Windows 桌面客户端
 
 优先降低一次业务变更需要理解和修改的模块数量。保留 React、Zustand、Tauri、TDLib 和现有多窗口架构，逐个划清业务规则、状态写入和资源释放的责任。以行为回归、依赖范围和真实交互成本衡量收益。
 
-**下一步**　按[第 5 节](#5-验证与交接)建立 C3 基线，先检查聊天列表排序和乱序确认，再分别提取消息权限缓存与快照写入调度。各项以[第 3 节](#3-分阶段执行)的范围和通过条件为准。
+**下一步**　按[第 5 节](#5-验证与交接)建立 C4 基线，核对消息替换、淘汰、删除、恢复和本地保留时，历史窗口、文件引用与共享媒体是否同步更新。各项以[第 3 节](#3-分阶段执行)的范围和通过条件为准。
 
 ## 1. 起点与成果指标
 
@@ -130,8 +130,8 @@ A2 登记的 7 条例外已在 B3 全部移除，包括发送者名称 1 条、�
 
 - [x] **C2　统一身份构造。** [历史窗口](../src/store/conversationHistory.ts)、[Store](../src/store/telegramStore.ts)、[会话](../src/components/Conversation.tsx)与[讨论区](../src/components/ChannelDiscussionPanel.tsx)共用[会话目标](../src/telegram/conversationTarget.ts)。频道与帖子决定草稿归属，关联讨论组与线程根决定发送目标。嵌套回复单独保留被回复消息的 ID，未解析出线程时禁止发送。
   - **通过条件已满足。** 旧键 `chatId`、`chatId:topic:topicId`、`channelId:discussion:postId` 读写往返不变。跨聊天同消息 ID、跨账号同聊天 ID 均不串用。两个话题或同讨论组的两篇帖子各自恢复草稿，回复发往关联讨论聊天和正确线程。快照版本和其他缓存键保持不变。
-- [ ] **C3　提取三类独立规则。** 分别迁移聊天列表排序与确认、消息权限缓存、快照写入调度。根 Store 保留动作入口、跨域编排和状态提交。
-  - **通过条件**　三类规则各自管理在途状态和清理，可脱离根 Store 测试。列表乱序确认不覆盖新顺序，权限变更使旧缓存失效，同一账号的连续快照写入可合并且切号前写回原账号。沿用现有存储格式和迁移逻辑。
+- [x] **C3　提取三类独立规则。** [列表排序与确认](../src/store/chatListOrder.ts)、[消息权限缓存](../src/store/messagePermissionCache.ts)和[快照写入调度](../src/store/snapshotScheduler.ts)各自管理在途状态和清理，可脱离根 Store 测试。根 Store 保留动作入口、跨域编排和状态提交。
+  - **通过条件已满足。** 列表预览不进入快照，旧请求不能结束新重排。聊天权限变化时，同步清除历史消息和共享媒体的旧权限。连续写入只合并同账号尚未开始的快照，本地保存和手动重建之间保持顺序。切号前等待原账号写回完成。沿用现有存储格式和迁移逻辑。
 - [ ] **C4　统一消息变更路径。** 复用 [消息归并](../src/store/telegramStore.messages.ts)、[历史窗口](../src/store/conversationHistory.ts) 和 [文件索引](../src/store/messageFileIndex.ts)，覆盖替换、淘汰、删除、恢复和本地保留。
   - **通过条件**　逐类断言消息、历史窗口、文件引用和共享媒体的预期结果。订阅回调只看到已提交状态。淘汰不触发永久删除，旧页不复活已删除消息或覆盖保留副本。视口定位留给 D4。
 - [ ] **C5　隔离读取与发送副作用。** 限本地已读投影、草稿回显、离线队列、待发消息和 TDLib 确认之间的交接。
@@ -170,7 +170,7 @@ A2 登记的 7 条例外已在 B3 全部移除，包括发送者名称 1 条、�
 | Store 和 Transport 的列表、话题、历史分页与重试 | Store 清除同步重试、论坛定时器和控制器请求，[历史控制器](../src/store/conversationHistory.ts)清空阅读范围。传输重置同步游标及在途页，会话重置另清列表计数、原始消息与删除记录 | 废弃旧页，保留已展示消息、阅读窗口与列表加载规模。刷新头页，向旧方向补页由阅读输入驱动 |
 | Store 的搜索、资料、表情、管理页和权限缓存 | 各控制器 `reset` 清除请求和缓存。Store 使管理页修订失效，清理管理员标签与权限缓存。查询或管理页替换只淘汰对应请求 | 保留当前查询、资料和管理请求。表情目录失效并预热 |
 | Store 的消息订阅、索引、相册、过期检查、输入和退场计时 | 调用方退订消息变化。Store 对保留的订阅者发布 `reset`，重建文件索引，清理共享媒体、相册与定时器 | 保留消息、引用和订阅，按已提交变化更新 |
-| Store 的草稿、发件箱、待发投影及延迟写入 | 草稿控制器清除同步链和回显定时器。发件箱重置排空代际与退避计时。Store 取消快照及本地保存调度，按账号重新加载耐久记录 | 恢复待同步草稿与队列，保留重试期限 |
+| Store 的草稿、发件箱、待发投影及延迟写入 | 草稿控制器清除同步链和回显定时器。发件箱重置排空代际与退避计时。[快照调度器](../src/store/snapshotScheduler.ts)在切号前写回原账号，清空工作区时取消快照与本地保存计时，废弃旧空闲回调 | 恢复待同步草稿与队列，保留重试期限 |
 | [媒体恢复器](../src/store/mediaFileRestorer.ts)、[文件操作](../src/store/telegramStore.media.ts)和[可见文件预取](../src/hooks/useVisibleFile.ts) | 切换或退出时废弃查找及补读，停止新操作。断开前失败按原工作区的已访问聊天和归档重新发现缺失引用。开始断开时清理文件更新，关停失败等待重载。旧打开请求不得触发新账号的恢复，旧预取不得取消新账号的同号文件 | 保留在途查找和已完成的部分绑定，重新查找失败引用。预取退避只在同一工作区和文件内复用 |
 | [原生消息服务](../src/telegram/tauriMessageMediaService.ts)、传输水合队列和[下载队列](../src/telegram/fileDownloadQueue.ts) | 连接重置清除文件缓存、水合重试、消息引用和远端查找，聊天焦点由 `ChatViewSession` 重置。显式下载直到原生复制结束才释放等待。重复完成只保存一次，取消或重置不撤回已交给系统的复制。迟到结果不覆盖同号重试 | 同步重置保留下载和保存等待。下载队列暂停停滞计时，恢复后按原优先级继续。播放结束只解除播放期间的预取限制，用户主动取消仍有效 |
 | [查看器](../src/media/mediaViewerWindowBridge.ts)、[音频宿主](../src/components/AudioPlaybackHost.tsx)和[视频控制器](../src/media/videoPlayback.ts) | 工作区失效时主窗同步关闭查看器和音频，清除曲目与续播位置。按注册时的文件号、会话和租约上报与释放。只要提供了来源，就不能在解析失败时退回无归属操作。迟到的注册自行释放 | 保留当前播放和用户下载，视频离线等待不消耗重试次数。Range 与完整下载继续由原生按文件协调 |
@@ -209,6 +209,7 @@ A2 登记的 7 条例外已在 B3 全部移除，包括发送者名称 1 条、�
 | 事项 | 状态与范围 | 结束条件 |
 | --- | --- | --- |
 | 转发中断 | 待核查。普通消息、本地保留副本和附加说明，覆盖准备期间及两个目标之间切号或退出失败 | 控制返回顺序，验证旧操作不再向下一目标发送、不改新工作区状态、已提交部分不重复发送。通过即结束，失败则按复现用例独立修复 |
+| 消息文本拖选 | C3 回归中 `message-actions.e2e.ts:610` 首次拖选后选区为空。在 C3 前的 `ceb4220` 用 `node node_modules/playwright/cli.js test message-actions.e2e.ts:610 --repeat-each=3` 连续 3 次复现于第 649 行 | 核对首次定位与拖选的时序，保留真实鼠标拖选及点击列表、侧栏、输入框后清除选区的断言 |
 | 论坛话题未读徽标 | 在 `86c31d5` 运行 `npm run test:e2e -- forum-topics.e2e.ts:140 --grep "390px .*refresh: false" --repeat-each=12`，12 次中有 1 次在第 188 行失败。延迟的已读请求返回后，群未读数已为 1，当前话题仍显示 3 | 固定新消息与已读返回的顺序，保留原断言，验证已读话题徽标消失、另一话题仍显示 1 |
 
 ## 4. 兼容代码的退出条件
@@ -267,6 +268,8 @@ npm test -- src/telegram/historyWindows.transport.test.ts src/telegram/tauriForu
 | C2 发送与恢复 | `npm test -- src/store/telegramStore.test.ts src/store/telegramStore.pendingSends.test.ts src/store/telegramStore.outboxController.test.ts src/telegram/attachmentStaging.test.ts src/telegram/localReadBridge.test.ts src/telegram/mockTransport.contract.test.ts --silent` | 核对待发、重试、附件和桥接请求里的聊天、讨论线程根和被回复消息，检查普通聊天草稿是否保留 |
 | C2 浏览器回归 | `npm run test:e2e -- accounts.e2e.ts recovery.e2e.ts history-gap.e2e.ts history-retention.e2e.ts forum-topics.e2e.ts composer-context.e2e.ts channel-discussion.e2e.ts:299 channel-discussion.e2e.ts:451` | 覆盖切号与恢复、历史缺页与淘汰、话题草稿、回复上下文和关联讨论组 |
 | C3 列表、权限与快照 | `npm test -- telegramStore.pinnedChats.test.ts telegramStore.folders.test.ts messagePermissions.test.ts telegramStore.storageRecovery.test.ts telegramStore.recovery.test.ts` | 控制确认顺序、权限修订和写盘时机，核对最终顺序、失效结果及实际写入账号 |
+| C3 独立规则 | `npm test -- chatListOrder.test.ts messagePermissionCache.test.ts snapshotScheduler.test.ts` | 脱离根 Store 交换新旧请求返回顺序，检查共享媒体权限失效、写入合并、失败恢复与取消 |
+| C3 浏览器回归 | `npm run test:e2e -- folder-reorder.e2e.ts sidebar-persistence.e2e.ts accounts.e2e.ts message-actions.e2e.ts` | 桌面与窄屏拖排、确认与回滚、侧栏恢复、切号和消息菜单 |
 | C4 消息变更 | `npm test -- telegramStore.integrity.test.ts telegramStore.retention.test.ts telegramStore.retained.test.ts conversationHistory.test.ts sharedMediaIndex.test.ts messageFileState.test.ts` | 逐步重放恢复、更新、删除和旧页返回，比较每次提交后的状态与订阅记录 |
 | C5 读取与发送 | `npm test -- telegramStore.forumRead.test.ts localReadTransport.test.ts telegramStore.drafts.test.ts telegramStore.pendingSends.test.ts telegramStore.outboxController.test.ts telegramStore.sendRecovery.test.ts attachmentStaging.test.ts` | 统计远端刷新次数、实际提交次数，核对切号后旧确认、持久化与重试状态 |
 | D1 主窗编排 | `npm test -- notificationRouting.test.ts downloadManager.test.ts telegramStore.search.test.ts tauriTransport.session.test.ts`，`npm run test:e2e -- notification-window.e2e.ts media-files.e2e.ts search-profile.e2e.ts` | 比较重挂载前后的处理次数、导航目标和设置窗行为 |
@@ -312,6 +315,7 @@ npm test -- src/telegram/historyWindows.transport.test.ts src/telegram/tauriForu
 | C2 目标与键基线 | `a685aca` | 上表 C2 的 6 个文件 234 项通过。确认普通聊天和话题键由 `historyScopeKey`、`topicKey` 和会话组件分别构造，讨论草稿以频道与帖子为键 | 仅完成改造前基线。下一步统一三类目标的构造与解析，按 C2 条件复验 |
 | C2 目标与键、发送与恢复 | `86c31d5` → `0975328` | 上表 C2 目标与键从 234 项增至 248 项，发送与恢复 218 项，全部通过。覆盖话题迁移后的清空、同 ID 隔离、讨论草稿恢复、旧附件归属及嵌套回复重试。`npm run check` 通过，脚本 6 项、前端 2,319 项、Rust 196 项通过 | 保留大分块和 Windows 链接器提示，1 项原生恢复测试按配置忽略。未跑真实账号、WebView2 原生冒烟及安装升级 |
 | C2 浏览器回归 | `86c31d5` → `0975328` | 上表 C2 浏览器回归改造前和最终复跑均为 75/75。中间一次为 74/75，390 px 话题未读徽标在基线也可复现，见[独立待办](#独立待办) | 使用 Mock 与无头 Chromium，未跑完整 E2E。下一项为 C3 |
+| C3 列表、权限与快照 | `ceb4220` → `b370922`、`8c6ee74`、`7894e59` | 上表 C3 两组单测 8 个文件 182 项通过。Mock 浏览器回归 51/52，文件夹排序、侧栏持久化、切号和消息权限操作通过。文本拖选失败在基线连续复现，见[独立待办](#独立待办) | 未跑全量 E2E、真实账号、WebView2 和升级验收。下一项为 C4 |
 
 C1 机器人回归基线中，论坛回应跳转单独运行 3 次均失败。模拟群的两条未读提及优先于回应，管理弹窗还会独立重读话题。`52d5322` 只调整测试数据，预载回应目标、隔离未读提及并让两处话题列表读取同一份数据。保留原断言，单独复跑 3 次均通过。
 
