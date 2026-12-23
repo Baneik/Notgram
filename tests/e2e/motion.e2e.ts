@@ -409,11 +409,14 @@ test("background visibility pauses continuous motion and resumes it on return", 
     document.body.append(spinner);
   });
 
-  await page.getByRole("button", { name: "播放 产品语音.m4a" }).click();
-  const spectrum = page.locator('[data-message-id="p-audio"] .audio-spectrum');
+  await page.getByRole("button", { name: "播放 评审跟进.m4a" }).click();
+  const disc = page.locator('[data-message-id="p-audio-next"] .audio-disc');
   const spinner = page.locator('[data-motion-test-spinner="true"]');
-  await expect(spectrum).toHaveAttribute("data-motion-active", "true");
+  await expect(disc).toHaveClass(/is-spinning/);
+  const angle = () => disc.evaluate(element => getComputedStyle(element).transform);
   await expect(page.locator("html")).toHaveAttribute("data-motion-runtime", "active");
+  const firstFrame = await angle();
+  await expect.poll(angle).not.toBe(firstFrame);
 
   await page.evaluate(() => (
     globalThis as typeof globalThis & {
@@ -421,12 +424,15 @@ test("background visibility pauses continuous motion and resumes it on return", 
     }
   ).__setMotionVisibility?.("hidden"));
   await expect(page.locator("html")).toHaveAttribute("data-motion-runtime", "paused");
-  await expect(spectrum).toHaveAttribute("data-motion-active", "false");
+  await expect(disc).toHaveCSS("animation-play-state", "paused");
   await expect(spinner).toHaveCSS("animation-play-state", "paused");
-  const hiddenFrame = await spectrum.evaluate((element) => (element as HTMLCanvasElement).toDataURL());
-  await page.waitForTimeout(180);
-  expect(await spectrum.evaluate((element) => (element as HTMLCanvasElement).toDataURL()))
-    .toBe(hiddenFrame);
+  const pausedFrame = await disc.evaluate(async element => {
+    await Promise.all(element.getAnimations().map(animation => animation.ready));
+    const frame = getComputedStyle(element).transform;
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    return frame;
+  });
+  expect(await angle()).toBe(pausedFrame);
 
   await page.evaluate(() => (
     globalThis as typeof globalThis & {
@@ -434,7 +440,8 @@ test("background visibility pauses continuous motion and resumes it on return", 
     }
   ).__setMotionVisibility?.("visible"));
   await expect(page.locator("html")).toHaveAttribute("data-motion-runtime", "active");
-  await expect(spectrum).toHaveAttribute("data-motion-active", "true");
+  await expect(disc).toHaveCSS("animation-play-state", "running");
+  await expect.poll(angle).not.toBe(pausedFrame);
   await expect(spinner).toHaveCSS("animation-play-state", "running");
 });
 

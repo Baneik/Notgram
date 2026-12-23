@@ -367,21 +367,16 @@ test("stacked reply, attachments and choosers fit a narrow offline composer", as
 
 test("message copy supports text and image clipboard payloads", async ({ page }) => {
   await page.addInitScript(() => {
-    const clipboardState = { text: "", types: [] as string[] };
-    class TestClipboardItem {
-      types: string[];
-      constructor(readonly data: Record<string, Blob>) {
-        this.types = Object.keys(data);
-      }
-    }
-    Object.defineProperty(globalThis, "ClipboardItem", { value: TestClipboardItem });
+    let text = "";
+    let items: ClipboardItem[] = [];
     Object.defineProperty(navigator, "clipboard", {
       value: {
-        writeText: async (text: string) => { clipboardState.text = text; },
-        write: async (items: TestClipboardItem[]) => { clipboardState.types = items[0]?.types ?? []; },
+        writeText: async (value: string) => { text = value; items = []; },
+        write: async (value: ClipboardItem[]) => { items = value; text = ""; },
+        read: async () => items,
+        readText: async () => text,
       },
     });
-    Object.assign(globalThis, { __notgramClipboardState: clipboardState });
   });
   await page.goto("/");
 
@@ -389,17 +384,41 @@ test("message copy supports text and image clipboard payloads", async ({ page })
     .locator(".message-bubble-shell")
     .click({ button: "right" });
   await page.getByRole("menuitem", { name: "复制", exact: true }).click();
-  await expect.poll(() => page.evaluate(() => (
-    globalThis as typeof globalThis & { __notgramClipboardState: { text: string } }
-  ).__notgramClipboardState.text)).toBe("看到了。消息区再留一点呼吸感，信息密度就比较平衡。");
+  const clipboardText = () => page.evaluate(() => navigator.clipboard.readText());
+  await expect.poll(clipboardText).toBe("看到了。消息区再留一点呼吸感，信息密度就比较平衡。");
 
   await (await revealVirtualMessage(page, "p-tall"))
     .locator(".message-bubble-shell")
     .click({ button: "right" });
-  await page.getByRole("menuitem", { name: "复制", exact: true }).click();
-  await expect.poll(() => page.evaluate(() => (
-    globalThis as typeof globalThis & { __notgramClipboardState: { types: string[] } }
-  ).__notgramClipboardState.types)).toEqual(expect.arrayContaining(["image/png", "text/plain"]));
+  await page.getByRole("menuitem", { name: "复制图片", exact: true }).click();
+  await expect.poll(() => page.evaluate(async () =>
+    (await navigator.clipboard.read()).map(item => item.types))).toEqual([["image/png"]]);
+  const matchesPhoto = await page.evaluate(async path => {
+    const { tallMediaPreviewUrl } = await import(path) as typeof import("../../src/telegram/mockData");
+    const [item] = await navigator.clipboard.read();
+    const bitmap = await createImageBitmap(await item.getType("image/png"));
+    const original = new Image();
+    original.src = tallMediaPreviewUrl;
+    await original.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = original.naturalWidth;
+    canvas.height = original.naturalHeight;
+    const context = canvas.getContext("2d")!;
+    context.drawImage(original, 0, 0);
+    const expected = canvas.toDataURL();
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(bitmap, 0, 0);
+    const matches = bitmap.width === canvas.width && bitmap.height === canvas.height && canvas.toDataURL() === expected;
+    bitmap.close();
+    return matches;
+  }, "/src/telegram/mockData.ts");
+  expect(matchesPhoto).toBe(true);
+
+  await (await revealVirtualMessage(page, "p-tall"))
+    .locator(".message-bubble-shell")
+    .click({ button: "right" });
+  await page.getByRole("menuitem", { name: "复制文本", exact: true }).click();
+  await expect.poll(clipboardText).toBe("纵向图片应该按实际比例收窄，外壳不能留下额外空白。");
 });
 
 test("chat list shows draft previews only for inactive conversations", async ({ page }) => {

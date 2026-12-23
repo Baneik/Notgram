@@ -83,20 +83,16 @@ test("reduced motion freezes continuous audio visualization", async ({ page }) =
     };
   });
 
-  await page.getByRole("button", { name: "播放 产品语音.m4a" }).click();
-  const spectrum = page.locator('[data-message-id="p-audio"] .audio-spectrum');
-  await expect(spectrum).toHaveAttribute("data-motion-active", "false");
-  await page.waitForTimeout(200);
-  const firstFrame = await spectrum.evaluate((element) =>
-    (element as HTMLCanvasElement).toDataURL());
-  await page.waitForTimeout(180);
-  const secondFrame = await spectrum.evaluate((element) =>
-    (element as HTMLCanvasElement).toDataURL());
-  expect(secondFrame).toBe(firstFrame);
+  await page.getByRole("button", { name: "播放 评审跟进.m4a" }).click();
+  const disc = page.locator('[data-message-id="p-audio-next"] .audio-disc');
+  await expect(disc).toHaveClass(/is-spinning/);
+  await expect(disc).toHaveCSS("animation-name", "none");
+  await expect(disc).toHaveCSS("transform", "none");
 
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await expect.poll(() => page.evaluate(() => document.documentElement.dataset.motion)).toBe("full");
-  await expect(spectrum).toHaveAttribute("data-motion-active", "true");
+  await expect(disc).toHaveCSS("animation-name", "spin");
+  await expect(disc).toHaveCSS("animation-play-state", "running");
 });
 
 test("presence transitions survive interrupted popover exits and finish toast exits", async ({ page }) => {
