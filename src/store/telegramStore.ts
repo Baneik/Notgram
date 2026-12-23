@@ -2,7 +2,7 @@ import { messageCanBeSaved, messageExpired } from "../telegram/messageLifecycle"
 import { createMessagePermissionCache } from "./messagePermissionCache";
 import { isInDeletedHistory } from "../telegram/deletedHistory";
 import { chatJoinError, chatJoinKey } from "../telegram/chatJoin";
-import { canPostToChannel } from "../telegram/chatManagement";
+import { administratorLabelAccess, canPostToChannel } from "../telegram/chatManagement";
 import { initializeAccountMetadata, flushAccountMetadata } from "./accountMetadata";
 import { removeAccountLocalBlocks } from "./localUserBlocks";
 import { removeAccountActivity } from "./conversationActivity";
@@ -163,6 +163,8 @@ type ChatManagementCapabilityKey = keyof Pick<ChatManagementCapabilities,
   | "canManageTags"
 >;
 const FORUM_TOPICS_REFRESH_TTL_MS = 10_000;
+const ADMIN_LABEL_TTL_MS = 5 * 60_000;
+const ADMIN_LABEL_RETRY_MS = 30_000;
 const FORUM_TOPICS_CHANGE_COALESCE_MS = 500;
 
 const errorMessage = (error: unknown, fallback: string) => {
@@ -361,8 +363,7 @@ export const createTelegramStore = (
       groupManagementLoad = undefined;
     };
     const chatAdministratorLabelLoads = new Map<string, Promise<Record<string, string>>>();
-    const chatAdministratorLabelsUpdatedAt = new Map<string, number>();
-    let chatAdministratorLabelsGeneration = 0;
+    const nextAdministratorLoad = new Map<string, number>();
     const typingTimers = new Map<string, ReturnType<typeof setTimeout>>();
     const removalTimers = new Map<string, ReturnType<typeof setTimeout>>();
     const removalDeadlines = new WeakMap<Message, number>();
@@ -1161,8 +1162,7 @@ export const createTelegramStore = (
       forumUnreadState.reset();
       invalidateGroupManagementLoad();
       chatAdministratorLabelLoads.clear();
-      chatAdministratorLabelsUpdatedAt.clear();
-      chatAdministratorLabelsGeneration += 1;
+      nextAdministratorLoad.clear();
       forumTopicsRefreshedAt.clear();
       for (const timer of forumRefreshTimers.values()) globalThis.clearTimeout(timer);
       forumRefreshTimers.clear();
@@ -1754,6 +1754,7 @@ export const createTelegramStore = (
       forumUnreadState.discard(toChatId);
       if (groupManagementLoad?.chatId === fromChatId) invalidateGroupManagementLoad();
       chatAdministratorLabelLoads.delete(fromChatId);
+      nextAdministratorLoad.delete(fromChatId);
       forumTopicsRefreshedAt.delete(fromChatId);
       globalThis.clearTimeout(forumRefreshTimers.get(fromChatId));
       forumRefreshTimers.delete(fromChatId);
@@ -2150,7 +2151,21 @@ export const createTelegramStore = (
         const incomingChats = event.type === "chats.upserted" ? event.chats : [event.chat];
         const previousChats = get().chats;
         const chatJoinStates = new Map(get().chatJoinStates);
+        let chatAdministratorLabels = get().chatAdministratorLabels;
+        let groupManagementLoading = get().groupManagementLoading;
         for (const chat of incomingChats) {
+          if (administratorLabelAccess(chat) !== administratorLabelAccess(previousChats.get(chat.id))) {
+            if (groupManagementLoad?.chatId === chat.id) {
+              invalidateGroupManagementLoad();
+              groupManagementLoading = false;
+            }
+            nextAdministratorLoad.delete(chat.id);
+            chatAdministratorLabelLoads.delete(chat.id);
+            if (chatAdministratorLabels.has(chat.id)) {
+              if (chatAdministratorLabels === get().chatAdministratorLabels) chatAdministratorLabels = new Map(chatAdministratorLabels);
+              chatAdministratorLabels.delete(chat.id);
+            }
+          }
           const transitioned = chat.isMember !== previousChats.get(chat.id)?.isMember;
           if (chatJoinStates.size > 0 && (chat.isMember === true || transitioned)) {
             for (const [key, targetId] of chatJoinTargets) {
@@ -2198,6 +2213,8 @@ export const createTelegramStore = (
           chats,
           messages: permissionCache.applyChatChanges(previousChats, incomingChats, get().messages),
           chatJoinStates,
+          chatAdministratorLabels,
+          groupManagementLoading,
           groupManagement: managementChanged ? undefined : loadedManagement,
           groupManagementError: managementChanged ? undefined : get().groupManagementError,
           chatListReady: true,
@@ -4157,7 +4174,7 @@ export const createTelegramStore = (
         }
       },
 
-      loadChatManagement: (chatId, memberOffset = 0) => {
+      loadChatManagement: (chatId, memberOffset = 0, options) => {
         if (!requireManagementCapability(chatId, "canOpenManagement", translate("当前账号没有群组管理权限"))) {
           invalidateGroupManagementLoad();
           set({ groupManagement: undefined, groupManagementLoading: false, groupManagementError: translate("当前账号没有群组管理权限") });
@@ -4165,6 +4182,12 @@ export const createTelegramStore = (
         }
         if (groupManagementLoad?.chatId === chatId && groupManagementLoad.memberOffset === memberOffset) {
           return groupManagementLoad.promise;
+        }
+        // Only automatic conversation entry shares the label cache. Opening the
+        // management panel, paging and post-edit reloads always fetch details.
+        if (options?.background && Date.now() < (nextAdministratorLoad.get(chatId) ?? 0)) {
+          const current = get().groupManagement;
+          return Promise.resolve(current?.chatId === chatId ? current : undefined);
         }
         const generation = accountGeneration;
         const revision = ++groupManagementLoadRevision;
@@ -4187,10 +4210,13 @@ export const createTelegramStore = (
               : value;
             const chats = new Map(get().chats);
             const chat = chats.get(chatId);
-            if (chat) chats.set(chatId, { ...chat, management: value.capabilities });
+            if (chat) chats.set(chatId, {
+              ...chat, management: value.capabilities, memberCount: value.memberCount ?? chat.memberCount,
+            });
+            chatAdministratorLabelLoads.delete(chatId);
             const chatAdministratorLabels = new Map(get().chatAdministratorLabels);
-            chatAdministratorLabels.set(chatId, value.administratorLabels ?? {});
-            chatAdministratorLabelsUpdatedAt.set(chatId, Date.now());
+            if (value.administratorLabels) chatAdministratorLabels.set(chatId, value.administratorLabels);
+            nextAdministratorLoad.set(chatId, Date.now() + (value.administratorLabels ? ADMIN_LABEL_TTL_MS : ADMIN_LABEL_RETRY_MS));
             set({
               chats,
               chatAdministratorLabels,
@@ -4199,7 +4225,10 @@ export const createTelegramStore = (
             });
             return merged;
           } catch (error) {
-            if (generation === accountGeneration && revision === groupManagementLoadRevision) set({ groupManagementLoading: false, groupManagementError: errorMessage(error, translate("无法读取群组管理资料")) });
+            if (generation === accountGeneration && revision === groupManagementLoadRevision) {
+              if (options?.background) nextAdministratorLoad.set(chatId, Date.now() + ADMIN_LABEL_RETRY_MS);
+              set({ groupManagementLoading: false, groupManagementError: errorMessage(error, translate("无法读取群组管理资料")) });
+            }
             return undefined;
           } finally {
             if (revision === groupManagementLoadRevision) groupManagementLoad = undefined;
@@ -4255,24 +4284,23 @@ export const createTelegramStore = (
 
       loadChatAdministratorLabels: (chatId, force = false) => {
         const chat = get().chats.get(chatId);
-        if (!chat || (chat.kind !== "group" && chat.kind !== "channel")) {
-          return Promise.resolve({});
-        }
-        const cached = get().chatAdministratorLabels.get(chatId);
-        if (cached && !force && Date.now() - (chatAdministratorLabelsUpdatedAt.get(chatId) ?? 0) < 5 * 60_000) {
-          return Promise.resolve(cached);
-        }
+        if (!administratorLabelAccess(chat)) return Promise.resolve({});
         const existing = chatAdministratorLabelLoads.get(chatId);
         if (existing) return existing;
-        const generation = chatAdministratorLabelsGeneration;
+        const cached = get().chatAdministratorLabels.get(chatId);
+        if (!force && Date.now() < (nextAdministratorLoad.get(chatId) ?? 0)) return Promise.resolve(cached ?? {});
         const request = transport.getChatAdministratorLabels(chatId).then((labels) => {
-          if (generation !== chatAdministratorLabelsGeneration) return labels;
-          chatAdministratorLabelsUpdatedAt.set(chatId, Date.now());
+          if (chatAdministratorLabelLoads.get(chatId) !== request) return {};
+          nextAdministratorLoad.set(chatId, Date.now() + ADMIN_LABEL_TTL_MS);
           const chatAdministratorLabels = new Map(get().chatAdministratorLabels);
           chatAdministratorLabels.set(chatId, labels);
           set({ chatAdministratorLabels });
           return labels;
-        }).catch(() => cached ?? {}).finally(() => {
+        }).catch((error) => {
+          if (chatAdministratorLabelLoads.get(chatId) !== request) return {};
+          nextAdministratorLoad.set(chatId, Date.now() + (error?.code === 400 ? ADMIN_LABEL_TTL_MS : ADMIN_LABEL_RETRY_MS));
+          return cached ?? {};
+        }).finally(() => {
           if (chatAdministratorLabelLoads.get(chatId) === request) {
             chatAdministratorLabelLoads.delete(chatId);
           }

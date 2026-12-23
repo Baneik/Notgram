@@ -76,7 +76,7 @@ const installColdUnread = async (page: Page) => {
   await expect(page.locator(".message-list")).toHaveAttribute("aria-busy", "false");
 };
 
-test("revisiting a conversation reuses fresh administrator labels", async ({ page }) => {
+const revisitWithAdministratorLabels = async (page: Page, failed: boolean) => {
   await page.route(/\/src\/telegram\/mockTransport\.ts(?:\?.*)?$/, async route => {
     const response = await route.fetch();
     await route.fulfill({ response, body: `${await response.text()}\n{
@@ -89,7 +89,10 @@ test("revisiting a conversation reuses fresh administrator labels", async ({ pag
           ? { ...chat, management: { ...chat.management, canOpenManagement: false } } : chat) };
       };
       MockTelegramTransport.prototype.getChatAdministratorLabels = async function(chatId) {
-        if (chatId === "chat-product") window.administratorRequests++;
+        if (chatId === "chat-product") {
+          window.administratorRequests++;
+          if (${failed}) throw Object.assign(new Error("Administrator list is inaccessible"), { code: 400 });
+        }
         return labels.call(this, chatId);
       };
     }` });
@@ -105,6 +108,14 @@ test("revisiting a conversation reuses fresh administrator labels", async ({ pag
     await expect(page.locator(".message-list")).toHaveAttribute("aria-busy", "false");
   }
   expect(await calls()).toBe(1);
+};
+
+test("revisiting a conversation reuses fresh administrator labels", async ({ page }) => {
+  await revisitWithAdministratorLabels(page, false);
+});
+
+test("revisiting a conversation backs off after an administrator list error", async ({ page }) => {
+  await revisitWithAdministratorLabels(page, true);
 });
 
 const openColdUnread = async (page: Page) => {

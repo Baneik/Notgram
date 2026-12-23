@@ -990,10 +990,8 @@ export class TauriTelegramTransport implements TelegramTransport {
     const capabilities = deriveChatManagementCapabilities(chatType, status, adminRights);
     if (!capabilities.canOpenManagement) throw new Error(translate("当前账号没有群组管理权限"));
     const offset = Math.max(0, memberOffset);
-    const administratorLabelsPromise = this.getChatAdministratorLabels(chatId).catch((): Record<string, string> => {
-      // Member data remains usable on chats where the administrator list is unavailable.
-      return {};
-    });
+    // A failed lookup must not replace known titles with a successful empty list.
+    const administratorLabelsPromise = this.getChatAdministratorLabels(chatId).catch(() => undefined);
     const fullInfoPromise = isBasic
       ? this.request({ "@type": "getBasicGroupFullInfo", basic_group_id: numericId(groupId) })
       : this.request({ "@type": "getSupergroupFullInfo", supergroup_id: numericId(groupId) });

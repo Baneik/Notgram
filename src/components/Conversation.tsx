@@ -11,7 +11,7 @@ import { channelDiscussionAvailable, mediaAlbumMetadataMessage } from "../utils/
 import { discussionHistoryKey, historyScopeKey } from "../telegram/conversationTarget";
 import { useChannelDiscussionHistory } from "../hooks/useChannelDiscussionHistory";
 import { DiscussionErrorBoundary } from "./DiscussionErrorBoundary";
-import { canPostToChannel } from "../telegram/chatManagement";
+import { administratorLabelAccess, canPostToChannel } from "../telegram/chatManagement";
 import { MessageMetadata } from "./MessageMetadata";
 import { MessageReactions } from "./MessageReactions";
 import { MessageTextFlow, MessageTextLayoutContext, flushMessageTextMeasurements } from "./MessageTextFlow";
@@ -718,14 +718,15 @@ export function Conversation({
     }
   }, [chat?.id]);
 
+  const labelAccess = administratorLabelAccess(chat);
   useEffect(() => {
-    if (!chat || (chat.kind !== "group" && chat.kind !== "channel")) return;
+    if (!chat || !labelAccess) return;
     if (chat.management?.canOpenManagement) {
-      void loadChatManagement(chat.id);
+      void loadChatManagement(chat.id, 0, { background: true });
     } else {
       void loadChatAdministratorLabels(chat.id);
     }
-  }, [chat?.id, chat?.kind, chat?.management?.canOpenManagement, loadChatAdministratorLabels, loadChatManagement]);
+  }, [chat?.id, labelAccess, chat?.management?.canOpenManagement, loadChatAdministratorLabels, loadChatManagement]);
   const memberLabels = useMemo(() => new Map(
     Object.entries(chat ? chatAdministratorLabels.get(chat.id) ?? {} : {}),
   ), [chat, chatAdministratorLabels]);

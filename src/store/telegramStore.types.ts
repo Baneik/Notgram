@@ -288,7 +288,7 @@ export interface TelegramState {
   loadContacts: () => Promise<void>;
   startPrivateChat: (userId: string) => Promise<string | undefined>;
   createChat: (input: CreateChatInput) => Promise<string | undefined>;
-  loadChatManagement: (chatId: string, memberOffset?: number) => Promise<ChatManagement | undefined>;
+  loadChatManagement: (chatId: string, memberOffset?: number, options?: { background?: boolean }) => Promise<ChatManagement | undefined>;
   getManagedMembers: (input: GetManagedMembersInput) => Promise<ManagedMemberPage | undefined>;
   updateChatManagement: (chatId: string, input: UpdateChatManagementInput) => Promise<boolean>;
   loadChatAdministratorLabels: (chatId: string, force?: boolean) => Promise<Record<string, string>>;

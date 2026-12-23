@@ -1,4 +1,5 @@
 import { servicePersonIds } from "../telegram/serviceMessages";
+import { administratorLabelAccess } from "../telegram/chatManagement";
 import { useLocalUserBlocks, useLocalHiddenUserIds } from "../store/localUserBlocks";
 import type { DiscussionTarget } from "../telegram/conversationTarget";
 import { isLocalHiddenMessage, replySenderId } from "../utils/localBlockedMessages";
@@ -341,10 +342,11 @@ export function ChannelDiscussionPanel({
     if (threadId && !forwarding.selectionMode) focusComposer({ reason: "entry" });
   }, [focusComposer, forwarding.selectionMode, threadId]);
 
+  const labelAccess = administratorLabelAccess(storedDiscussionChat);
   useEffect(() => {
-    if (discussionChat.kind !== "group" && discussionChat.kind !== "channel") return;
+    if (!labelAccess) return;
     void loadChatAdministratorLabels(discussionChatId);
-  }, [discussionChat.kind, discussionChatId, loadChatAdministratorLabels]);
+  }, [labelAccess, discussionChatId, loadChatAdministratorLabels]);
 
   useEffect(() => {
     setActionMenu(undefined);

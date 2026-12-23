@@ -4068,15 +4068,112 @@ describe("chat filtering", () => {
     const labels = await store.getState().loadChatAdministratorLabels("chat-product");
     await store.getState().loadChatAdministratorLabels("chat-product");
     expect(request).toHaveBeenCalledTimes(1);
-    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 5 * 60_000 + 1);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 5 * 60_000 + 1);
     request.mockRejectedValueOnce(new Error("offline"));
     await expect(store.getState().loadChatAdministratorLabels("chat-product")).resolves.toEqual(labels);
     expect(store.getState().chatAdministratorLabels.get("chat-product")).toEqual(labels);
+    await expect(store.getState().loadChatAdministratorLabels("chat-product")).resolves.toEqual(labels);
+    expect(request).toHaveBeenCalledTimes(2);
+    clock.mockReturnValue(Date.now() + 30_000);
     request.mockResolvedValueOnce({ self: "new title" });
     await expect(store.getState().loadChatAdministratorLabels("chat-product")).resolves.toEqual({ self: "new title" });
     expect(request).toHaveBeenCalledTimes(3);
     await store.getState().loadChatAdministratorLabels("chat-product", true);
     expect(request).toHaveBeenCalledTimes(4);
+    clock.mockRestore();
+  });
+
+  it("limits repeated administrator failures until expiry, explicit refresh or a role change", async () => {
+    const transport = new MockTelegramTransport();
+    const store = createTelegramStore(transport);
+    await store.getState().initialize();
+    const load = store.getState().loadChatAdministratorLabels;
+    const request = vi.spyOn(transport, "getChatAdministratorLabels").mockRejectedValue(Object.assign(new Error("unavailable"), { code: 400 }));
+    for (let visit = 0; visit < 5; visit++) {
+      store.getState().selectChat("chat-mia");
+      store.getState().selectChat("chat-product");
+      await expect(load("chat-product")).resolves.toEqual({});
+    }
+    expect(request).toHaveBeenCalledTimes(1);
+    await load("chat-product", true);
+    expect(request).toHaveBeenCalledTimes(2);
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 5 * 60_000 + 1);
+    await load("chat-product");
+    expect(request).toHaveBeenCalledTimes(3);
+    now.mockRestore();
+    const chat = store.getState().chats.get("chat-product")!;
+    (transport as unknown as { listener: TelegramEventListener }).listener({
+      type: "chat.upsert", chat: { ...chat, management: deriveChatManagementCapabilities("basicGroup", "member") },
+    });
+    request.mockResolvedValueOnce({ self: "updated" });
+    expect(await load(chat.id)).toEqual({ self: "updated" });
+    expect(request).toHaveBeenCalledTimes(4);
+  });
+
+  it("reuses management labels on entry but keeps explicit loads fresh and preserves titles on failure", async () => {
+    const transport = new MockTelegramTransport();
+    const store = createTelegramStore(transport);
+    await store.getState().initialize();
+    const load = store.getState().loadChatManagement;
+    const request = vi.spyOn(transport, "getChatManagement");
+    const first = await load("chat-product", 0, { background: true });
+    expect(first?.administratorLabels?.self).toBe("群主");
+    await load("chat-product", 0, { background: true });
+    expect(request).toHaveBeenCalledOnce();
+    request.mockResolvedValueOnce({ ...first!, administratorLabels: undefined });
+    await load("chat-product");
+    await load("chat-product", 0, { background: true });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(store.getState().chatAdministratorLabels.get("chat-product")).toEqual(first?.administratorLabels);
+  });
+
+  it("skips inaccessible administrator lists and ignores a result after losing access", async () => {
+    const transport = new MockTelegramTransport();
+    const store = createTelegramStore(transport);
+    await store.getState().initialize();
+    const load = store.getState().loadChatAdministratorLabels;
+    const chat = store.getState().chats.get("chat-product")!;
+    const update = (patch: Partial<Chat>) => (transport as unknown as { listener: TelegramEventListener }).listener({
+      type: "chat.upsert", chat: { ...chat, ...patch },
+    });
+    const request = vi.spyOn(transport, "getChatAdministratorLabels");
+    await load("chat-mia");
+    update({ isMember: false, management: deriveChatManagementCapabilities("basicGroup", "left") });
+    await load(chat.id);
+    const subscriber = { kind: "channel" as const, management: deriveChatManagementCapabilities("channel", "member") };
+    update(subscriber);
+    await load(chat.id, true);
+    expect(request).not.toHaveBeenCalled();
+    update({ kind: "channel", management: deriveChatManagementCapabilities("channel", "administrator") });
+    let finish!: (labels: Record<string, string>) => void;
+    request.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const pending = load(chat.id);
+    expect(request).toHaveBeenCalledOnce();
+    update(subscriber);
+    finish({ self: "stale" });
+    await pending;
+    expect(store.getState().chatAdministratorLabels.has(chat.id)).toBe(false);
+  });
+
+  it("backs off failed background management and invalidates pending loads on role changes", async () => {
+    const transport = new MockTelegramTransport();
+    const store = createTelegramStore(transport);
+    await store.getState().initialize();
+    const load = store.getState().loadChatManagement;
+    const request = vi.spyOn(transport, "getChatManagement").mockRejectedValueOnce(new Error("offline"));
+    await load("chat-product", 0, { background: true });
+    await load("chat-product", 0, { background: true });
+    expect(request).toHaveBeenCalledOnce();
+    const pending = load("chat-product");
+    const chat = store.getState().chats.get("chat-product")!;
+    (transport as unknown as { listener: TelegramEventListener }).listener({
+      type: "chat.upsert", chat: { ...chat, management: deriveChatManagementCapabilities("basicGroup", "administrator") },
+    });
+    await expect(pending).resolves.toBeUndefined();
+    expect(store.getState().groupManagementLoading).toBe(false);
+    expect(store.getState().chatAdministratorLabels.has(chat.id)).toBe(false);
+    await load(chat.id, 0, { background: true });
+    expect(request).toHaveBeenCalledTimes(3);
   });
 
   it("clears stale management state and blocks every management request after a live role downgrade", async () => {

@@ -12,6 +12,16 @@ import type {
 } from "./types";
 import { identityTextField } from "./identityText";
 
+// TDLib rejects broadcast subscribers, but ordinary group members can read titles.
+export const administratorLabelAccess = (chat?: Chat) => {
+  if (!chat || (chat.kind !== "group" && chat.kind !== "channel")) return;
+  const role = chat.management?.status;
+  if (chat.isBanned || role === "left" || role === "banned") return;
+  if (chat.kind === "channel" && role !== "administrator" && role !== "owner") return;
+  if (chat.kind === "group" && chat.isMember === false) return;
+  return [chat.kind, chat.management?.chatType, role, chat.isMember].join(":");
+};
+
 export const canPostToChannel = (chat?: Pick<Chat, "kind" | "management">) =>
   chat?.kind === "channel" && (chat.management?.status === "owner" || (
     chat.management?.status === "administrator" && chat.management.adminRights?.canPostMessages === true
