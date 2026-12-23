@@ -4,7 +4,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { historyScopeKey, projectHistoryWindow } from "../store/conversationHistory";
 import { compareMessages } from "../store/telegramStore.messages";
 import { listenForAttachmentRecovery } from "../store/attachmentRecovery";
-import { subscribeDownloadMetadata } from "../utils/downloadManager";
+import { useManagedDownloads } from "../hooks/useManagedDownloads";
 import { translate } from "../i18n";
 import { CircleAlert, LoaderCircle, X } from "lucide-react";
 import {
@@ -41,10 +41,7 @@ import { ChatInviteDialog } from "../components/ChatInviteDialog";
 import { installTelegramLinkReceiver } from "../release/telegramLinkReceiver";
 import { telegramStore, useTelegramStore } from "../store/telegramStore";
 import { closeActiveMediaViewerWindow } from "../media/mediaViewerWindowBridge";
-import { preferencesStore, usePreferencesStore } from "../store/preferencesStore";
-import { localUserBlocksStore } from "../store/localUserBlocks";
-import { messageContentText } from "../telegram/messageContent";
-import { senderNameForMessage } from "../telegram/messageSender";
+import { usePreferencesStore } from "../store/preferencesStore";
 import {
   adBlockingTextForContent,
   messageMatchesAdBlockingRules,
@@ -53,24 +50,8 @@ import {
 import type { Message, StickerPreviewTarget, TelegramLinkTarget } from "../telegram/types";
 import { isTelegramBotStartLink, isTelegramUserLink } from "../telegram/telegramLinks";
 import { connectionPresentation } from "../telegram/connectionState";
-import {
-  listenForDesktopNotificationOpen,
-  showDesktopNotification,
-  type DesktopNotificationRoute,
-} from "../notifications/desktopNotifications";
-import {
-  MessageNotificationStreamTracker,
-  isMessageStreaming,
-  isMessageConversationMuted,
-  isMessageInActiveConversation,
-  notificationPresentation,
-  shouldNotifyMessage,
-} from "../notifications/messageNotificationPolicy";
-import {
-  clearPendingNotificationRoute,
-  readPendingNotificationRoute,
-  savePendingNotificationRoute,
-} from "../notifications/notificationRouting";
+import { useMessageNotifications } from "../notifications/useMessageNotifications";
+import { useNotificationRouting } from "../notifications/useNotificationRouting";
 import { mediaPlaybackCoordinator } from "../media/mediaPlayback";
 import { videoPlaybackController } from "../media/videoPlayback";
 import { audioPlaybackController } from "../media/audioPlayback";
@@ -92,12 +73,6 @@ import {
   markConversationSwitch,
 } from "../utils/performanceMonitor";
 import { openSettingsWindow } from "../windows/settingsWindow";
-import {
-  ManagedDownloadIndex,
-  readManagedDownloadRequests,
-  type ManagedDownloadRequest,
-  writeManagedDownloadRequests,
-} from "../utils/downloadManager";
 import {
   useConversationNavigation,
   type ConversationNavigationLocation,
@@ -216,7 +191,6 @@ export function App() {
   const contacts = useTelegramStore((state) => state.contacts);
   const contactsLoading = useTelegramStore((state) => state.contactsLoading);
   const contactsError = useTelegramStore((state) => state.contactsError);
-  const subscribeMessageChanges = useTelegramStore((state) => state.subscribeMessageChanges);
   const forumTopics = useTelegramStore((state) => state.forumTopics);
   const forumTopicsLoading = useTelegramStore((state) => state.forumTopicsLoading);
   const topicHistories = useTelegramStore((state) => state.topicHistories);
@@ -330,8 +304,6 @@ export function App() {
   const loadMoreGlobalSearch = useTelegramStore((state) => state.loadMoreGlobalSearch);
   const cancelGlobalSearch = useTelegramStore((state) => state.cancelGlobalSearch);
   const clearGlobalSearch = useTelegramStore((state) => state.clearGlobalSearch);
-  const downloadFile = useTelegramStore((state) => state.downloadFile);
-  const cancelFileDownload = useTelegramStore((state) => state.cancelFileDownload);
   const openFile = useTelegramStore((state) => state.openFile);
   const saveFileToDownloads = useTelegramStore((state) => state.saveFileToDownloads);
   const saveFileAs = useTelegramStore((state) => state.saveFileAs);
@@ -388,20 +360,12 @@ export function App() {
     stickerReturnFocus.current = rememberActiveComposerFocus();
     setStickerSetPreview({ stickerSetId, sticker });
   }, []);
-  const [managedDownloadRequests, setManagedDownloadRequests] = useState<ReadonlyMap<string, ManagedDownloadRequest>>(
-    readManagedDownloadRequests,
-  );
-  const managedDownloadRequestsRef = useRef(managedDownloadRequests);
-  managedDownloadRequestsRef.current = managedDownloadRequests;
-  const [managedDownloadIndex] = useState(
-    () => new ManagedDownloadIndex(telegramStore.getState().messages),
-  );
+  const { managedDownloads, requestDownload, cancelManagedDownload, removeDownloadRecords } = useManagedDownloads();
 
   useEffect(() => {
     document.documentElement.classList.toggle("motion-background-paused", !documentVisible);
     document.documentElement.dataset.motionRuntime = documentVisible ? "active" : "paused";
   }, [documentVisible]);
-  const [downloadIndexRevision, setDownloadIndexRevision] = useState(0);
   const [folderManagerOpen, setFolderManagerOpen] = useState(false);
   const [newChatOpen, setNewChatOpen] = useState(false);
   const [managementChatId, setManagementChatId] = useState<string>();
@@ -410,12 +374,6 @@ export function App() {
   const [pendingConfirmation, setPendingConfirmation] = useState<PendingConfirmation>();
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [sidebarWidth, setSidebarWidth] = useState(readSidebarWidth);
-  const requestedDownloadsForAccount = useMemo(() => [...managedDownloadRequests.values()]
-    .filter((request) => request.accountId === activeAccountId), [activeAccountId, managedDownloadRequests]);
-  const managedDownloads = useMemo(
-    () => managedDownloadIndex.collect(chats, requestedDownloadsForAccount),
-    [chats, downloadIndexRevision, managedDownloadIndex, requestedDownloadsForAccount],
-  );
   useEffect(() => {
     const mediaQuery = window.matchMedia("(max-width: 720px)");
     const syncViewport = () => setMobileViewport(mediaQuery.matches);
@@ -445,225 +403,7 @@ export function App() {
     });
     return () => cancelAnimationFrame(frame);
   }, [mobileChatOpen, mobileViewport]);
-  useEffect(() => subscribeMessageChanges((event) => {
-    const changedFileIds = event.type === "reset"
-      ? managedDownloadIndex.rebuild(event.messages)
-      : event.type === "upsert"
-        ? managedDownloadIndex.upsert(event.messages)
-        : event.type === "replace"
-          ? managedDownloadIndex.replace(event.oldMessageId, event.message)
-          : managedDownloadIndex.remove(event.chatId, event.messageIds);
-    if (changedFileIds.size === 0) return;
-    const accountId = telegramStore.getState().activeAccountId;
-    for (const fileId of changedFileIds) {
-      if (!managedDownloadRequestsRef.current.has(`${accountId}:${fileId}`)) continue;
-      setDownloadIndexRevision((revision) => revision + 1);
-      break;
-    }
-  }), [managedDownloadIndex, subscribeMessageChanges]);
-  useEffect(() => {
-    // TDLib can replay updateNewMessage records during bootstrap. Only updates sent around this
-    // application session are eligible for desktop notification presentation.
-    const notBeforeMs = Date.now() - 10_000;
-    let disposed = false;
-    const streamTracker = new MessageNotificationStreamTracker();
-    const notifyMessage = async (message: Message) => {
-      const receivedState = telegramStore.getState();
-      const accountId = receivedState.activeAccountId;
-      const receivedChat = receivedState.chats.get(message.chatId);
-      // Reject ineligible messages before doing any network work. Topic overrides
-      // and topic read cursors are checked again once their settings are known.
-      if (!shouldNotifyMessage({
-        chatKind: receivedChat?.kind,
-        isMember: receivedChat?.isMember,
-        outgoing: message.outgoing,
-        notificationsEnabled: preferencesStore.getState().notificationsEnabled,
-        muted: !message.topicId && (receivedChat?.muted ?? false),
-        activeConversation: isMessageInActiveConversation({
-          messageChatId: message.chatId, messageTopicId: message.topicId,
-          activeChatId: receivedState.activeChatId, activeTopicId: receivedState.activeTopicId,
-          forum: receivedChat?.isForum ?? Boolean(message.topicId),
-        }),
-        appVisible: document.visibilityState === "visible",
-        messageId: message.id, sentAt: message.sentAt,
-        lastReadInboxMessageId: message.topicId ? undefined : receivedChat?.lastReadInboxMessageId,
-        notBeforeMs, streaming: isMessageStreaming(message),
-      })) return;
-      let topic = message.topicId
-        ? receivedState.forumTopics.get(message.chatId)?.find(({ id }) => id === message.topicId)
-        : undefined;
-      if (message.topicId) {
-        topic = await receivedState.resolveForumTopic(message.chatId, message.topicId) ?? topic;
-      }
-      if (disposed) return;
-      // A missing topic means its notification settings are unknown. Suppress instead of
-      // leaking an alert from a topic that may be muted.
-      if (message.topicId && !topic) return;
-      const state = telegramStore.getState();
-      if (state.activeAccountId !== accountId) return;
-      const preferences = preferencesStore.getState();
-      const chat = state.chats.get(message.chatId);
-      if (messageMatchesAdBlockingRules(message, {
-        enabled: preferences.adBlockingEnabled,
-        customEnabled: preferences.customAdBlockingEnabled,
-        keywords: preferences.adBlockKeywords,
-        regexRules: preferences.adBlockRegexRules,
-      })) return;
-      if (
-        localUserBlocksStore.getState().users.some((user) =>
-          user.accountId === accountId && user.userId === message.senderId &&
-          (chat?.kind === "group" || user.mode === "hide")
-        )
-      ) return;
-      if (!shouldNotifyMessage({
-        chatKind: chat?.kind,
-        isMember: chat?.isMember,
-        outgoing: message.outgoing,
-        notificationsEnabled: preferences.notificationsEnabled,
-        muted: isMessageConversationMuted({
-          chatMuted: chat?.muted ?? false,
-          topic,
-        }),
-        activeConversation: isMessageInActiveConversation({
-          messageChatId: message.chatId,
-          messageTopicId: message.topicId,
-          activeChatId: state.activeChatId,
-          activeTopicId: state.activeTopicId,
-          forum: chat?.isForum ?? Boolean(message.topicId),
-        }),
-        appVisible: document.visibilityState === "visible",
-        messageId: message.id,
-        sentAt: message.sentAt,
-        lastReadInboxMessageId: topic?.lastReadInboxMessageId ?? chat?.lastReadInboxMessageId,
-        notBeforeMs,
-        streaming: isMessageStreaming(message),
-      })) return;
-      const includeSender = chat?.kind === "group" || chat?.isForum === true;
-      const presentation = notificationPresentation({
-        showPreview: preferences.notificationPreview,
-        chatTitle: chat?.title,
-        topicTitle: topic?.name,
-        senderName: includeSender && chat
-          ? senderNameForMessage(message, state.users, chat, state.chats)
-          : undefined,
-        messageText: messageContentText(message.content),
-      });
-      void showDesktopNotification({
-        ...presentation,
-        avatar: preferences.notificationPreview && chat
-          ? {
-              label: chat.avatar.label,
-              color: chat.avatar.color,
-              imagePath: chat.avatar.imagePath,
-            }
-          : { label: "N", color: "#4e86b0" },
-        sound: preferences.notificationSound,
-        themeId: preferences.themeId,
-        reduceMotion: preferences.effectiveReduceMotion,
-        route: {
-          accountId,
-          chatId: message.chatId,
-          messageId: message.id,
-          topicId: message.topicId,
-        },
-      });
-    };
-    const unsubscribe = subscribeMessageChanges((event) => {
-      if (event.type === "reset") {
-        streamTracker.reset();
-        return;
-      }
-      const accountId = telegramStore.getState().activeAccountId;
-      if (event.type === "remove" || event.type === "evict") {
-        streamTracker.remove(accountId, event.chatId, event.messageIds);
-        return;
-      }
-      if (event.type !== "upsert") return;
-      const liveMessageIds = new Set(event.liveMessages.map((message) =>
-        `${message.chatId}:${message.id}`
-      ));
-      for (const message of event.liveMessages) {
-        if (streamTracker.consume(accountId, message, true)) void notifyMessage(message);
-      }
-      for (const message of event.messages) {
-        if (liveMessageIds.has(`${message.chatId}:${message.id}`)) continue;
-        if (streamTracker.consume(accountId, message, false)) void notifyMessage(message);
-      }
-    });
-    return () => {
-      disposed = true;
-      unsubscribe();
-    };
-  }, [subscribeMessageChanges]);
-  useEffect(() => subscribeDownloadMetadata(() => setManagedDownloadRequests(readManagedDownloadRequests())), []);
-
-  useEffect(() => {
-    writeManagedDownloadRequests(managedDownloadRequests.values());
-  }, [managedDownloadRequests]);
-  const requestDownload = useCallback((fileId: number, fileName: string) => {
-    const state = telegramStore.getState();
-    if (state.accountPending || state.activeAccountId !== activeAccountId) return Promise.resolve();
-    const key = `${activeAccountId}:${fileId}`;
-    // A cancel or retry can replace this record before the native save returns.
-    const request = managedDownloadIndex.createRequest(
-      activeAccountId, fileId, fileName, state.chats, managedDownloadRequestsRef.current.get(key),
-    );
-    setManagedDownloadRequests((current) => new Map(current).set(key, request));
-    return downloadFile(fileId, fileName).then((savedPath) => {
-      setManagedDownloadRequests((current) => {
-        const record = current.get(key);
-        if (record !== request) return current;
-        const next = new Map(current);
-        next.set(key, {
-          ...record,
-          status: "completed",
-          savedPath: savedPath || undefined,
-          error: undefined,
-          updatedAt: new Date().toISOString(),
-        });
-        return next;
-      });
-    }).catch((error: unknown) => {
-      setManagedDownloadRequests((current) => {
-        const record = current.get(key);
-        if (record !== request) return current;
-        const message = error instanceof Error ? error.message : translate("文件下载失败");
-        const next = new Map(current);
-        next.set(key, {
-          ...record,
-          status: message.includes(translate("取消")) ? "cancelled" : "failed",
-          error: message,
-          updatedAt: new Date().toISOString(),
-        });
-        return next;
-      });
-    });
-  }, [activeAccountId, downloadFile, managedDownloadIndex]);
-  const cancelManagedDownload = useCallback((fileId: number) => {
-    const state = telegramStore.getState();
-    if (state.accountPending || state.activeAccountId !== activeAccountId) return Promise.resolve();
-    const key = `${activeAccountId}:${fileId}`;
-    setManagedDownloadRequests((current) => {
-      const record = current.get(key);
-      if (!record) return current;
-      const next = new Map(current);
-      next.set(key, {
-        ...record,
-        status: "cancelled",
-        error: undefined,
-        updatedAt: new Date().toISOString(),
-      });
-      return next;
-    });
-    return cancelFileDownload(fileId);
-  }, [activeAccountId, cancelFileDownload]);
-  const removeDownloadRecords = useCallback((fileIds: number[]) => {
-    setManagedDownloadRequests((current) => {
-      const next = new Map(current);
-      for (const fileId of fileIds) next.delete(`${activeAccountId}:${fileId}`);
-      return next;
-    });
-  }, [activeAccountId]);
+  useMessageNotifications();
   const sidebarSearch = useSidebarSearch({
     query: searchQuery,
     chatMessageSearch,
@@ -769,6 +509,12 @@ export function App() {
     useState<ConversationScrollRequest>();
   const conversationScrollRequestIdRef = useRef(0);
   const chatOpenGenerationRef = useRef(0);
+  useLayoutEffect(() => () => { chatOpenGenerationRef.current += 1; }, []);
+  const beginNavigation = useCallback(() => {
+    const generation = ++chatOpenGenerationRef.current;
+    const { messageActionSignal } = telegramStore.getState();
+    return () => chatOpenGenerationRef.current === generation && !messageActionSignal.aborted;
+  }, []);
   const issueConversationScrollRequest = useCallback((
     request: ConversationScrollRequestInput,
   ): ConversationScrollRequest => {
@@ -1399,98 +1145,13 @@ export function App() {
   }, [activeChatId, activeDiscussionPostId, clearProfile, closeChannelDiscussion, closeSearch,
     mobileChatOpen, mobileViewport, openChatSearch, searchQuery, sidebarSearchChatId]);
 
-  const openNotificationRoute = useCallback(async (route: DesktopNotificationRoute) => {
-    const state = telegramStore.getState();
-    if (route.accountId !== state.activeAccountId) {
-      savePendingNotificationRoute(route);
-      if (!await state.switchAccount(route.accountId)) clearPendingNotificationRoute();
-      return;
-    }
-    const targetChat = state.chats.get(route.chatId);
-    if (!targetChat) {
-      telegramStore.setState({ operationError: unavailableChatError() });
-      clearPendingNotificationRoute();
-      return;
-    }
-
-    const generation = chatOpenGenerationRef.current + 1;
-    chatOpenGenerationRef.current = generation;
-    const cachedTarget = state.messages.get(route.chatId)
-      ?.find((message) => message.id === route.messageId);
-    const routedTopicId = targetChat.isForum
-      ? route.topicId ?? cachedTarget?.topicId ?? state.lastForumTopicIds.get(route.chatId) ??
-        state.forumTopics.get(route.chatId)?.find((topic) => !topic.isHidden)?.id
-      : undefined;
-    const targetTopicId = routedTopicId === FORUM_ALL_TOPIC_ID ? undefined : routedTopicId;
-    // Consume a restored cross-account route before any asynchronous work so
-    // chat-list updates cannot start the same navigation a second time.
-    clearPendingNotificationRoute();
-    prepareConversationSwitch(historyScopeKey(route.chatId, targetTopicId));
-    flushSync(() => {
-      exitSidebarSearchScope(false);
-      state.clearGlobalSearch();
-      state.clearProfile();
-      syncConversationNavigation(locationForChat(route.chatId, targetTopicId));
+  useNotificationRouting({
+    beginNavigation, prepareConversationSwitch, issueConversationScrollRequest, closeSearch,
+    showChat: (chatId, topicId) => {
+      syncConversationNavigation(locationForChat(chatId, topicId));
       setMobileChatOpen(true);
-      issueConversationScrollRequest({
-        kind: "message",
-        chatId: route.chatId,
-        messageId: route.messageId,
-      });
-      state.selectChat(route.chatId, { forumTopicId: targetTopicId });
-    });
-
-    if (cachedTarget) return;
-    const loaded = await telegramStore.getState().loadMessage(route.chatId, route.messageId);
-    if (chatOpenGenerationRef.current !== generation) return;
-    if (!loaded) {
-      flushSync(() => {
-        issueConversationScrollRequest({ kind: "entry", chatId: route.chatId });
-      });
-      return;
-    }
-
-    const loadedState = telegramStore.getState();
-    const loadedTopicId = targetChat.isForum
-      ? route.topicId ?? loadedState.messages.get(route.chatId)
-        ?.find((message) => message.id === route.messageId)?.topicId
-      : undefined;
-    if (!loadedTopicId || loadedTopicId === targetTopicId) return;
-
-    prepareConversationSwitch(historyScopeKey(route.chatId, loadedTopicId));
-    flushSync(() => {
-      syncConversationNavigation(locationForChat(route.chatId, loadedTopicId));
-      issueConversationScrollRequest({
-        kind: "message",
-        chatId: route.chatId,
-        messageId: route.messageId,
-      });
-      loadedState.selectChat(route.chatId, { forumTopicId: loadedTopicId });
-    });
-  }, [prepareConversationSwitch, exitSidebarSearchScope, issueConversationScrollRequest, locationForChat, syncConversationNavigation]);
-
-  useEffect(() => {
-    let disposed = false;
-    let unlisten: () => void = () => undefined;
-    void listenForDesktopNotificationOpen((route) => {
-      if (!disposed) void openNotificationRoute(route);
-    }).then((stopListening) => {
-      if (disposed) stopListening();
-      else unlisten = stopListening;
-    });
-    return () => {
-      disposed = true;
-      unlisten();
-    };
-  }, [openNotificationRoute]);
-
-  useEffect(() => {
-    if (!chatListReady || authorization.kind !== "ready") return;
-    const pendingRoute = readPendingNotificationRoute();
-    if (pendingRoute?.accountId === activeAccountId) {
-      void openNotificationRoute(pendingRoute);
-    }
-  }, [activeAccountId, authorization.kind, chatListReady, openNotificationRoute]);
+    },
+  });
 
   useEffect(() => {
     const markWhenVisible = () => {
