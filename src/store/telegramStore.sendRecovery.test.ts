@@ -1,7 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { MockTelegramTransport } from "../telegram/mockTransport";
 import { RetryableSendError, TdRequestError } from "../telegram/sendErrors";
-import type { OutgoingAttachment } from "../telegram/types";
+import type { Message, OutgoingAttachment } from "../telegram/types";
+import type { TelegramEventListener } from "../telegram/transport";
+import { attachmentOutbox } from "./attachmentOutbox";
+import { outboxMessageId } from "./telegramStore.outbox";
 import { createTelegramStore } from "./telegramStore";
 import { conversationActivityStore } from "./conversationActivity";
 import { migrateLocalUnsentState } from "./telegramStore.cache";
@@ -24,6 +27,115 @@ const deferred = <T>() => {
 
 const sticker = { id: "sticker", kind: "sticker" as const, fileId: 123, fileName: "local.webp" };
 const photo = { kind: "photo" as const, file: new File(["photo"], "a.png"), width: 40, height: 30 };
+
+class ConfirmationTransport extends MockTelegramTransport {
+  dispatch!: TelegramEventListener;
+  override async connect(listener: TelegramEventListener) {
+    this.dispatch = listener;
+    return super.connect(listener);
+  }
+}
+
+it.each([true, false])("adopts a TDLib send exactly once with update first=%s", async updateFirst => {
+  const transport = new ConfirmationTransport();
+  const store = createTelegramStore(transport);
+  await store.getState().initialize();
+  const gate = deferred<void>();
+  const send = vi.spyOn(transport, "sendMessage").mockReturnValueOnce(gate.promise);
+  const result = store.getState().sendMessage("once");
+  await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+  const { chatId, sendingId } = send.mock.calls[0][0];
+  const rows = () => store.getState().messages.get(chatId)!.filter(row => row.sendingId === sendingId);
+  const local = rows()[0];
+  const confirmation: Message = { ...local, id: "td-pending", renderKey: undefined, isPending: undefined };
+  const commits: string[][] = [];
+  const unsubscribe = store.subscribe((state, previous) => {
+    if (state.messages !== previous.messages) commits.push(rows().map(message => message.id));
+  });
+  const publish = (animateEntrance: boolean) => transport.dispatch({
+    type: "message.upsert", message: { ...confirmation }, animateEntrance,
+  });
+  publish(!updateFirst);
+  expect(rows()).toHaveLength(1);
+  expect(rows()[0].renderKey).toBe(local.renderKey);
+  if (updateFirst) publish(true);
+  gate.resolve();
+  expect(await result).toBe(true);
+  if (!updateFirst) publish(false);
+  unsubscribe();
+  expect(commits).toEqual([[confirmation.id]]);
+  expect(rows()[0].renderKey).toBe(local.renderKey);
+  expect(store.getState().outbox).toEqual([]);
+});
+
+it("ignores both the old update and request completion after switching accounts", async () => {
+  const transport = new ConfirmationTransport();
+  const store = createTelegramStore(transport);
+  await store.getState().initialize();
+  const old = transport.dispatch;
+  const gate = deferred<void>();
+  const send = vi.spyOn(transport, "sendMessage").mockReturnValueOnce(gate.promise);
+  const result = store.getState().sendMessage("old");
+  await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+  const { chatId, sendingId } = send.mock.calls[0][0];
+  const local = store.getState().messages.get(chatId)!.find(row => row.sendingId === sendingId)!;
+  const owner = store.getState().activeAccountId;
+  const owners: string[] = [];
+  const save = transport.saveCachedSnapshot.bind(transport);
+  const writes = vi.spyOn(transport, "saveCachedSnapshot").mockImplementation(async snapshot => {
+    const account = await transport.getAccountState();
+    owners.push(account.activeAccountId);
+    return save(snapshot);
+  });
+  expect(await store.getState().switchAccount("secondary")).toBe(true);
+  expect(owners).toEqual([owner]);
+  const before = store.getState();
+  const count = writes.mock.calls.length;
+  old({ type: "message.upsert", message: { ...local, id: "late", isPending: undefined }, animateEntrance: true });
+  gate.resolve();
+  expect(await result).toBe(false);
+  const after = store.getState();
+  expect(after.messages).toBe(before.messages);
+  expect(after.outbox).toEqual([]);
+  expect(after.chats.get(chatId)?.unreadCount).toBe(before.chats.get(chatId)?.unreadCount);
+  expect(writes).toHaveBeenCalledTimes(count);
+  expect(writes.mock.calls.flatMap(([snapshot]) => snapshot.messages).some(row => row.sendingId === sendingId)).toBe(false);
+});
+
+it("does not queue or upload an attachment if offline staging fails", async () => {
+  const { store, transport } = await setup();
+  transport.setConnectionStatus("offline");
+  const send = vi.spyOn(transport, "sendFiles");
+  const stage = vi.spyOn(attachmentOutbox, "put").mockRejectedValueOnce(new Error("staging failed"));
+  expect(await store.getState().sendFiles([photo])).toBe(false);
+  expect(stage).toHaveBeenCalledOnce();
+  expect(store.getState().outbox).toEqual([]);
+  expect(store.getState().messages.get("chat-product")?.some(row => row.isPending)).toBe(false);
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("requires manual retry after an unknown attachment result and skips the accepted group", async () => {
+  const { store, transport } = await setup();
+  const files: OutgoingAttachment[] = ["a", "b"].map(name => ({ kind: "document", file: new File([name], name) }));
+  const send = vi.spyOn(transport, "sendFiles").mockImplementationOnce(async input => {
+    await input.onGroupAccepted?.([input.attachments[0]]);
+    throw new TdRequestError("timeout", "unknown");
+  }).mockResolvedValue(true);
+  transport.setConnectionStatus("offline");
+  expect(await store.getState().sendFiles(files, "once")).toBe(true);
+  transport.setConnectionStatus("online");
+  await vi.waitFor(() => expect(store.getState().outbox[0]?.status).toBe("failed"));
+  const item = store.getState().outbox[0];
+  expect(item.acceptedAttachmentIds).toHaveLength(1);
+  transport.setConnectionStatus("recovering");
+  transport.setConnectionStatus("online");
+  expect(send).toHaveBeenCalledOnce();
+  await store.getState().retryMessage(outboxMessageId(item.id), item.chatId);
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(send.mock.calls[1][0].caption).toBeUndefined();
+  expect(send.mock.calls[1][0].attachments.map(file => file.file.name)).toEqual(["b"]);
+  expect(store.getState().outbox).toEqual([]);
+});
 
 const watchSentActivity = () =>
   vi.spyOn(conversationActivityStore.getState(), "recordSentMessages").mockImplementation(() => {});

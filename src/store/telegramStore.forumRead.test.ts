@@ -15,8 +15,10 @@ it("applies local topic counts without scheduling a remote topic refresh", async
   await store.getState().loadForumTopics("chat-forum");
   getTopics.mockClear();
   try {
-    emit(transport, { type: "forumTopics.changed", chatId: "chat-forum", source: "local",
-      topic: { id: "12", unreadCount: 0, lastReadInboxMessageId: "local-boundary" } });
+    for (let repeat = 0; repeat < 3; repeat++) {
+      emit(transport, { type: "forumTopics.changed", chatId: "chat-forum", source: "local",
+        topic: { id: "12", unreadCount: 0, lastReadInboxMessageId: "local-boundary" } });
+    }
     expect(store.getState().forumTopics.get("chat-forum")?.find(topic => topic.id === "12"))
       .toMatchObject({ unreadCount: 0, lastReadInboxMessageId: "local-boundary" });
     await new Promise(resolve => setTimeout(resolve, 650));

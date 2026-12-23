@@ -2423,8 +2423,6 @@ export const createTelegramStore = (
       if (event.type === "messages.upserted") {
         if (event.messages.length === 0) return;
         const mergeStartedAt = isPerformanceMonitoringEnabled() ? performance.now() : undefined;
-        const acceptedLocalIds = new Set(event.messages.filter(message => pendingSends.accept(message))
-          .map(message => `${message.chatId}:${message.id}`));
         const messages = new Map(get().messages);
         const incomingByChat = new Map<string, typeof event.messages>();
         const liveIds = new Set(liveMessages.map(message => `${message.chatId}:${message.id}`));
@@ -2432,6 +2430,7 @@ export const createTelegramStore = (
         const removingMessages = new Map(get().removingMessages);
         let beforeCount = 0;
         for (const message of event.messages) {
+          pendingSends.accept(messages, message);
           maybeAutoCacheArchiveMedia(message, liveIds.has(`${message.chatId}:${message.id}`) ? undefined : 16);
           const chatMessages = incomingByChat.get(message.chatId) ?? [];
           chatMessages.push(message);
@@ -2442,7 +2441,7 @@ export const createTelegramStore = (
           for (const message of incoming) {
             const previousMessage = findIndexedMessage(existing, message.id);
             const live = liveIds.has(`${message.chatId}:${message.id}`);
-            if (live && !previousMessage && !acceptedLocalIds.has(`${message.chatId}:${message.id}`)) {
+            if (live && !previousMessage) {
               markMessageEntrance(message);
               newLiveMessages.push(message);
               if (!message.outgoing) forumUnreadState.observeIncoming(chatId);
@@ -2498,9 +2497,13 @@ export const createTelegramStore = (
         return;
       }
 
-      const acceptedLocalSend = event.animateEntrance === true && pendingSends.accept(event.message);
       const messages = new Map(get().messages);
+      // Both the request response and updateNewMessage carry the sending ID.
+      // Entrance animation is a presentation hint, not an acknowledgement.
+      const acceptedLocalSend = pendingSends.accept(messages, event.message);
       const existingMessages = messages.get(event.message.chatId) ?? [];
+      const next = upsertMessage(existingMessages, event.message);
+      if (!acceptedLocalSend && event.message.outgoing && event.message.sendingId && next === existingMessages) return;
       maybeAutoCacheArchiveMedia(event.message);
       queueBlockedReactionReads([event.message]);
       const isNewLiveMessage = !acceptedLocalSend && event.animateEntrance === true &&
@@ -2517,10 +2520,7 @@ export const createTelegramStore = (
       if (!event.message.outgoing) {
         setTypingUser(event.message.chatId, event.message.senderId, false);
       }
-      messages.set(
-        event.message.chatId,
-        upsertMessage(existingMessages, event.message),
-      );
+      messages.set(event.message.chatId, next);
       commitMessageChange({
         type: "upsert",
         messages: [event.message],

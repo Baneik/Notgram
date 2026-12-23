@@ -89,21 +89,21 @@ export const createPendingSends = (
     return begin(target, rows, replyToMessageId, replyQuote, urls);
   };
 
-  const accept = (message: Message) => {
+  // Stage adoption in the caller's copy. Publishing here would expose an
+  // intermediate row before the Store has reconciled the rest of the batch.
+  const accept = (messages: Map<string, Message[]>, message: Message) => {
     if (!message.outgoing || message.isPending || !message.sendingId) return false;
-    if (get().messages.get(message.chatId)?.some(item => item.id === message.id)) return false;
+    const rows = messages.get(message.chatId) ?? [];
+    if (rows.some(item => item.id === message.id)) return false;
     // TDLib may publish updateNewMessage before the request promise resolves.
     // TDLib's application-owned sending_id also identifies album members;
     // never infer identity from text, file names, timestamps or media types.
     const match = [...pending.values()].find(item => item.chatId === message.chatId && item.sendingId === message.sendingId);
     if (!match) return false;
     transferMessageEntrance(match.chatId, match.id, message);
-    message.renderKey = match.renderKey;
     // Keep preview URLs until completion; a decoded server thumbnail can arrive later.
     pending.delete(match.id);
-    const messages = new Map(get().messages);
-    messages.set(match.chatId, replaceMessage(messages.get(match.chatId) ?? [], match.id, message));
-    set({ messages });
+    messages.set(match.chatId, replaceMessage(rows, match.id, message));
     return true;
   };
 

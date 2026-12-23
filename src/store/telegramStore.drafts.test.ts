@@ -193,6 +193,21 @@ describe("attachment draft synchronization", () => {
     expect(controller.acceptServerDraft(local.chatId, { ...local, text: "new remote draft" }, controller.captureRevision())).toBe(true);
     controller.clear();
   });
+  it("ignores the prior send's clear and text echoes while a newer draft is pending", () => {
+    const sent = localDraft([]);
+    const newer = { ...sent, text: "newer" };
+    const { controller, getDraft, discardLocalAttachments } = fixture(newer);
+    const clearing = controller.expect(sent.chatId, undefined);
+    controller.expect(sent.chatId, newer);
+    controller.markAwaitingAck(sent.chatId, clearing);
+    expect(controller.acceptServerDraft(sent.chatId, undefined)).toBe(false);
+    expect(controller.acceptServerDraft(sent.chatId, serverEcho(sent))).toBe(false);
+    expect(getDraft()).toBe(newer);
+    expect(discardLocalAttachments).not.toHaveBeenCalled();
+    expect(controller.acceptServerDraft(sent.chatId, serverEcho(newer))).toBe(true);
+    expect(getDraft()).toMatchObject({ text: newer.text, pending: false });
+    controller.clear();
+  });
   it("keeps a pending clear when a bulk server snapshot contains the old sent text", () => {
     const local = localDraft([]);
     const { controller, getDraft } = fixture(local);

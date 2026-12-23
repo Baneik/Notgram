@@ -503,8 +503,8 @@ describe("telegram store", () => {
     expect(restoredStore.getState().outbox).toHaveLength(1);
 
     restoredTransport.setConnectionStatus("online");
-    await new Promise((resolve) => globalThis.setTimeout(resolve, 0));
-    await new Promise((resolve) => globalThis.setTimeout(resolve, 0));
+    // Restoring the attachment awaits file verification before the upload.
+    await vi.waitFor(() => expect(restoredStore.getState().outbox).toHaveLength(0));
 
     expect(restoredTransport.uploads).toHaveLength(1);
     expect(restoredTransport.uploads[0]).toMatchObject({
@@ -515,7 +515,6 @@ describe("telegram store", () => {
       replyQuote: { text: "交互稿", position: 1 },
       attachments: [{ kind: "document", file: { name: "offline.txt", type: "text/plain" } }],
     });
-    expect(restoredStore.getState().outbox).toHaveLength(0);
   });
 
   it("creates a group, selects it, and persists it in the chat map", async () => {
