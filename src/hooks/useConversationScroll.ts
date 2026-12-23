@@ -81,6 +81,7 @@ import {
   markHistoryInteraction,
 } from "../utils/performanceMonitor";
 import {
+  conversationJumpPlan,
   popAvailableConversationJumpAnchor,
   pushConversationJumpAnchor,
   type ConversationJumpAnchor,
@@ -2111,11 +2112,6 @@ export const useConversationScroll = ({
       return (targetBounds.top + targetBounds.bottom) / 2 -
         (listBounds.top + listBounds.bottom) / 2;
     };
-    const jumpDirection = visibleAnchorIndex !== undefined && itemIndex < visibleAnchorIndex ? "older" : "newer";
-    const scrollDirection = jumpDirection === "older" ? -1 : 1;
-    const isLongNavigation = visibleAnchorIndex !== undefined
-      ? Math.abs(itemIndex - visibleAnchorIndex) > 8
-      : !mounted;
     const setControlledScrollTop = (nextTop: number) => {
       writeConversationScrollTop(element, nextTop, scrollWriter.jumpMotion);
     };
@@ -2318,10 +2314,12 @@ export const useConversationScroll = ({
       settleScheduled = true;
       settleMountedTarget();
     };
-    const mountedTargetIsFullyVisible = mounted
-      ? isMessageFullyVisible(element, mounted)
-      : false;
-    if (!mountedTargetIsFullyVisible) {
+    const jump = conversationJumpPlan({
+      itemIndex, visibleAnchorIndex, behavior: resolvedBehavior,
+      visibility: !mounted ? "unmounted" : isMessageFullyVisible(element, mounted) ? "visible" : "mounted",
+      canAnimate: typeof element.animate === "function",
+    });
+    if (jump.action !== "highlight") {
       const current = conversationScrollMemory.get(currentScrollKey);
       writeMemory(
         currentScrollKey,
@@ -2331,7 +2329,7 @@ export const useConversationScroll = ({
         true,
       );
     }
-    if (mountedTargetIsFullyVisible && mounted) {
+    if (jump.action === "highlight") {
       removeConversationJumpSnapshot(preservedSnapshot?.snapshot);
       // A fully visible destination does not need a viewport change. Let the
       // existing highlight lifecycle provide feedback without disturbing the
@@ -2339,11 +2337,7 @@ export const useConversationScroll = ({
       settleScheduled = true;
       scrollControlRef.current.mode = "detached";
       finishVisibleTarget();
-    } else if (
-      mounted &&
-      resolvedBehavior === "smooth" &&
-      !isLongNavigation
-    ) {
+    } else if (jump.action === "scroll" && mounted) {
       removeConversationJumpSnapshot(preservedSnapshot?.snapshot);
       // The target is just outside the viewport but still mounted in the
       // overscan range. Keep it in the live list and animate directly to it.
@@ -2354,9 +2348,9 @@ export const useConversationScroll = ({
         settleScheduled = true;
         animateScrollSegments(element.scrollTop, element.scrollTop + offset, settleMountedTarget);
       }
-    } else if (resolvedBehavior === "smooth" && typeof element.animate === "function") {
+    } else if (jump.action === "snapshot") {
       settleScheduled = true;
-      const motion = conversationJumpMotion(jumpDirection);
+      const motion = conversationJumpMotion(jump.direction);
       const snapshot = preservedSnapshot?.snapshot ?? captureConversationJumpSnapshot(element, {
         // The request rerender can make Virtuoso recalculate its auto margin
         // before this layout effect runs. Keep the last user-visible offset as
@@ -2427,13 +2421,13 @@ export const useConversationScroll = ({
               requestAnimationFrame(() => prepareDeceleration(attempt + 1));
               return;
             }
-            if (targetOffset !== undefined && isLongNavigation) {
+            if (targetOffset !== undefined && jump.distant) {
               const targetCenterTop = element.scrollTop + targetOffset;
               const leadDistance = Math.min(
                 96,
                 Math.max(48, element.clientHeight * 0.16),
               );
-              const decelerationStart = targetCenterTop - scrollDirection * leadDistance;
+              const decelerationStart = targetCenterTop + (jump.direction === "older" ? leadDistance : -leadDistance);
               setControlledScrollTop(decelerationStart);
               clearJumpTransition(revealToken);
               animateDeceleration(decelerationStart, targetCenterTop, settleMountedTarget);
@@ -2453,7 +2447,7 @@ export const useConversationScroll = ({
           };
           requestAnimationFrame(() => prepareDeceleration());
         };
-        if (isLongNavigation) {
+        if (jump.distant) {
           // A distant virtual relocation is already hidden by the snapshot.
           // Keep that snapshot still, then reveal only the final deceleration;
           // animating both source and destination creates two distinct jolts.
@@ -2619,8 +2613,8 @@ export const useConversationScroll = ({
       cachedMessageIds ?? new Set(messageItemIndexesRef.current.keys()),
     );
     publishJumpHistory(currentScrollKey, result.history);
-    if (!result.anchor) return false;
-    if (result.anchor.followLatest) {
+    if (result.action === "none") return false;
+    if (result.action === "latest") {
       // Returning to a bottom-origin jump must settle in one synchronous
       // viewport commit. A second smooth animation races the virtual list's
       // measurement correction and briefly rebounds above the bottom.

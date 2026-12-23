@@ -6,6 +6,28 @@ export interface ConversationJumpAnchor {
 
 export const MAX_CONVERSATION_JUMP_HISTORY = 32;
 
+interface JumpTarget {
+  itemIndex: number;
+  visibleAnchorIndex?: number;
+  visibility: "visible" | "mounted" | "unmounted";
+  behavior: "auto" | "smooth";
+  canAnimate: boolean;
+}
+
+export const conversationJumpPlan = ({
+  itemIndex, visibleAnchorIndex, visibility, behavior, canAnimate,
+}: JumpTarget) => {
+  const direction = visibleAnchorIndex !== undefined && itemIndex < visibleAnchorIndex ? "older" : "newer";
+  const distant = visibleAnchorIndex !== undefined
+    ? Math.abs(itemIndex - visibleAnchorIndex) > 8
+    : visibility === "unmounted";
+  const action = visibility === "visible" ? "highlight"
+    : behavior === "auto" ? "index"
+    : visibility === "mounted" && !distant ? "scroll"
+    : canAnimate ? "snapshot" : "index";
+  return { direction, distant, action } as const;
+};
+
 export const pushConversationJumpAnchor = (
   history: readonly ConversationJumpAnchor[],
   anchor: ConversationJumpAnchor,
@@ -30,8 +52,9 @@ export const popAvailableConversationJumpAnchor = (
   while (remaining.length > 0) {
     const anchor = remaining.pop()!;
     if (availableMessageIds.has(anchor.messageId)) {
-      return { anchor, history: remaining };
+      // Returning to a bottom origin must not replay a stale pixel offset.
+      return { anchor, history: remaining, action: anchor.followLatest ? "latest" : "restore" } as const;
     }
   }
-  return { anchor: undefined, history: remaining };
+  return { anchor: undefined, history: remaining, action: "none" } as const;
 };

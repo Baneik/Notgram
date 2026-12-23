@@ -499,4 +499,16 @@ test("rapid alternating conversation clicks commit every latest intent without a
     .toEqual(observations.map(({ expected }) => expected));
   expect(observations.some(({ transitionCovered }) => transitionCovered)).toBe(false);
   await expect(page.locator(".conversation-title strong")).toHaveText("产品讨论");
+  const list = page.locator(".message-list");
+  await expect(list).toHaveAttribute("aria-busy", "false");
+  await expect(list.locator('[data-message-id="p-video"]')).toBeInViewport();
+  const distances = await list.evaluate(async element => {
+    const frames = [];
+    for (let i = 0; i < 8; i++) {
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      frames.push(element.scrollHeight - element.clientHeight - element.scrollTop);
+    }
+    return frames;
+  });
+  expect(Math.max(...distances.map(Math.abs)), JSON.stringify(distances)).toBeLessThanOrEqual(1);
 });
