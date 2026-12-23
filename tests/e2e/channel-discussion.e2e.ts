@@ -794,7 +794,13 @@ test("channel discussions auto-load media and stickers with live file updates", 
   await expect.poll(() => page.evaluate(() => (
     window as unknown as { __discussionCachedFiles: number[] }
   ).__discussionCachedFiles)).toEqual(expect.arrayContaining([9_901, 9_902]));
-  await expect(mediaComment.locator('img[src*="mock-video-poster.jpg"]')).toBeVisible();
+  const photo = mediaComment.locator(".photo-open img[data-photo-preview=true][data-image-state=ready]");
+  await expect(photo).toBeVisible();
+  await expect.poll(() => photo.evaluate(async image => {
+    const { latestPhotoPreview } = await import("/src/media/photoPreview.ts" as string) as typeof import("../../src/media/photoPreview");
+    const preview = latestPhotoPreview("/mock-video-poster.jpg", false)?.value;
+    return image.getAttribute("src") === preview?.url && (image as HTMLImageElement).naturalWidth > 0;
+  })).toBe(true);
   await expect(stickerComment.locator('img[src*="mock-video-poster.jpg"]')).toBeVisible();
 
   const mediaPopupPromise = page.waitForEvent("popup");

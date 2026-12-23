@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import type { TelegramState } from "../../src/store/telegramStore.types";
 import type { Message } from "../../src/telegram/types";
 import { horizontalOverflow, messageListMetrics, scrollAwayFromBottom, revealVirtualMessage, chooseMessageMenuItem } from "./helpers";
@@ -521,15 +521,11 @@ test("conversation multi-select copies a readable transcript and drag-scrolls at
   await expect.poll(async () => (await messageListMetrics(page)).scrollTop).toBeGreaterThan(before.scrollTop);
 });
 
-test("selecting message text is not interrupted by composer autofocus", async ({ page }) => {
-  await page.goto("/");
-  await page.locator('.chat-list[data-active=true] [data-chat-id="chat-mia"]').click();
-
-  const composer = page.getByRole("textbox", { name: "消息内容" });
+async function dragDirectMessageText(page: Page) {
   const messageText = page.locator('[data-message-id="m-3"] .message-rich-text');
-  await expect(composer).toBeFocused();
   await expect(messageText).toBeVisible();
   await expect(messageText).toHaveAttribute("data-rich-text", "markdown");
+  // Position the virtual row and wait for the entry transform before measuring pointer coordinates.
   await revealVirtualMessage(page, "m-3");
   await page.locator(".conversation").evaluate(async element => {
     await Promise.all(element.getAnimations({ subtree: true })
@@ -557,6 +553,16 @@ test("selecting message text is not interrupted by composer autofocus", async ({
   await page.mouse.down();
   await page.mouse.move(drag!.end.x, drag!.end.y, { steps: 12 });
   await page.mouse.up();
+  return messageText;
+}
+
+test("selecting message text is not interrupted by composer autofocus", async ({ page }) => {
+  await page.goto("/");
+  await page.locator('.chat-list[data-active=true] [data-chat-id="chat-mia"]').click();
+
+  const composer = page.getByRole("textbox", { name: "消息内容" });
+  await expect(composer).toBeFocused();
+  const messageText = await dragDirectMessageText(page);
 
   const selectedText = await page.evaluate(() => globalThis.getSelection()?.toString() ?? "");
   expect(selectedText.length).toBeGreaterThan(0);
@@ -611,32 +617,8 @@ test("primary clicks outside selected message text clear the native selection", 
   await page.goto("/");
   await page.locator('.chat-list[data-active=true] [data-chat-id="chat-mia"]').click();
 
-  const messageText = page.locator('[data-message-id="m-3"] .message-rich-text');
-  await expect(messageText).toBeVisible();
   const selectText = async () => {
-    await expect(page.locator(".message-list")).toHaveAttribute("aria-busy", "false");
-    await expect(messageText).toHaveAttribute("data-rich-text", "markdown");
-    await messageText.scrollIntoViewIfNeeded();
-    const drag = await messageText.evaluate((surface) => {
-      const text = document.createTreeWalker(surface, NodeFilter.SHOW_TEXT).nextNode();
-      if (!text) return undefined;
-      const pointAt = (offset: number) => {
-        const range = document.createRange();
-        range.setStart(text, offset);
-        range.setEnd(text, offset + 1);
-        const bounds = range.getBoundingClientRect();
-        return { x: bounds.left + 1, y: bounds.top + bounds.height / 2 };
-      };
-      return {
-        start: pointAt(0),
-        end: pointAt(Math.min(8, (text.textContent?.length ?? 1) - 1)),
-      };
-    });
-    expect(drag).toBeTruthy();
-    await page.mouse.move(drag!.start.x, drag!.start.y);
-    await page.mouse.down();
-    await page.mouse.move(drag!.end.x, drag!.end.y, { steps: 12 });
-    await page.mouse.up();
+    await dragDirectMessageText(page);
     await expect.poll(() => page.evaluate(() => globalThis.getSelection()?.toString() ?? ""))
       .not.toBe("");
   };
@@ -655,7 +637,6 @@ test("primary clicks outside selected message text clear the native selection", 
   await expectSelectionCleared();
 
   await page.locator('.chat-list[data-active=true] [data-chat-id="chat-mia"]').click();
-  await expect(messageText).toBeVisible();
   await selectText();
   await page.getByRole("textbox", { name: "消息内容" }).click();
   await expectSelectionCleared();
