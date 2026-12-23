@@ -1,5 +1,5 @@
 import { messageCanBeSaved, messageExpired } from "../telegram/messageLifecycle";
-import { chatMessagePermissionRevision, messagePermissionRevision } from "../utils/messagePermissionRevision";
+import { createMessagePermissionCache } from "./messagePermissionCache";
 import { isInDeletedHistory } from "../telegram/deletedHistory";
 import { chatJoinError, chatJoinKey } from "../telegram/chatJoin";
 import { canPostToChannel } from "../telegram/chatManagement";
@@ -280,12 +280,6 @@ export const createTelegramStore = (
       chatCreationRevisions.group++;
       return { contactPendingUserId: undefined, chatCreationPending: false };
     };
-    const messagePermissionCache = new Map<string, { revision: string; permissions: MessagePermissions; expiresAt: number }>();
-    const messagePermissionRequests = new Map<string, {
-      revision: string;
-      consumers: Set<symbol>;
-      promise: Promise<MessagePermissions>;
-    }>();
     const pendingReactions = createPendingReactions();
     // Logout and workspace cleanup retire message actions even if the account ID
     // survives a failed transition. Network recovery keeps the same workspace.
@@ -293,8 +287,7 @@ export const createTelegramStore = (
     const retireMessageActions = () => {
       messageActions.abort();
       messageActions = new AbortController();
-      messagePermissionCache.clear();
-      messagePermissionRequests.clear();
+      permissionCache.reset();
       const messages = pendingReactions.confirmedMessages(get().messages);
       pendingReactions.reset();
       return { messages, messageActionSignal: messageActions.signal };
@@ -326,20 +319,6 @@ export const createTelegramStore = (
       if (!isCurrent) return;
       const valid = () => !signal?.aborted && isCurrent() && Boolean(actionMessage(chatId, messageId));
       return valid() ? valid : undefined;
-    };
-    const messagePermissionKey = (chatId: string, messageId: string) =>
-      `${accountGeneration}:${get().activeAccountId}:${chatId}:${messageId}`;
-    const invalidateMessagePermissions = (chatId: string, messageId: string) => {
-      const key = messagePermissionKey(chatId, messageId);
-      messagePermissionCache.delete(key);
-      messagePermissionRequests.delete(key);
-    };
-    const permissionRevision = (message: Message) =>
-      `${chatMessagePermissionRevision(get().chats.get(message.chatId))}:${messagePermissionRevision(message)}`;
-    const cachedMessagePermissions = (message: Message) => {
-      const entry = messagePermissionCache.get(messagePermissionKey(message.chatId, message.id));
-      return entry && entry.expiresAt > Date.now() && entry.revision === permissionRevision(message)
-        ? entry.permissions : undefined;
     };
     const pendingSends = createPendingSends(get, set);
     const retireSends = () => {
@@ -408,7 +387,7 @@ export const createTelegramStore = (
       !isInDeletedHistory(message.id, deletedHistory.get(message.chatId));
     const upsertMessages = (current: Message[], incoming: Message[]) =>
       mergeMessages(current, incoming.filter(acceptsMessage).map(message => {
-        const permissions = message.permissions ?? cachedMessagePermissions(message);
+        const permissions = message.permissions ?? permissionCache.cached(message);
         return permissions && !message.permissions ? { ...message, permissions } : message;
       }));
     const upsertMessage = (current: Message[], incoming: Message) => upsertMessages(current, [incoming]);
@@ -482,6 +461,23 @@ export const createTelegramStore = (
       if (!message || message.isRemoving || message.isPending || messageExpired(message)) return;
       return message.isLocallyDeleted || acceptsMessage(message) ? message : undefined;
     };
+    const permissionCache = createMessagePermissionCache({
+      accountId: () => get().activeAccountId,
+      chat: chatId => get().chats.get(chatId),
+      target: permissionTarget,
+      request: (chatId, messageId) => transport.getMessageProperties(chatId, messageId),
+      commit: (message, permissions) => {
+        const { chatId, id } = message;
+        if (message.permissions === permissions || !storedMessage(chatId, id)) return;
+        const messages = new Map(get().messages);
+        messages.set(chatId, upsertMessage(messages.get(chatId) ?? [], { ...message, permissions }));
+        set({ messages, operationError: undefined });
+      },
+      reportError: error => set({
+        operationError: error instanceof Error ? error.message : translate("无法读取消息操作权限"),
+      }),
+    });
+    const { revision: permissionRevision, invalidate: invalidateMessagePermissions } = permissionCache;
     const changeMessagePin = async (
       chatId: string | undefined,
       messageId: string,
@@ -2258,6 +2254,7 @@ export const createTelegramStore = (
         );
         set({
           chats,
+          messages: permissionCache.applyChatChanges(previousChats, incomingChats, get().messages),
           chatJoinStates,
           groupManagement: managementChanged ? undefined : loadedManagement,
           groupManagementError: managementChanged ? undefined : get().groupManagementError,
@@ -2267,21 +2264,6 @@ export const createTelegramStore = (
             ? undefined
             : get().activeTopicId,
         });
-        const changedRights = new Set(incomingChats.filter(chat =>
-          chatMessagePermissionRevision(previousChats.get(chat.id)) !== chatMessagePermissionRevision(chat))
-          .map(chat => chat.id));
-        if (changedRights.size > 0) {
-          const messages = new Map(get().messages);
-          for (const chatId of changedRights) {
-            for (const message of messages.get(chatId) ?? []) {
-              invalidateMessagePermissions(chatId, message.id);
-            }
-            const history = messages.get(chatId);
-            if (history?.some(message => message.permissions)) messages.set(chatId,
-              history.map(message => message.permissions ? { ...message, permissions: undefined } : message));
-          }
-          set({ messages });
-        }
         for (const chat of incomingChats) {
           scheduleSavedMessagesRead(chat);
           if (chat.isForum && chat.id === get().activeChatId &&
@@ -4139,50 +4121,7 @@ export const createTelegramStore = (
         if (!requestedMessage || requestedMessage.isLocallyDeleted) return undefined;
         if (outboxItemId(messageId) !== undefined) return requestedMessage.permissions;
         if (!connectionPresentation(get().connectionStatus).operational) return requestedMessage.permissions;
-        const key = messagePermissionKey(chatId, messageId);
-        const revision = permissionRevision(requestedMessage);
-        const cached = !force ? cachedMessagePermissions(requestedMessage) : undefined;
-        let pending = messagePermissionRequests.get(key);
-        if (!cached && (!pending || pending.revision !== revision)) {
-          pending = { revision, consumers: new Set(), promise: transport.getMessageProperties(chatId, messageId) };
-          messagePermissionRequests.set(key, pending);
-        }
-        const consumer = Symbol();
-        const requestIsCurrent = () => !signal?.aborted && isCurrent() &&
-          (Boolean(cached) || messagePermissionRequests.get(key) === pending);
-        pending?.consumers.add(consumer);
-        const release = () => {
-          pending?.consumers.delete(consumer);
-          if (pending?.consumers.size === 0 && messagePermissionRequests.get(key) === pending) {
-            messagePermissionRequests.delete(key);
-          }
-        };
-        signal?.addEventListener("abort", release, { once: true });
-        try {
-          const permissions = cached ?? await pending!.promise;
-          if (!requestIsCurrent()) return undefined;
-          const message = permissionTarget(chatId, messageId);
-          if (!message || revision !== permissionRevision(message)) return undefined;
-          if (!cached) {
-            messagePermissionCache.delete(key);
-            messagePermissionCache.set(key, { revision, permissions, expiresAt: Date.now() + 60_000 });
-            while (messagePermissionCache.size > 512) messagePermissionCache.delete(messagePermissionCache.keys().next().value!);
-          }
-          if (message.permissions === permissions || !storedMessage(chatId, messageId)) return permissions;
-          const messages = new Map(get().messages);
-          messages.set(chatId, upsertMessage(messages.get(chatId) ?? [], { ...message, permissions }));
-          set({ messages, operationError: undefined });
-          return permissions;
-        } catch (error) {
-          if (!requestIsCurrent()) return undefined;
-          set({
-            operationError: error instanceof Error ? error.message : translate("无法读取消息操作权限"),
-          });
-          return undefined;
-        } finally {
-          signal?.removeEventListener("abort", release);
-          release();
-        }
+        return permissionCache.load(requestedMessage, force, signal);
       },
 
       loadRawMessage: async (chatId, messageId) => {

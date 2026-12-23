@@ -95,6 +95,33 @@ describe("message permission request ownership", () => {
     transport.disconnect();
   });
 
+  it("publishes changed chat rights and invalidated message permissions together", async () => {
+    const { transport, store, load } = await setup();
+    await load();
+    const chat = store.getState().chats.get("chat-product")!;
+    const observed: Array<MessagePermissions | undefined> = [];
+    const unsubscribe = store.subscribe(state => {
+      if (state.chats.get(chat.id)?.canPinMessages !== chat.canPinMessages) {
+        observed.push(state.messages.get(chat.id)?.find(message => message.id === "p-4")?.permissions);
+      }
+    });
+    try {
+      transport.publish({ type: "chat.upsert", chat: { ...chat, canPinMessages: !chat.canPinMessages } });
+      expect(observed).toContain(undefined);
+      expect(observed.every(value => value === undefined)).toBe(true);
+    } finally { unsubscribe(); await transport.disconnect(); }
+  });
+
+  it("ignores a failed lookup after the requested message was edited", async () => {
+    const { transport, lookup, replace, load, store } = await setup();
+    lookup.mockRejectedValueOnce(new Error("stale lookup"));
+    const pending = load();
+    replace(message => ({ ...message, editedAt: "2026-12-01T00:00:00Z" }));
+    await expect(pending).resolves.toBeUndefined();
+    expect(store.getState().operationError).toBeUndefined();
+    await transport.disconnect();
+  });
+
   it("shares a pending lookup while cancellation belongs to each consumer", async () => {
     const { transport, store, lookup, load } = await setup();
     let resolve!: (value: MessagePermissions) => void;
