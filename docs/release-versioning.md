@@ -65,3 +65,45 @@ restoration; a failed deployment leaves the previous signed `latest.json` and
 updater installer active. Stable releases advance both channel manifests so
 existing candidate installs can move forward to the stable build; prereleases
 advance only the candidate manifest.
+
+## Windows candidate evidence
+
+Keep one record per candidate in the [handoff log](refactoring-plan.md#e3-windows-候选证据复核).
+Include the date, version, full commit, target, changelog link and SHA-256 of
+each final artifact. For every check, distinguish a fresh run from a published
+result and record failures, retries and omissions. Leave acceptance pending if
+a required result failed, is missing or belongs to another build.
+
+1. **Identify the build.** In a clean checkout of an existing tag, run
+   `scripts/release-preflight.ps1 -RequireTag`. Compare the peeled commit and
+   version with both `BUILD-METADATA.json` files and the lifecycle JSON. Check
+   `sourceTreeClean`, target, transport and actual build checks. Record
+   `npm run check:release` and the full `npm run test:e2e` results separately.
+   A stopped check leaves its later stages unverified.
+2. **Match the bytes.** Use `Get-FileHash -Algorithm SHA256` on the NSIS file,
+   portable ZIP and lifecycle JSON. Compare with the release digests, checksum
+   files, installer metadata and lifecycle fields `installerSha256` and
+   `portableSha256`. Verify each extracted file against the ZIP's
+   `SHA256SUMS.txt`. Check pinned DLLs before signing and record their final
+   hashes after signing. A rebuild or signature change requires new evidence
+   for the changed bytes.
+3. **Verify signatures.** Run `scripts/verify-windows-signatures.ps1 -Path $files`
+   with the final installer, application and bundled DLLs. Record the result
+   for each file, including signer match and timestamp. Signing preflight only
+   checks inputs. Keep unsigned local builds and long runs separate.
+4. **Verify both [native profiles](native-smoke.md#3-verify-evidence).**
+   Record the verified Clean and Existing run names, commit and clean-tree
+   status. The launcher uses `tauri dev`. For release acceptance also identify
+   the signed executable actually exercised by hash and record the WebView2
+   results. Keep private checklists, account data and logs out of Git.
+5. **Check the lifecycle.** Verify portable startup, replacement and retained
+   data. On an isolated release runner, keep separate evidence paths for a
+   fresh candidate installation and an upgrade from a supported earlier
+   signed installer. The latter requires `-ExecuteInstaller`,
+   `-PreviousInstallerPath` and `-PreviousVersion`. Match the previous hash
+   and version to that release. Check `mode=executed`, the production data
+   identifier, signature requirement, initial probe version and
+   `transition=version-upgrade`. Confirm startup, upgrade, uninstall, retained
+   data and explicit test cleanup all passed. Keep isolated fixture results
+   separate. The default artifact-only run skips installer execution, and a
+   same-version replacement cannot establish a cross-version upgrade.

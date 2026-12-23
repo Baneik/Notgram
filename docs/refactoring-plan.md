@@ -1,10 +1,10 @@
 # Notgram 重构与优化计划
 
-**状态**　阶段 A 至 D、E1、E2 已验收 · 下一项 E3 · **审查基线**　`main@d4ff186`（`0.5.0-rc.5`）· **适用范围**　Windows 桌面客户端
+**状态**　阶段 A 至 D、E1、E2 已验收 · [E3 待验收](#e3-windows-候选证据复核) · **审查基线**　`main@d4ff186`（`0.5.0-rc.5`）· **适用范围**　Windows 桌面客户端
 
 优先降低一次业务变更需要理解和修改的模块数量。保留 React、Zustand、Tauri、TDLib 和现有多窗口架构，逐个划清业务规则、状态写入和资源释放的责任。以行为回归、依赖范围和真实交互成本衡量收益。
 
-**下一步**　按[第 5 节](#5-验证与交接)执行 E3。选定一个 Windows 候选，按制品哈希关联同一提交的构建、签名、原生冒烟和安装升级记录，列明跳过项。E2 的未签名测量构建只用于长时间运行基线。
+**下一步**　已核对 Windows `v0.5.0-rc.5`。该版未签名，仓库检查和浏览器回归有失败，缺两份原生冒烟及安装、升级、卸载实测。按[候选核对流程](release-versioning.md#windows-candidate-evidence)在更高版本的签名候选上重新验收。保留原标签和制品，发布另行执行。
 
 ## 1. 起点与成果指标
 
@@ -285,7 +285,7 @@ npm test -- src/telegram/historyWindows.transport.test.ts src/telegram/tauriForu
 | E1 原生边界 | `cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --lib -- telegram::security:: telegram::update_delivery:: telegram::runtime_log:: telegram::tests:: telegram::performance:: diagnostics::`，`npm test -- src/telegram/tdUpdateStream.test.ts src/telegram/tdRequestBroker.test.ts src/telegram/tdlibRequests.test.ts src/utils/performanceMonitor.test.ts src/utils/performanceMonitor.lifecycle.test.ts src/release/diagnostics.test.ts`，`npm run check` | 对照[命令注册](../src-tauri/src/lib.rs)、签名与允许范围。核对消息目标、举报条数、性能日志整批拒绝与清空、更新积压顺序及部分失败停流 |
 | E1 隔离恢复补测 | `npm run verify:tdlib -- -RequirePinnedHashes`，`cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --lib -- --ignored --exact telegram::tdlib_runtime::tests::native_recovery_requests_reach_tdlib` | 需要固定版本运行库及本机 API 配置。在隔离目录和回环代理下核对 TDLib 接收恢复请求，真实账号联网恢复另验 |
 | E2 Windows 长时间运行 | 按[原生长测步骤](native-smoke.md#e2-windows-long-run)准备 Smoke，运行 `npm run verify:tdlib -- -RequirePinnedHashes`、`node --test scripts/verify-native-soak.test.mjs`、`npm run test:native-soak`。复核用 `npm run test:native-smoke -- -Mode VerifySoak -RunDirectory .native-smoke/<运行名>` | 同一进程连续两轮，排除预检。核对可执行文件和 DLL 哈希、采样完整性、场景顺序及原生连接日志。分轮报告异常 |
-| E3 候选追溯 | [签名核验](../scripts/verify-windows-signatures.ps1)、[安装与升级验证](../scripts/test-release-lifecycle.ps1)及下列候选检查 | 按制品哈希关联实测记录。仅检查归档不算完成安装和升级 |
+| E3 候选追溯 | [候选核对流程](release-versioning.md#windows-candidate-evidence)、[签名核验](../scripts/verify-windows-signatures.ps1)、[安装与升级验证](../scripts/test-release-lifecycle.ps1)及下列候选检查 | 按制品哈希关联实测记录。仅检查归档、同版覆盖或隔离测试包均不能证明正式候选跨版本升级通过 |
 | 跨层或原生变更 | `npm run check`，按影响执行[原生冒烟](native-smoke.md)中的 Clean 与 Existing 场景 | `check` 仅检查 E2E 类型。真实 TDLib、WebView2、文件与窗口行为需原生证据 |
 | 发布候选 | `npm run check:release`、`npm run test:e2e`，按发布流程补齐签名和生命周期验证 | 记录真实执行范围，不能用旧制品结果代替 |
 
@@ -330,7 +330,35 @@ npm test -- src/telegram/historyWindows.transport.test.ts src/telegram/tauriForu
 | D3 组件样式 | `89903df` → `886bf93`、`c9ff6ab` | 临时组件中分别植入旧主题选择器、未知色标和颜色字面量，或固定时长、宽度过渡和定位关键帧。两组均只有对应检查退出 1，移除后两项退出 0。上表定向回归 8/8。390 和 1280 px、浅色正常动效与深色减弱动效、开发与生产各 12 组，24 组面板截图均为 0 像素差异 | 常规视觉 0/6，扩大回归 48/50，均为基线已有失败。未更新快照。生产宽窗浅色内联查询的整窗图仅在面板外视频区域有 9 个像素单通道相差 1。`npm run check` 首轮 `localReadHistory.test.ts` 等待更新确认超时，原文件单跑 15/15，整套复跑通过，前端 2,346 项、Rust 196 项通过，1 项忽略。未跑全量 E2E、真实账号、WebView2 或升级验收 |
 | D4 视口与性能 | `1db305f` → `211f4ad`、`c20eb41`、`f03d56d`、`76d636e`、`aad434a` | 上表定向单测 8 个文件 332 项通过。四个视口文件 62/62，补充回归 12/12，性能套件 8/8，生产切换 2/2。相册两种时序各连跑 3 次，752 个样本中下方消息最大位移 0 px。`npm run check` 通过，脚本 9 项、前端 2,355 项、Rust 196 项通过 | 需固定版 TDLib 及本机 API 配置的原生恢复测试仍忽略 1 项。保留构建分块和 Windows 链接器提示。未跑全量 E2E、真实账号、WebView2 或升级验收。下一项为 E1 |
 | E1 原生边界 | `ecb43a1` → 测试 `2f1a2b9` → 校验 `a7b1b40`、诊断 `c633b9f` | Rust 定向基线 44 项，补测后在原实现及两次迁移后均为 48/48。前端定向 64/64，含 12,800 条更新按序消费、整批确认及部分失败停流。性能日志每批最多 50 条，任一项无效时整批拒绝，读取最近 240 条，清空不影响运行日志。153 项请求白名单、`telegram.rs` 的 18 个命令及注册、上传和日志路径与基线一致。两次 `npm run check` 均通过，脚本 9 项、前端 2,355 项，Rust 由 196 项增至 200 项 | 默认忽略的 1 项原生恢复测试经固定库哈希核验后单独通过。保留构建分块和 Windows 链接器提示。未跑全量 E2E、Clean 与 Existing 真实账号及 WebView2 冒烟、安装升级和长时间验证。下一项为 E2 |
-| E2 Windows 长时间运行 | 启动修复 `8354141`，采集 `799df87` → `0974385` → 实测 `4bd9e16`，窗口分组复核 `fdef14a` | 见下表。两轮共 242 个定时样本、120 次切换，退出码 0，自动核验及独立复核均通过。核验脚本 4/4，启用 `native-soak` 的 Rust Telegram 测试 68 项通过、1 项忽略。最终 `npm run check` 通过，前端 2,355 项、Rust 201 项通过、1 项忽略 | 未跑全量 E2E、完整 Clean 与 Existing 清单、签名及安装升级。下一项为 E3 |
+| E2 Windows 长时间运行 | 启动修复 `8354141`，采集 `799df87` → `0974385` → 实测 `4bd9e16`，窗口分组复核 `fdef14a` | 见[E2 逐轮记录](#e2-windows-长时间运行复核)。两轮共 242 个定时样本、120 次切换，退出码 0，自动核验及独立复核均通过。核验脚本 4/4，启用 `native-soak` 的 Rust Telegram 测试 68 项通过、1 项忽略。最终 `npm run check` 通过，前端 2,355 项、Rust 201 项通过、1 项忽略 | 未跑全量 E2E、完整 Clean 与 Existing 清单、签名及安装升级。下一项为 E3 |
+| E3 Windows 候选追溯 | 复核基线 `24fedd6`，候选 `97e3e19`，升级脚本修复 `b68dd8c` | [候选记录](#e3-windows-候选证据复核)关联 9 个附件、两份构建元数据与生命周期记录。便携启动探测、替换和数据保留有通过记录 | **待验收**。签名与检查未通过，缺原生冒烟及安装版生命周期实测。后续脚本修复不改变已发布制品的结论 |
+
+#### E3 Windows 候选证据复核
+
+2026-12-23 核对 [Windows x64 候选 v0.5.0-rc.5](https://github.com/Baneik/Notgram/releases/tag/v0.5.0-rc.5)（2026-09-18）。本地与远端附注标签均指向 `97e3e19d4b9795381d17e2d189966d7dbd2a8bae`，与[变更记录](https://github.com/Baneik/Notgram/blob/97e3e19d4b9795381d17e2d189966d7dbd2a8bae/CHANGELOG.md#L8)、安装包和便携包的构建元数据、生命周期记录一致。两份元数据均声明干净工作树和 `x86_64-pc-windows-msvc`。该提交早于本次重构。
+
+| 制品或证据 | 实测 SHA-256 |
+| --- | --- |
+| [NSIS 安装包](https://github.com/Baneik/Notgram/releases/download/v0.5.0-rc.5/Notgram-0.5.0-rc.5-windows-x64-setup.exe) | `9eb3d6188f766c1a058a89664bd0ed17da3e932db9b0b7ebde625126f6cd92ee` |
+| [安装包构建元数据](https://github.com/Baneik/Notgram/releases/download/v0.5.0-rc.5/Notgram-0.5.0-rc.5-windows-x64-installer-BUILD-METADATA.json) | `47a1e1c533aa8906dc347da66712f0a6c85e9c662830ff957f9204692ab1c136` |
+| [便携 ZIP](https://github.com/Baneik/Notgram/releases/download/v0.5.0-rc.5/Notgram-0.5.0-rc.5-windows-x64-portable.zip) | `e2c5da58856a0020603328da2324b4988704551b1401fbeb1d11a39223d8baee` |
+| ZIP 内 `BUILD-METADATA.json` | `f4b2059e0423d38e98ddc1b0515166b86e6e6f9ae2134fdcf659a44901cc0fc9` |
+| ZIP 内 `Notgram.exe` | `24e948f6c7fda0e85d52fda9590875525310a89cac26e847019a0fc9698002a2` |
+| [生命周期记录](https://github.com/Baneik/Notgram/releases/download/v0.5.0-rc.5/Notgram-0.5.0-rc.5-windows-x64-lifecycle.json) | `7655792e35bb2b4a71d49da25f9465d0be979f7e812ead034d8b284dbfbe734b` |
+
+9 个附件与发布页摘要逐项一致。ZIP 和生命周期 JSON 的 `.sha256` 文件、记录中的安装包与 ZIP 哈希、ZIP 内 15 项载荷均匹配。安装清单列出 5 项，其中 4 项有独立附件。`LICENSE.txt` 未单独上传，清单摘要与 ZIP 内许可和该提交的 Git 原文一致。两包的依赖清单及发布策略分别相同。原始附件与复核日志仅放在本机忽略目录 `artifacts/e3-97e3e19/`。
+
+| 检查 | 该候选的结果和证据边界 |
+| --- | --- |
+| 构建与检查 | 便携元数据记录 Tauri 构建通过、仓库检查失败。独立检出 `97e3e19`，`release-preflight.ps1 -RequireTag` 通过。`npm run check:release` 通过版本、策略、主题与动效后因英日各 5 个未用翻译键退出 1。另跑 `npm test`，1,332 通过、3 失败，均在 `tauriTransport.chatPositions.test.ts`。`VITE_TELEGRAM_TRANSPORT=tauri` 的 `npm run build` 与 `npm run test:e2e:types` 通过。发布说明记录 Rust 143 通过、1 忽略，本次未重跑 Rust 或重新打包 |
+| 浏览器 | 发布说明记录 581 项，首次通过 555 项，重试另通过 2 项，仍失败 24 项。本次 `npm run test:e2e -- --list` 核对 54 个文件、581 项，未重跑浏览器。此项只反映 Mock 环境 |
+| 签名 | `Get-AuthenticodeSignature` 实查 NSIS、便携主程序和 4 个 DLL 均为 `NotSigned`，无签名者和时间戳。便携运行库通过 `verify-tdlib.ps1 -RequirePinnedHashes`。本机未配置证书指纹，`-RequireSigning` 预检和签名核验脚本均在检查输入时停止。该版未推进签名更新渠道 |
+| 原生冒烟 | 发布说明明确未做真实账号 WebView2 验收。未找到该提交通过 `Verify` 的 Clean 或 Existing 记录，两项均待验收 |
+| 便携版 | 发布时的生命周期记录中 `startup`、`replacement`、`dataRetained` 均为 `passed`。覆盖启动探测、同包替换与哨兵文件保留。本次只复核记录，未启动下载的程序 |
+| 安装版 | `mode=artifact-only`，`transition=same-version-replacement`，旧包哈希为空。安装启动、原位升级、卸载、数据保留、显式清理均为 `not-run`。本次未运行安装包，不能推断这些行为 |
+| 本地构建 | 本机同版本号的快速便携包来自其他提交。E2 的 `4bd9e16` 是未签名长测专用构建，两类均不计入发布验收 |
+
+**升级脚本复核**　旧脚本在升级前用候选版本校验已安装的旧程序，模拟 `rc.4` 返回自身版本时被拒。修复后按阶段核对版本，并区分同源码、仅覆盖打包版本的隔离样例。Windows PowerShell 运行 `Invoke-Pester -Script scripts/test-release-lifecycle.Tests.ps1 -EnableExit`，6 项模拟测试通过。未执行真实安装或账号操作。
 
 #### E2 Windows 长时间运行复核
 
