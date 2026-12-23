@@ -56,7 +56,8 @@ test("remounting preserves download history without registering or writing it ag
 test("search and notification clicks keep one listener and select the exact destination after remount", async ({ page }) => {
   await start(page);
   await remount(page);
-  const registrations = await page.evaluate(() => window.mainWindowTest.stats().registrations);
+  await page.locator('.chat-list[data-active=true] [data-chat-id="chat-saved"]').click();
+  const before = await page.evaluate(() => window.mainWindowTest.stats());
   await page.getByRole("searchbox").fill("预览");
   await page.locator('[data-search-message-id="p-5"]').click();
   await expect(page.locator('[data-message-id="p-5"]')).toHaveClass(/is-notification-target/);
@@ -66,8 +67,48 @@ test("search and notification clicks keep one listener and select the exact dest
   await expect(page.locator('[data-message-id="m-3"]')).toHaveClass(/is-notification-target/);
   await expect(page.getByRole("searchbox")).toHaveValue("");
   const after = await page.evaluate(() => window.mainWindowTest.stats());
-  expect(after.selections.filter(id => id === "chat-mia")).toEqual(["chat-mia"]);
-  expect(after.registrations).toBe(registrations);
+  expect(after.selections.slice(before.selections.length)).toEqual(["chat-product", "chat-mia"]);
+  expect(after.registrations).toBe(before.registrations);
+});
+
+test("back navigation supersedes a pending search result after remount", async ({ page }) => {
+  await start(page);
+  await remount(page);
+  await page.locator('.chat-list[data-active=true] [data-chat-id="chat-product"]').click();
+  await page.locator('[data-message-id="p-channel-reply"]')
+    .getByRole("button", { name: "打开频道原消息：Release editor" }).click();
+  await expect(page.locator(".conversation-title strong")).toHaveText("Release Notes");
+
+  await page.getByRole("searchbox").fill("下午三点");
+  const result = page.locator('[data-search-message-id="m-3"]');
+  await expect(result).toBeVisible();
+  const pending = await page.evaluateHandle(async () => {
+    const { telegramStore } = await import("/src/store/telegramStore.ts" as string) as typeof import("../../src/store/telegramStore");
+    const { messages, loadMessage } = telegramStore.getState();
+    let release: (() => void) | undefined;
+    let isCurrent: (() => boolean) | undefined;
+    telegramStore.setState({
+      messages: new Map(messages).set("chat-mia", []),
+      loadMessage(chatId, messageId, options) {
+        if (chatId !== "chat-mia" || messageId !== "m-3") return loadMessage(chatId, messageId, options);
+        isCurrent = options?.isCurrent;
+        return new Promise(resolve => { release = () => resolve(true); });
+      },
+    });
+    return {
+      active: () => isCurrent?.(),
+      finish: () => { release?.(); },
+    };
+  });
+  await result.click();
+  await expect.poll(() => pending.evaluate(request => request.active())).toBe(true);
+  await page.evaluate(() => window.dispatchEvent(new PointerEvent("pointerdown", { button: 3 })));
+  await expect(page.locator(".conversation-title strong")).toHaveText("产品讨论");
+  await pending.evaluate(request => request.finish());
+  expect(await pending.evaluate(request => request.active())).toBe(false);
+  expect(await page.evaluate(() => window.mainWindowTest.stats().selections)).not.toContain("chat-mia");
+  await expect(page.getByRole("searchbox")).toHaveValue("");
+  await expect(page.locator(".conversation-title strong")).toHaveText("产品讨论");
 });
 
 test("settingsOnly does not subscribe to main window messages or notification clicks", async ({ page }) => {

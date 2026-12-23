@@ -61,10 +61,9 @@ import {
   type ConversationScrollRequest,
   type ConversationScrollRequestInput,
 } from "../hooks/useConversationScroll";
-import { useSidebarSearch } from "../hooks/useSidebarSearch";
+import { useSearchNavigation } from "../hooks/useSearchNavigation";
 import { useDocumentVisibility } from "../hooks/useDocumentVisibility";
 import { activeModal, isAvailableFocusTarget } from "../utils/focusPolicy";
-import type { SidebarSearchSenderOption } from "../components/GlobalSearchView";
 import {
   beginConversationSwitch,
   isConversationSwitchActive,
@@ -73,16 +72,11 @@ import {
   markConversationSwitch,
 } from "../utils/performanceMonitor";
 import { openSettingsWindow } from "../windows/settingsWindow";
-import {
-  useConversationNavigation,
-  type ConversationNavigationLocation,
-} from "../hooks/useConversationNavigation";
 
 const DEFAULT_SIDEBAR_WIDTH = 344;
 const SIDEBAR_WIDTH_STORAGE_KEY = "notgram.sidebar-width";
 const EMPTY_MESSAGES: Message[] = [];
 const ADD_ACCOUNT_RETURN_STORAGE_KEY = "notgram:add-account-return";
-const unavailableChatError = () => translate("会话不存在或当前账号无权访问");
 
 const readAddAccountReturnId = () => {
   try {
@@ -155,7 +149,6 @@ export function App() {
   const error = useTelegramStore((state) => state.error);
   const operationError = useTelegramStore((state) => state.operationError);
   const chatFilter = useTelegramStore((state) => state.chatFilter);
-  const searchQuery = useTelegramStore((state) => state.searchQuery);
   const activeChatId = useTelegramStore((state) => state.activeChatId);
   const activeChatMessages = useTelegramStore((state) =>
     activeChatId ? state.messages.get(activeChatId) ?? EMPTY_MESSAGES : EMPTY_MESSAGES
@@ -197,7 +190,6 @@ export function App() {
   const typingUserIds = useTelegramStore((state) => state.typingUserIds);
   const outbox = useTelegramStore((state) => state.outbox);
   const histories = useTelegramStore((state) => state.histories);
-  const globalSearch = useTelegramStore((state) => state.globalSearch);
   const profile = useTelegramStore((state) => state.profile);
   const chatAdministratorLabels = useTelegramStore((state) => state.chatAdministratorLabels);
   const currentUserId = useTelegramStore((state) => state.currentUserId);
@@ -227,7 +219,6 @@ export function App() {
   const setForumTopicPinned = useTelegramStore((state) => state.setForumTopicPinned);
   const deleteForumTopic = useTelegramStore((state) => state.deleteForumTopic);
   const [forumManagerIdentity, setForumManagerIdentity] = useState<string>();
-  const loadMessage = useTelegramStore((state) => state.loadMessage);
   const loadChatProfile = useTelegramStore((state) => state.loadChatProfile);
   const loadMoreChatProfileMembers = useTelegramStore((state) => state.loadMoreChatProfileMembers);
   const loadUserProfile = useTelegramStore((state) => state.loadUserProfile);
@@ -277,8 +268,6 @@ export function App() {
   const setChatFolderMembership = useTelegramStore((state) => state.setChatFolderMembership);
   const markChatFolderRead = useTelegramStore((state) => state.markChatFolderRead);
   const markActiveChatRead = useTelegramStore((state) => state.markActiveChatRead);
-  const setSearchQuery = useTelegramStore((state) => state.setSearchQuery);
-  const setChatFilter = useTelegramStore((state) => state.setChatFilter);
   const sendMessage = useTelegramStore((state) => state.sendMessage);
   const editMessage = useTelegramStore((state) => state.editMessage);
   const deleteMessage = useTelegramStore((state) => state.deleteMessage);
@@ -296,14 +285,6 @@ export function App() {
   const setChatMessageAutoDeleteTime = useTelegramStore((state) => state.setChatMessageAutoDeleteTime);
   const loadSharedMedia = useTelegramStore((state) => state.loadSharedMedia);
   const deleteMessagesFromChat = useTelegramStore((state) => state.deleteMessagesFromChat);
-  const searchChatMessages = useTelegramStore((state) => state.searchChatMessages);
-  const chatMessageSearch = useTelegramStore((state) => state.chatMessageSearch);
-  const loadMoreChatMessages = useTelegramStore((state) => state.loadMoreChatMessages);
-  const clearChatMessageSearch = useTelegramStore((state) => state.clearChatMessageSearch);
-  const searchGlobal = useTelegramStore((state) => state.searchGlobal);
-  const loadMoreGlobalSearch = useTelegramStore((state) => state.loadMoreGlobalSearch);
-  const cancelGlobalSearch = useTelegramStore((state) => state.cancelGlobalSearch);
-  const clearGlobalSearch = useTelegramStore((state) => state.clearGlobalSearch);
   const openFile = useTelegramStore((state) => state.openFile);
   const saveFileToDownloads = useTelegramStore((state) => state.saveFileToDownloads);
   const saveFileAs = useTelegramStore((state) => state.saveFileAs);
@@ -372,7 +353,6 @@ export function App() {
   const [managementInitialTab, setManagementInitialTab] = useState<import("../components/ChatManagementDialog").ManagementTab>("overview");
   const [folderManagerInitialId, setFolderManagerInitialId] = useState<string>();
   const [pendingConfirmation, setPendingConfirmation] = useState<PendingConfirmation>();
-  const searchInputRef = useRef<HTMLInputElement>(null);
   const [sidebarWidth, setSidebarWidth] = useState(readSidebarWidth);
   useEffect(() => {
     const mediaQuery = window.matchMedia("(max-width: 720px)");
@@ -404,35 +384,6 @@ export function App() {
     return () => cancelAnimationFrame(frame);
   }, [mobileChatOpen, mobileViewport]);
   useMessageNotifications();
-  const sidebarSearch = useSidebarSearch({
-    query: searchQuery,
-    chatMessageSearch,
-    onQueryChange: setSearchQuery,
-    onSearchMessages: searchChatMessages,
-    onClearSearch: clearChatMessageSearch,
-  });
-  const {
-    scope: sidebarSearchScope,
-    chatId: sidebarSearchChatId,
-    senderId: chatSearchSenderId,
-    stateMatchesInput: chatSearchStateMatchesInput,
-    enterChat: enterChatSearch,
-    exitScope: exitSidebarSearchScope,
-    restoreScope: restoreSidebarSearchScope,
-    setSenderId: setChatSearchSenderId,
-  } = sidebarSearch;
-  const sidebarSearchMessages = useTelegramStore((state) =>
-    sidebarSearchChatId ? state.messages.get(sidebarSearchChatId) ?? EMPTY_MESSAGES : EMPTY_MESSAGES
-  );
-  const conversationNavigation = useConversationNavigation();
-  const {
-    initialize: initializeConversationNavigation,
-    reset: resetConversationNavigation,
-    replace: replaceConversationNavigation,
-    push: pushConversationNavigation,
-    goBack: goBackConversationNavigation,
-    goForward: goForwardConversationNavigation,
-  } = conversationNavigation;
   useEffect(() => {
     const failed = () => { telegramStore.setState({ operationError: translate("无法保存附件草稿"), cacheHealth: "invalid" }); };
     globalThis.addEventListener("notgram:local-save-failed", failed);
@@ -601,180 +552,14 @@ export function App() {
     if (authorization.kind === "ready") writeAddAccountReturnId();
   }, [authorization.kind]);
 
-  const closeSearch = useCallback((restoreFocus = false, preserveGlobalResults = false) => {
-    exitSidebarSearchScope(false);
-    cancelGlobalSearch();
-    if (!preserveGlobalResults) clearGlobalSearch();
-    if (restoreFocus) {
-      globalThis.setTimeout(() => searchInputRef.current?.focus(), 0);
-    }
-  }, [cancelGlobalSearch, clearGlobalSearch, exitSidebarSearchScope]);
-  const searchAccountRef = useRef(activeAccountId);
-  useEffect(() => {
-    if (searchAccountRef.current === activeAccountId) return;
-    searchAccountRef.current = activeAccountId;
-    closeSearch();
-  }, [activeAccountId, closeSearch]);
-
-  const updateSearchQuery = useCallback((value: string) => {
-    if (!value.trim()) {
-      cancelGlobalSearch();
-      clearGlobalSearch();
-    }
-    setSearchQuery(value);
-  }, [cancelGlobalSearch, clearGlobalSearch, setSearchQuery]);
-
-  const captureConversationLocation = useCallback((): ConversationNavigationLocation => {
-    return {
-      chatId: telegramStore.getState().activeChatId,
-      topicId: telegramStore.getState().activeTopicId,
-      discussionPostId: activeDiscussionPostId,
-      chatFilter,
-      searchQuery,
-      searchScope: sidebarSearchScope,
-      searchSenderId: chatSearchSenderId,
-      globalSearchFilter: globalSearch.filter,
-      globalSearchPending: globalSearch.loading,
-      searchScrollTop: document.querySelector<HTMLElement>(
-        ".global-search-results-panel .global-search-results",
-      )?.scrollTop ?? 0,
-      mobileChatOpen,
-    };
-  }, [activeDiscussionPostId, chatFilter, chatSearchSenderId, globalSearch.filter, globalSearch.loading, mobileChatOpen, searchQuery, sidebarSearchScope]);
-
-  const recordConversationNavigation = useCallback((location: ConversationNavigationLocation) => {
-    replaceConversationNavigation(captureConversationLocation());
-    pushConversationNavigation(location);
-    setActiveDiscussionPostId(location.discussionPostId);
-  }, [captureConversationLocation, pushConversationNavigation, replaceConversationNavigation]);
-
-  const syncConversationNavigation = useCallback((location: ConversationNavigationLocation) => {
-    resetConversationNavigation(location);
-    setActiveDiscussionPostId(location.discussionPostId);
-  }, [resetConversationNavigation]);
-
-  const locationForChat = useCallback((chatId: string, topicId?: string): ConversationNavigationLocation => ({
-    ...captureConversationLocation(),
-    chatFilter: telegramStore.getState().chatFilter,
-    chatId,
-    topicId,
-    discussionPostId: undefined,
-    searchQuery: "",
-    searchScope: { type: "global" },
-    searchSenderId: undefined,
-    globalSearchPending: false,
-    searchScrollTop: 0,
-    mobileChatOpen: true,
-  }), [captureConversationLocation]);
-
-  const restoreConversationLocation = useCallback(async (location: ConversationNavigationLocation) => {
-    setChatFilter(location.chatFilter);
-    setMobileChatOpen(location.mobileChatOpen);
-    setActiveDiscussionPostId(location.discussionPostId);
-    restoreSidebarSearchScope(location.searchScope, location.searchSenderId);
-    setSearchQuery(location.searchQuery);
-    let searchRestore: Promise<void> | undefined;
-    if (location.searchScope.type === "global" && location.searchQuery.trim()) {
-      const currentSearch = telegramStore.getState().globalSearch;
-      if (
-        location.globalSearchPending ||
-        currentSearch.query !== location.searchQuery.trim() ||
-        currentSearch.filter !== location.globalSearchFilter
-      ) {
-        searchRestore = searchGlobal(location.searchQuery, location.globalSearchFilter);
-      }
-    } else if (location.searchScope.type === "chat" && (
-      location.searchQuery.trim() || location.searchSenderId
-    )) {
-      searchRestore = searchChatMessages({
-        chatId: location.searchScope.chatId,
-        query: location.searchQuery,
-        senderId: location.searchSenderId,
-        filter: "all",
-      });
-    } else {
-      cancelGlobalSearch();
-      clearGlobalSearch();
-    }
-    const restoreSearchScroll = () => requestAnimationFrame(() => requestAnimationFrame(() => {
-      const results = document.querySelector<HTMLElement>(
-        ".global-search-results-panel .global-search-results",
-      );
-      if (results) results.scrollTop = location.searchScrollTop;
-    }));
-    if (location.chatId) {
-      const state = telegramStore.getState();
-      if (!state.chats.has(location.chatId)) {
-        telegramStore.setState({ operationError: unavailableChatError() });
-        return;
-      }
-      prepareConversationSwitch(historyScopeKey(location.chatId, location.topicId));
-      flushSync(() => {
-        issueConversationScrollRequest({ kind: "entry", chatId: location.chatId! });
-        state.selectChat(location.chatId!, {
-          forumTopicId: location.topicId,
-        });
-      });
-    }
-    await (searchRestore ?? Promise.resolve());
-    restoreSearchScroll();
-  }, [prepareConversationSwitch, cancelGlobalSearch, clearGlobalSearch, issueConversationScrollRequest, restoreSidebarSearchScope, searchChatMessages, searchGlobal, setChatFilter, setSearchQuery]);
-
-  const navigateBack = useCallback(() => {
-    const location = goBackConversationNavigation();
-    if (location) void restoreConversationLocation(location);
-  }, [goBackConversationNavigation, restoreConversationLocation]);
-
-  const navigateForward = useCallback(() => {
-    const location = goForwardConversationNavigation();
-    if (location) void restoreConversationLocation(location);
-  }, [goForwardConversationNavigation, restoreConversationLocation]);
-
-  const openChannelDiscussion = useCallback((postId: string) => {
-    recordConversationNavigation({
-      ...captureConversationLocation(),
-      discussionPostId: postId,
-    });
-  }, [captureConversationLocation, recordConversationNavigation]);
-
-  const closeChannelDiscussion = useCallback(() => {
-    navigateBack();
-  }, [navigateBack]);
-
-  useEffect(() => {
-    if (!chatListReady || authorization.kind !== "ready") return;
-    initializeConversationNavigation(captureConversationLocation());
-  }, [authorization.kind, captureConversationLocation, chatListReady, initializeConversationNavigation]);
-
-  useEffect(() => {
-    const routePointerButton = (event: PointerEvent) => {
-      if (event.button !== 3 && event.button !== 4) return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (event.button === 3) navigateBack();
-      else navigateForward();
-    };
-    window.addEventListener("pointerdown", routePointerButton, true);
-    return () => window.removeEventListener("pointerdown", routePointerButton, true);
-  }, [navigateBack, navigateForward]);
-
-  const openChatSearch = useCallback((chatId: string, senderId?: string, initialQuery?: string) => {
-    if (!chatId) return;
-    cancelGlobalSearch();
-    clearGlobalSearch();
-    enterChatSearch(chatId, senderId);
-    if (initialQuery) setSearchQuery(initialQuery);
-    clearProfile();
-    setMobileChatOpen(false);
-    globalThis.setTimeout(() => {
-      searchInputRef.current?.focus();
-      searchInputRef.current?.select();
-    }, 0);
-  }, [cancelGlobalSearch, clearGlobalSearch, clearProfile, enterChatSearch, setSearchQuery]);
-  const searchActiveChatHashtag = useCallback((hashtag: string, chatId?: string) => {
-    const targetChatId = chatId ?? activeChatId;
-    if (targetChatId) openChatSearch(targetChatId, undefined, hashtag);
-  }, [activeChatId, openChatSearch]);
+  const {
+    sidebarSearchProps, sidebarSearchChatId, closeSearch, openChatSearch, searchActiveChatHashtag,
+    openGlobalSearchChat, openGlobalSearchMessage, syncChatLocation, openChannelDiscussion, closeChannelDiscussion,
+  } = useSearchNavigation({
+    beginNavigation, prepareConversationSwitch, issueConversationScrollRequest, setConversationScrollRequest,
+    mobileChatOpen, setMobileChatOpen, activeDiscussionPostId, setActiveDiscussionPostId,
+  });
+  const { searchQuery, searchInputRef } = sidebarSearchProps;
 
   const openFolderManager = useCallback((folderId?: string) => {
     setFolderManagerInitialId(folderId);
@@ -785,53 +570,6 @@ export function App() {
     setFolderManagerOpen(false);
     setFolderManagerInitialId(undefined);
   }, []);
-
-  const openGlobalSearchChat = useCallback((
-    chatId: string,
-    recordNavigation = false,
-    preserveSearch = false,
-  ) => {
-    const state = telegramStore.getState();
-    if (!state.chats.has(chatId)) {
-      telegramStore.setState({ operationError: unavailableChatError() });
-      return;
-    }
-    const rememberedTopicId = state.chats.get(chatId)?.isForum
-      ? state.lastForumTopicIds.get(chatId) ?? state.forumTopics.get(chatId)?.find((topic) => !topic.isHidden)?.id
-      : undefined;
-    const targetTopicId = rememberedTopicId === FORUM_ALL_TOPIC_ID ? undefined : rememberedTopicId;
-    const targetMessages = (state.messages.get(chatId) ?? [])
-      .filter((message) => !targetTopicId || message.topicId === targetTopicId);
-    const performanceTraceId = beginConversationSwitch({
-      cached: targetMessages.length > 0,
-      messageCount: targetMessages.length,
-      viewTransition: false,
-      trackPresentation: true,
-      navigationKind: 3,
-    });
-    markConversationSwitch(performanceTraceId, "transitionStarted");
-    markConversationSwitch(performanceTraceId, "selectionCommitted");
-    const targetLocation = preserveSearch
-      ? { ...captureConversationLocation(), chatId, topicId: targetTopicId, mobileChatOpen: true }
-      : locationForChat(chatId, targetTopicId);
-    if (recordNavigation) recordConversationNavigation(targetLocation);
-    else syncConversationNavigation(targetLocation);
-    if (!preserveSearch) closeSearch(false, true);
-    chatOpenGenerationRef.current += 1;
-    prepareConversationSwitch(historyScopeKey(chatId, targetTopicId));
-    flushSync(() => {
-      setMobileChatOpen(true);
-      issueConversationScrollRequest({
-        kind: "latest",
-        chatId,
-        performanceTraceId,
-      });
-      state.selectChat(chatId, { forumTopicId: targetTopicId });
-    });
-    requestAnimationFrame(() => {
-      markConversationSwitch(performanceTraceId, "titleCommitted");
-    });
-  }, [prepareConversationSwitch, captureConversationLocation, closeSearch, issueConversationScrollRequest, locationForChat, recordConversationNavigation, syncConversationNavigation]);
 
   const executeBotStart = useCallback(async (
     request: PendingBotStart,
@@ -872,119 +610,6 @@ export function App() {
     setPendingBotStart(undefined);
   }), []);
 
-  const openGlobalSearchMessage = useCallback(async (
-    chatId: string,
-    messageId: string,
-    options?: {
-      behavior?: "auto" | "smooth";
-      highlight?: boolean;
-      loadContext?: boolean;
-      recordNavigation?: boolean;
-      preserveSearch?: boolean;
-      revealLocallyBlocked?: boolean;
-    },
-  ) => {
-    const generation = chatOpenGenerationRef.current + 1;
-    chatOpenGenerationRef.current = generation;
-    const state = telegramStore.getState();
-    if (!state.chats.has(chatId)) {
-      telegramStore.setState({ operationError: unavailableChatError() });
-      return;
-    }
-    const cachedTarget = state.messages.get(chatId)?.find((message) => message.id === messageId);
-    const targetMessages = (state.messages.get(chatId) ?? [])
-      .filter((message) => !cachedTarget?.topicId || message.topicId === cachedTarget.topicId);
-    const performanceTraceId = beginConversationSwitch({
-      cached: Boolean(cachedTarget),
-      messageCount: targetMessages.length,
-      viewTransition: false,
-      trackPresentation: true,
-      navigationKind: 3,
-    });
-    const inPlace = state.activeChatId === chatId && (
-      !state.chats.get(chatId)?.isForum ||
-      (cachedTarget && cachedTarget.topicId === state.activeTopicId)
-    );
-    let preparedRequest: ConversationScrollRequest | undefined;
-    if (inPlace && (!cachedTarget || options?.loadContext)) {
-      // Own the viewport before the asynchronous context can change its data.
-      flushSync(() => {
-        preparedRequest = issueConversationScrollRequest({
-          kind: "message", chatId, messageId, performanceTraceId,
-          behavior: options?.behavior, highlight: options?.highlight,
-          revealLocallyBlocked: options?.revealLocallyBlocked, loading: true,
-        });
-      });
-    }
-    if (!cachedTarget || options?.loadContext) {
-      markConversationSwitch(performanceTraceId, "asyncWaitStarted");
-      let loadFailed = true;
-      try {
-        loadFailed = !(await loadMessage(
-          chatId,
-          messageId,
-          {
-            forceContext: Boolean(options?.loadContext),
-            isCurrent: () => chatOpenGenerationRef.current === generation,
-          },
-        ));
-      } finally {
-        markConversationSwitch(performanceTraceId, "asyncWaitFinished", { failed: loadFailed });
-      }
-      if (chatOpenGenerationRef.current !== generation) return;
-      if (loadFailed) {
-        if (preparedRequest) {
-          flushSync(() => { issueConversationScrollRequest({ kind: "entry", chatId }); });
-        }
-        telegramStore.setState({ operationError: translate("无法加载历史消息") });
-        return;
-      }
-    }
-    if (chatOpenGenerationRef.current !== generation) return;
-    const loadedState = telegramStore.getState();
-    if (!loadedState.chats.has(chatId)) {
-      telegramStore.setState({ operationError: unavailableChatError() });
-      return;
-    }
-    const targetTopicId = loadedState.chats.get(chatId)?.isForum
-      ? loadedState.messages.get(chatId)?.find((message) => message.id === messageId)?.topicId
-      : undefined;
-    const targetLocation = options?.preserveSearch
-      ? { ...captureConversationLocation(), chatId, topicId: targetTopicId, mobileChatOpen: true }
-      : locationForChat(chatId, targetTopicId);
-    if (options?.recordNavigation) recordConversationNavigation(targetLocation);
-    else syncConversationNavigation(targetLocation);
-    const destinationAlreadyActive = loadedState.activeChatId === chatId && (
-      !loadedState.chats.get(chatId)?.isForum ||
-      !targetTopicId ||
-      loadedState.activeTopicId === targetTopicId
-    );
-    if (!options?.preserveSearch) closeSearch(false, true);
-    markConversationSwitch(performanceTraceId, "transitionStarted");
-    markConversationSwitch(performanceTraceId, "selectionCommitted");
-    prepareConversationSwitch(historyScopeKey(chatId, targetTopicId));
-    flushSync(() => {
-      setMobileChatOpen(true);
-      if (preparedRequest?.kind === "message") {
-        setConversationScrollRequest({ ...preparedRequest, loading: false });
-      } else issueConversationScrollRequest({
-        kind: "message",
-        chatId,
-        messageId,
-        performanceTraceId,
-        behavior: options?.behavior,
-        highlight: options?.highlight,
-        revealLocallyBlocked: options?.revealLocallyBlocked,
-      });
-      if (!destinationAlreadyActive) {
-        loadedState.selectChat(chatId, { forumTopicId: targetTopicId });
-      }
-    });
-    requestAnimationFrame(() => {
-      markConversationSwitch(performanceTraceId, "titleCommitted");
-    });
-  }, [prepareConversationSwitch, captureConversationLocation, closeSearch, issueConversationScrollRequest, loadMessage, locationForChat, recordConversationNavigation, syncConversationNavigation]);
-
   const openProfileMessage = useCallback((chatId: string, messageId: string) => {
     clearProfile();
     void openGlobalSearchMessage(chatId, messageId);
@@ -1016,7 +641,7 @@ export function App() {
           requestId: ++botStartRequestIdRef.current,
         };
         setPendingBotStart(detail.autostart ? undefined : request);
-        openGlobalSearchChat(detail.chatId, true);
+        openGlobalSearchChat(detail.chatId, { recordNavigation: true });
         if (detail.autostart) {
           void executeBotStart(request, false).then((sent) => {
             if (sent || request.signal.aborted || request.requestId !== botStartRequestIdRef.current ||
@@ -1035,7 +660,7 @@ export function App() {
       if (typeof detail.messageId === "string" && detail.messageId) {
         void openGlobalSearchMessage(detail.chatId, detail.messageId, { recordNavigation: true });
       } else {
-        void openGlobalSearchChat(detail.chatId, true);
+        openGlobalSearchChat(detail.chatId, { recordNavigation: true });
       }
     };
     globalThis.addEventListener("notgram:telegram-link-opened", openTelegramLink);
@@ -1148,7 +773,7 @@ export function App() {
   useNotificationRouting({
     beginNavigation, prepareConversationSwitch, issueConversationScrollRequest, closeSearch,
     showChat: (chatId, topicId) => {
-      syncConversationNavigation(locationForChat(chatId, topicId));
+      syncChatLocation(chatId, topicId);
       setMobileChatOpen(true);
     },
   });
@@ -1182,28 +807,6 @@ export function App() {
   }, [previewSidebarWidth, sidebarWidth]);
 
   const forwardTargets = useMemo(() => [...chats.values()], [chats]);
-  const chatSearchSenderOptions = useMemo<SidebarSearchSenderOption[]>(() => {
-    if (!sidebarSearchChatId) return [];
-    const seen = new Set<string>();
-    const options: SidebarSearchSenderOption[] = [];
-    const add = (id: string, label: string) => {
-      if (!id || seen.has(id)) return;
-      seen.add(id);
-      options.push({ id, label });
-    };
-    const management = groupManagement?.chatId === sidebarSearchChatId ? groupManagement : undefined;
-    for (const member of management?.members ?? []) add(member.user.id, member.user.displayName);
-    for (const message of sidebarSearchMessages) {
-      if (message.senderId === "self") add(message.senderId, translate("我"));
-      else if (message.senderId.startsWith("chat:")) {
-        const senderChat = chats.get(message.senderId.slice("chat:".length));
-        add(message.senderId, senderChat?.title ?? translate("群组账号"));
-      } else {
-        add(message.senderId, users.get(message.senderId)?.displayName ?? translate("Telegram 用户"));
-      }
-    }
-    return options.sort((left, right) => left.label.localeCompare(right.label, "zh-Hans"));
-  }, [chats, groupManagement, sidebarSearchChatId, sidebarSearchMessages, users]);
   const activeOutbox = activeChatId
     ? outbox.filter((item) => item.chatId === activeChatId && item.topicId === activeTopicId && !item.discussionThreadId)
     : [];
@@ -1264,7 +867,7 @@ export function App() {
       trackPresentation: true,
       navigationKind: 4,
     });
-    syncConversationNavigation(locationForChat(chatId, selectedTopicId));
+    syncChatLocation(chatId, selectedTopicId);
     markConversationSwitch(performanceTraceId, "transitionStarted");
     prepareConversationSwitch(historyScopeKey(chatId, selectedTopicId));
     flushSync(() => {
@@ -1324,7 +927,7 @@ export function App() {
     const restoredTopic = restoredTopicId
       ? state.forumTopics.get(chatId)?.find((topic) => topic.id === restoredTopicId)
       : undefined;
-    syncConversationNavigation(locationForChat(chatId, restoredTopicId));
+    syncChatLocation(chatId, restoredTopicId);
     const serverMessageId = restoredTopicId
       ? (restoredTopic?.unreadCount ?? 0) > 0
         ? restoredTopic?.lastReadInboxMessageId
@@ -1441,7 +1044,7 @@ export function App() {
     void openGlobalSearchMessage(chatId, messageId, { ...options, recordNavigation: true });
   }, [openGlobalSearchMessage]);
   const openConversationChat = useCallback((chatId: string) => {
-    void openGlobalSearchChat(chatId, true);
+    openGlobalSearchChat(chatId, { recordNavigation: true });
   }, [openGlobalSearchChat]);
   const openConversationSender = useCallback((senderId: string) => {
     if (senderId.startsWith("chat:")) void loadChatProfile(senderId.slice("chat:".length));
@@ -1539,35 +1142,9 @@ export function App() {
           activeChatId={activeChatId}
           folderId={chatFilter}
           folderTitle={folders.find((folder) => folder.id === chatFilter)?.title ?? translate("聊天")}
-          searchQuery={searchQuery}
-          searchInputRef={searchInputRef}
-          onSearchChange={updateSearchQuery}
-          globalSearch={globalSearch}
-          onSearchMessages={searchGlobal}
-          onLoadMoreSearchMessages={loadMoreGlobalSearch}
-          onCancelMessageSearch={cancelGlobalSearch}
-          onOpenSearchMessage={(chatId, messageId) => {
-            void openGlobalSearchMessage(chatId, messageId, {
-              preserveSearch: true,
-              revealLocallyBlocked: true,
-            });
-          }}
-          searchScope={sidebarSearchScope}
-          chatMessageSearch={chatMessageSearch}
-          chatSearchSenderId={chatSearchSenderId}
-          chatSearchSenderOptions={chatSearchSenderOptions}
-          chatSearchStateMatchesInput={chatSearchStateMatchesInput}
-          onChatSearchSenderChange={setChatSearchSenderId}
-          onLoadMoreChatSearch={loadMoreChatMessages}
-          onExitSearchScope={(preserveQuery) => {
-            exitSidebarSearchScope(preserveQuery);
-            if (preserveQuery) {
-              cancelGlobalSearch();
-              clearGlobalSearch();
-            }
-          }}
+          {...sidebarSearchProps}
           onSelect={(chatId) => {
-            if (searchQuery.trim()) void openGlobalSearchChat(chatId, false, true);
+            if (searchQuery.trim()) openGlobalSearchChat(chatId, { preserveSearch: true });
             else selectSidebarChat(chatId);
           }}
           onOpenLatest={(chatId) => openLatestConversation(chatId)}
@@ -1808,7 +1385,8 @@ export function App() {
         {chatInvite && chatInvite.accountId === activeAccountId ? <ChatInviteDialog
           key={`${chatInvite.accountId}:${chatInvite.preview.inviteLink}`}
           preview={chatInvite.preview} accountId={chatInvite.accountId}
-          onClose={() => setChatInvite(undefined)} onOpenChat={chatId => openGlobalSearchChat(chatId, true)}
+          onClose={() => setChatInvite(undefined)}
+          onOpenChat={chatId => openGlobalSearchChat(chatId, { recordNavigation: true })}
         /> : null}
       </MotionPresence>
       <MotionPresence present={Boolean(stickerSetPreview)}>
