@@ -121,6 +121,7 @@ import { localUserBlocksStore } from "./localUserBlocks";
 import { messageHasUnreadLocalBlockedReaction, messageHasVisibleUnreadReaction } from "../utils/localBlockedReactions";
 import { preferencesStore } from "./preferencesStore";
 import { motionLifecycleTiming } from "../utils/motionTokens";
+import { belongsToSameAlbum } from "../utils/mediaAlbums";
 import { recordConversationMessage, conversationTraceKind } from "../utils/conversationTrace";
 
 export type {
@@ -887,17 +888,29 @@ export const createTelegramStore = (
       const ghosts = removingMessages.get(chatId) ?? [];
       const ghost = { ...removed, isRemoving: true };
       recordConversationMessage(chatId, messageId, conversationTraceKind.ghostStart, ghost);
-      removalDeadlines.set(ghost, performance.now() + motionLifecycleTiming.messageRemoval);
+      const deadline = performance.now() + motionLifecycleTiming.messageRemoval;
+      removalDeadlines.set(ghost, deadline);
+      // Overlapping exits must leave the visual album in one layout commit.
+      // Otherwise its last tile briefly expands to a full-size photo.
+      if (ghost.mediaAlbumId) {
+        for (const other of ghosts) {
+          if (belongsToSameAlbum(ghost, other)) removalDeadlines.set(other, deadline);
+        }
+      }
       removingMessages.set(chatId, [...ghosts.filter((message) => message.id !== messageId), ghost]);
       commitRemoval(chatId, messageId, { messages, removingMessages, unreadAttentionMessageIds });
-      removalTimers.set(key, globalThis.setTimeout(() => {
+      const finishRemoval = () => {
+        const now = performance.now();
+        const remainingMs = (removalDeadlines.get(ghost) ?? deadline) - now;
+        if (remainingMs > 0) {
+          // Keep an independent fallback in case the later exit is cancelled.
+          removalTimers.set(key, globalThis.setTimeout(finishRemoval, Math.ceil(remainingMs)));
+          return;
+        }
         removalTimers.delete(key);
         const nextRemoving = new Map(get().removingMessages);
-        // Drain exits that have already finished together. Separate timers for
-        // the same batch must not briefly expand a two-photo album to one photo.
-        const now = performance.now();
         const remaining = (nextRemoving.get(chatId) ?? []).filter(message => {
-          if (message.id !== messageId && (removalDeadlines.get(message) ?? Infinity) > now) return true;
+          if ((removalDeadlines.get(message) ?? Infinity) > now) return true;
           recordConversationMessage(chatId, message.id, conversationTraceKind.ghostEnd, message, {
             deadlineLagMs: now - (removalDeadlines.get(message) ?? now),
           });
@@ -910,7 +923,9 @@ export const createTelegramStore = (
         else nextRemoving.delete(chatId);
         set({ removingMessages: nextRemoving });
         scheduleCacheWrite();
-      }, motionLifecycleTiming.messageRemoval + motionLifecycleTiming.exitFallbackBuffer));
+      };
+      removalTimers.set(key, globalThis.setTimeout(finishRemoval,
+        motionLifecycleTiming.messageRemoval + motionLifecycleTiming.exitFallbackBuffer));
     };
     const removeMessageImmediately = (chatId: string, messageId: string, unreadAttentionMessageIds = get().unreadAttentionMessageIds) => {
       recordConversationMessage(chatId, messageId, conversationTraceKind.immediateRemove);

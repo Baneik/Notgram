@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { writeFile } from "node:fs/promises";
 
 const fixture = async (page: Page, options: { short?: boolean; middle?: boolean; last?: boolean; top?: boolean; album?: boolean } = {}) => {
   await page.goto("/");
@@ -76,15 +77,23 @@ const sampleDeletion = (page: Page, ids = ["p-4"], stagger = 0) => page.evaluate
   return { samples, results: await deleting };
 }, { ids, stagger });
 
-for (const mode of ["bottom", "top", "middle", "short", "narrow", "last", "batch", "consecutive", "reduced", "album", "monitoring-off"] as const) {
-  test(`deletion keeps lower messages fixed and smoothly drops upper messages (${mode})`, async ({ page }) => {
+for (const mode of ["bottom", "top", "middle", "short", "narrow", "last", "batch", "consecutive", "reduced", "album", "album-staggered", "monitoring-off"] as const) {
+  test(`deletion keeps lower messages fixed and smoothly drops upper messages (${mode})`, async ({ page }, testInfo) => {
     if (mode === "narrow") await page.setViewportSize({ width: 390, height: 844 });
     if (mode === "reduced") await page.emulateMedia({ reducedMotion: "reduce" });
     if (mode === "monitoring-off") await page.addInitScript(() => {
       localStorage.setItem("notgram:preferences:v1", JSON.stringify({ performanceMonitoringEnabled: false }));
     });
-    await fixture(page, { short: mode === "short", middle: mode === "middle", last: mode === "last", top: mode === "top", album: mode.startsWith("album") });
-    const { samples, results } = await sampleDeletion(page, mode === "album" ? ["p-tall", "p-5"] : mode === "batch" || mode === "consecutive" ? ["p-4", "p-2"] : ["p-4"], mode === "consecutive" ? 280 : 0);
+    const album = mode.startsWith("album");
+    await fixture(page, { short: mode === "short", middle: mode === "middle", last: mode === "last", top: mode === "top", album });
+    const ids = album ? ["p-tall", "p-5"] : mode === "batch" || mode === "consecutive" ? ["p-4", "p-2"] : ["p-4"];
+    const stagger = mode === "consecutive" ? 280 : mode === "album-staggered" ? 80 : 0;
+    const { samples, results } = await sampleDeletion(page, ids, stagger);
+    if (album) {
+      const path = testInfo.outputPath("album-frames.json");
+      await writeFile(path, JSON.stringify(samples));
+      await testInfo.attach("album-frames", { path, contentType: "application/json" });
+    }
     expect(results.every(Boolean)).toBe(true);
     const details = JSON.stringify(samples.filter((sample, index) => index === 0 || index === samples.length - 1 || sample.above !== samples[index - 1]?.above || sample.below !== samples[index - 1]?.below));
     const first = samples[0]!, last = samples.at(-1)!;

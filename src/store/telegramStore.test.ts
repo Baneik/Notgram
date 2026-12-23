@@ -1821,6 +1821,28 @@ describe("telegram store", () => {
     }
   });
 
+  it("keeps overlapping album exits together after the first fallback timer fires", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = createTelegramStore(new MockTelegramTransport());
+      await store.getState().initialize();
+      const remove = (id: string) => store.getState().deleteMessage(id, false, "chat-product");
+      await remove("p-4");
+      await remove("p-tall");
+      await vi.advanceTimersByTimeAsync(80);
+      await remove("p-5");
+      const exiting = () => store.getState().removingMessages.get("chat-product")?.map(message => message.id);
+      expect(store.getState().messages.get("chat-product")?.some(message =>
+        message.id === "p-tall" || message.id === "p-5")).toBe(false);
+      await vi.advanceTimersByTimeAsync(185);
+      expect(exiting()).toEqual(["p-tall", "p-5"]);
+      await vi.advanceTimersByTimeAsync(80);
+      expect(exiting()).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("preserves message state when edit or delete is rejected", async () => {
     class FailingOperationsTransport extends MockTelegramTransport {
       override async editMessage() {
