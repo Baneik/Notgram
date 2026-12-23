@@ -60,7 +60,10 @@ pub fn run() {
             webview_security::setup(app)?;
             app.manage(diagnostics::setup(app.handle())?);
             window_placement::setup(app)?;
-            if distribution::supports_native_updater() {
+            // Unsigned development and smoke builds have no updater configuration.
+            if distribution::supports_native_updater()
+                && app.config().plugins.0.contains_key("updater")
+            {
                 app.handle()
                     .plugin(tauri_plugin_updater::Builder::new().build())?;
             }
