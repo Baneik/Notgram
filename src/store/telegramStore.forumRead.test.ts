@@ -157,7 +157,33 @@ it.each(["boundary", "refreshed-count"])("deducts an acknowledged read while pre
   await store.getState().markActiveChatRead();
   expect(store.getState().chats.get("chat-forum")?.unreadCount).toBe(1);
   expect(store.getState().forumTopics.get("chat-forum")?.find(topic => topic.id === "12")?.unreadCount).toBe(0);
+  // The transport still has the pre-receipt page, including the older cursor.
+  const refreshed = await store.getState().loadForumTopics("chat-forum");
+  expect(refreshed?.topics.find(topic => topic.id === "12"))
+    .toMatchObject({ unreadCount: 0, lastReadInboxMessageId: newer.id });
+  expect(store.getState().forumTopics.get("chat-forum")?.find(topic => topic.id === "12")?.unreadCount).toBe(0);
+  expect(store.getState().forumTopics.get("chat-forum")?.find(topic => topic.id === "18")?.unreadCount).toBe(1);
+  expect(store.getState().chats.get("chat-forum")?.unreadCount).toBe(1);
   expect(chatReads).not.toHaveBeenCalledWith("chat-forum");
+  await transport.disconnect();
+});
+
+it("accepts a newer topic preview after an acknowledged read even before history arrives", async () => {
+  const transport = new MockTelegramTransport();
+  vi.spyOn(transport, "markForumTopicRead").mockResolvedValue(undefined);
+  const store = createTelegramStore(transport);
+  await store.getState().initialize();
+  store.getState().selectChat("chat-forum", { forumTopicId: "12" });
+  await vi.waitFor(() => expect(store.getState().chats.get("chat-forum")?.unreadCount).toBe(1));
+  const page = await transport.getForumTopics({ chatId: "chat-forum", limit: 100 });
+  const topic = page.topics.find(item => item.id === "12")!;
+  topic.unreadCount = 1;
+  topic.lastMessage = { ...topic.lastMessage!, id: "new-preview", sentAt: "2026-08-01T10:10:00+08:00" };
+  vi.spyOn(transport, "getForumTopics").mockResolvedValueOnce(page);
+  emit(transport, { type: "chat.upsert", chat: { ...store.getState().chats.get("chat-forum")!, unreadCount: 5 } });
+  await store.getState().loadForumTopics("chat-forum");
+  expect(store.getState().forumTopics.get("chat-forum")?.find(item => item.id === "12")?.unreadCount).toBe(1);
+  expect(store.getState().chats.get("chat-forum")?.unreadCount).toBe(2);
   await transport.disconnect();
 });
 

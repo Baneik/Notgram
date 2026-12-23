@@ -18,7 +18,7 @@ import { MessageFileIndex } from "./messageFileIndex";
 import { IncomingMediaAlbums } from "./incomingMediaAlbums";
 import { ForumUnreadState } from "./forumUnreadState";
 import { ReadRequests } from "./telegramStore.readRequests";
-import { unreadReactionSignature } from "../telegram/localReadState";
+import { atReadCursor, unreadReactionSignature } from "../telegram/localReadState";
 import { withLocalReadState } from "../telegram/localReadTransport";
 import { localReadDependencies } from "./localReadDependencies";
 import { bindMessageFile, matchesFileIdentity, messageFileCacheChanged, updateMessageFile } from "../telegram/messageFileState";
@@ -1537,6 +1537,13 @@ export const createTelegramStore = (
         }
       });
 
+    const latestTopicIncoming = (messages: Message[], topicId: string) => {
+      for (let index = messages.length - 1; index >= 0; index -= 1) {
+        const message = messages[index];
+        if (message.topicId === topicId && !message.outgoing && !message.isLocallyDeleted && !message.isRemoving) return message;
+      }
+    };
+
     const markForumTopicRead = (chatId: string, topicId: string) =>
       readRequests.enqueue(chatId, "topic", async pending => {
         if (
@@ -1546,14 +1553,7 @@ export const createTelegramStore = (
           !documentIsVisible()
         ) return false;
         const messages = get().messages.get(chatId) ?? [];
-        let latestIncoming: Message | undefined;
-        for (let index = messages.length - 1; index >= 0; index -= 1) {
-          const message = messages[index];
-          if (message.topicId === topicId && !message.outgoing && !message.isLocallyDeleted && !message.isRemoving) {
-            latestIncoming = message;
-            break;
-          }
-        }
+        const latestIncoming = latestTopicIncoming(messages, topicId);
         if (!latestIncoming) return false;
         const topic = get().forumTopics.get(chatId)?.find((candidate) => candidate.id === topicId);
         const boundaryId = forumUnreadState.readBoundary(chatId, topicId) ?? topic?.lastReadInboxMessageId;
@@ -1573,9 +1573,8 @@ export const createTelegramStore = (
           // updateForumTopic can acknowledge the boundary before its counts arrive.
           // Preserve newer counts, while allowing that ack to settle the old count.
           const currentTopic = get().forumTopics.get(chatId)?.find(candidate => candidate.id === topicId);
-          const hasNewIncoming = (get().messages.get(chatId) ?? []).some(message =>
-            message.topicId === topicId && !message.outgoing && !message.isLocallyDeleted && !message.isRemoving &&
-            compareMessages(message, latestIncoming!) > 0);
+          const currentIncoming = latestTopicIncoming(get().messages.get(chatId) ?? [], topicId);
+          const hasNewIncoming = currentIncoming && compareMessages(currentIncoming, latestIncoming) > 0;
           // The receipt still covers the captured boundary when newer messages or
           // topic metadata arrive. Preserve their topic state without losing the
           // acknowledged group deduction or the boundary used by the next read.
@@ -2821,6 +2820,19 @@ export const createTelegramStore = (
       captureDraftRevision: () => draftSync.captureRevision(),
       acceptTopicDraft: (key, draft, revision) => { draftSync.acceptServerDraft(key, draft, revision, true); },
       captureUnreadRevision: chatId => forumUnreadState.revision(chatId),
+      projectTopicRead: topic => {
+        if (!topic.unreadCount || !topic.lastMessage || transport.usesLocalReadState?.(topic.chatId)) return topic;
+        const readId = forumUnreadState.readBoundary(topic.chatId, topic.id);
+        if (!readId) return topic;
+        // A delayed page can still carry the count from before a successful read.
+        // Only suppress it when the preview and loaded history are covered.
+        const messages = get().messages.get(topic.chatId) ?? [];
+        const boundary = latestTopicIncoming(messages, topic.id);
+        if (boundary?.id !== readId || !atReadCursor(topic.lastMessage, boundary)) return topic;
+        const remoteId = topic.lastReadInboxMessageId;
+        if (remoteId && /^\d+$/.test(remoteId) && /^\d+$/.test(readId) && BigInt(remoteId) > BigInt(readId)) return topic;
+        return { ...topic, unreadCount: 0, lastReadInboxMessageId: readId };
+      },
       onTopicsLoaded: (chatId, query, page, sourceChat, unreadRevision) => {
         if (!query.trim()) {
           forumTopicsRefreshedAt.set(chatId, Date.now());
@@ -4211,7 +4223,7 @@ export const createTelegramStore = (
             const chats = new Map(get().chats);
             const chat = chats.get(chatId);
             if (chat) chats.set(chatId, {
-              ...chat, management: value.capabilities, memberCount: value.memberCount ?? chat.memberCount,
+              ...chat, management: value.capabilities, memberCount: chat.memberCount ?? value.memberCount,
             });
             chatAdministratorLabelLoads.delete(chatId);
             const chatAdministratorLabels = new Map(get().chatAdministratorLabels);

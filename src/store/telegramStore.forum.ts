@@ -46,6 +46,7 @@ export interface ForumControllerOptions {
   onTopicsLoaded?: (chatId: string, query: string, page: ForumTopicPage, sourceChat: Chat | undefined,
     unreadRevision: number | undefined) => void;
   captureUnreadRevision?: (chatId: string) => number | undefined;
+  projectTopicRead?: (topic: ForumTopic) => ForumTopic;
   captureDraftRevision?: () => number;
   acceptTopicDraft?: (key: string, draft: ForumTopic["draft"], revision: number) => void;
 }
@@ -59,6 +60,7 @@ export const createForumController = ({
   onError,
   onTopicsLoaded,
   captureUnreadRevision,
+  projectTopicRead = topic => topic,
   captureDraftRevision,
   acceptTopicDraft,
 }: ForumControllerOptions): ForumController => {
@@ -92,6 +94,8 @@ export const createForumController = ({
           if (tail?.topics.length === 0 && !tail.hasMore) page = { ...page, hasMore: false };
         }
         if (currentGeneration !== generation) return undefined;
+        const serverPage = page;
+        page = { ...page, topics: page.topics.map(projectTopicRead) };
         if (!query) topicPages.set(chatId, page);
         const forumTopics = new Map(get().forumTopics);
         forumTopics.set(chatId, page.topics);
@@ -107,7 +111,8 @@ export const createForumController = ({
           else drafts.delete(key);
         }
         set({ forumTopics, ...(!acceptTopicDraft ? { drafts } : {}), operationError: undefined });
-        onTopicsLoaded?.(chatId, query, page, sourceChat, unreadRevision);
+        // Only server totals can repair the independent group count.
+        onTopicsLoaded?.(chatId, query, serverPage, sourceChat, unreadRevision);
         return page;
       } catch (error) {
         if (currentGeneration !== generation) return undefined;
@@ -164,9 +169,10 @@ export const createForumController = ({
       if (pending) return pending;
       const cached = get().forumTopics.get(chatId)?.find((topic) => topic.id === topicId);
       const request = transport.getForumTopic(chatId, topicId)
-        .then((topic) => {
+        .then((result) => {
           if (currentGeneration !== generation) return undefined;
-          if (!topic) return cached;
+          if (!result) return cached;
+          const topic = projectTopicRead(result);
           const existing = get().forumTopics.get(chatId) ?? [];
           const forumTopics = new Map(get().forumTopics);
           const index = existing.findIndex((candidate) => candidate.id === topicId);
@@ -193,11 +199,11 @@ export const createForumController = ({
         const page = await transport.getForumTopics({ chatId, offsetDate: previous.nextOffsetDate, offsetMessageId: previous.nextOffsetMessageId, offsetTopicId: previous.nextOffsetTopicId, limit: 100 });
         if (currentGeneration !== generation) return undefined;
         const unchanged = page.nextOffsetDate === previous.nextOffsetDate && page.nextOffsetMessageId === previous.nextOffsetMessageId && page.nextOffsetTopicId === previous.nextOffsetTopicId;
-        const next = { ...page, hasMore: page.hasMore && !unchanged };
+        const next = { ...page, topics: page.topics.map(projectTopicRead), hasMore: page.hasMore && !unchanged };
         topicPages.set(chatId, next);
         const forumTopics = new Map(get().forumTopics);
         const current = forumTopics.get(chatId) ?? [];
-        forumTopics.set(chatId, [...current, ...page.topics.filter(topic => !current.some(old => old.id === topic.id))]);
+        forumTopics.set(chatId, [...current, ...next.topics.filter(topic => !current.some(old => old.id === topic.id))]);
         set({ forumTopics, operationError: undefined });
         return next;
       } catch (error) {

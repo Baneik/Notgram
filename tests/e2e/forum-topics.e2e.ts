@@ -184,6 +184,13 @@ for (const viewport of [{ width: 1366, height: 768 }, { width: 390, height: 844 
         const { telegramStore } = await import(path) as typeof import("../../src/store/telegramStore");
         return telegramStore.getState().chats.get("chat-forum")?.unreadCount;
       }, storePath)).toBe(1);
+      // Deliver the trailing list refresh after both receipts, before checking the badges.
+      const boundary = await page.evaluate(async path => {
+        const { telegramStore } = await import(path) as typeof import("../../src/store/telegramStore");
+        const refreshed = await telegramStore.getState().loadForumTopics("chat-forum");
+        return refreshed?.topics.find(topic => topic.id === "12")?.lastReadInboxMessageId;
+      }, storePath);
+      expect(boundary).toBe("pending-read-incoming");
       if (viewport.width === 1366) await expect(sidebar.locator(".unread-count")).toHaveText("1");
       await expect(tab(page, "12").locator(".forum-topic-tab-count")).toBeHidden();
       await expect(tab(page, "18").locator(".forum-topic-tab-count")).toHaveText("1");
