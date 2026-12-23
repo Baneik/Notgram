@@ -78,3 +78,19 @@ test("requires an actual new ready state and reports unrelated request errors se
   log.splice(-2, 1);
   assert.equal(analyze(rows, log).complete, false);
 });
+
+test("keeps minimized switches in the total and reports each native state separately", () => {
+  const rows = evidence();
+  for (const r of rows) {
+    if (r.event === "switch" && r.cycle % 2 === 0) {
+      r.minimized = true;
+      r.value += 20;
+    }
+  }
+  const result = analyze(rows, runtime(rows));
+  assert.equal(result.complete, true);
+  const round = result.rounds[1];
+  assert.equal(round.switches, 60);
+  assert.deepEqual(round.minimized, { switches: 30, p50Ms: 25, p95Ms: 30 });
+  assert.deepEqual(round.notMinimized, { switches: 30, p50Ms: 5, p95Ms: 10 });
+});

@@ -11,6 +11,11 @@ const range = values => ({
 });
 const percentile = (sorted, p) => sorted[Math.ceil(sorted.length * p) - 1] ?? null;
 
+function switchTimes(events) {
+  const values = events.map(e => e.value).sort((a, b) => a - b);
+  return { switches: values.length, p50Ms: percentile(values, 0.5), p95Ms: percentile(values, 0.95) };
+}
+
 function summarize(rows, round, hz, runtime) {
   const issues = new Set();
   const check = (ok, reason) => { if (!ok) issues.add(reason); };
@@ -21,9 +26,10 @@ function summarize(rows, round, hz, runtime) {
   const cycles = round === 0 ? 1 : 6;
   const requests = {};
   for (const { timestampMs, event, details } of runtime) {
-    if (event !== "tdlib_request_failed" || timestampMs < rows[0]?.timestampMs ||
-        timestampMs > rows.at(-1)?.timestampMs || !rows.length) continue;
-    const name = /^[a-zA-Z]{1,64}$/.test(details.requestType) ? details.requestType : "unknown";
+    if (!rows.length || event !== "tdlib_request_failed" || timestampMs < rows[0].timestampMs ||
+        timestampMs > rows.at(-1).timestampMs) continue;
+    const name = typeof details.requestType === "string" && /^[a-zA-Z]{1,64}$/.test(details.requestType)
+      ? details.requestType : "unknown";
     const key = name + "/" + (Number.isInteger(details.code) ? details.code : "unknown");
     requests[key] = (requests[key] ?? 0) + 1;
   }
@@ -43,6 +49,7 @@ function summarize(rows, round, hz, runtime) {
       r.peak, r.leases].every(count) && r.workingSetBytes > 0 && r.privateBytes > 0, "missing counters");
     check(r.peak >= r.pending + r.inFlight && r.peak >= (rows[index - 1]?.peak ?? 0), "backlog peak");
     check(Number.isFinite(r.value) && r.value >= 0, "invalid value");
+    check(typeof r.minimized === "boolean", "missing window state");
     check(index === 0 || r.elapsedMs >= rows[index - 1].elapsedMs, "event order");
     check(Math.abs((r.timestampMs - rows[0].timestampMs) - (r.elapsedMs - start)) <= 5000, "clock drift");
   });
@@ -67,14 +74,19 @@ function summarize(rows, round, hz, runtime) {
     if (e.event === "settingsClosed") check(e.settings === false, "close");
     if (e.event === "failed") issues.add("failed stage " + e.value);
   });
-  const values = events.filter(e => e.event === "switch").map(e => e.value).sort((a, b) => a - b);
+  // WebView2 can report a visible document even while the native HWND is minimized.
+  const switches = events.filter(e => e.event === "switch");
+  const jsHeap = samples.map(r => r.value);
   return {
     round, issues: [...issues], samples: samples.length, durationMs: end - start,
     groups: events.filter(e => e.event === "settingsClosed").length,
-    switches: values.length, p50Ms: percentile(values, 0.5), p95Ms: percentile(values, 0.95),
+    ...switchTimes(switches),
+    minimized: switchTimes(switches.filter(e => e.minimized)),
+    notMinimized: switchTimes(switches.filter(e => !e.minimized)),
     backlogPeak: rows.at(-1)?.peak, backlogEnd: samples.at(-1)?.pending + samples.at(-1)?.inFlight,
     workingSetBytes: range(samples.map(r => r.workingSetBytes)),
     privateBytes: range(samples.map(r => r.privateBytes)),
+    estimatedJsHeapBytes: jsHeap.length && jsHeap.every(n => n > 0) ? range(jsHeap) : null,
     leases: range(rows.map(r => r.leases)), requests,
   };
 }

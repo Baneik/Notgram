@@ -113,7 +113,10 @@ E2 sets no new application latency or memory budgets.
 
 - Switch P50 and P95 use nearest ranks over 60 `messagesVisibleDurationMs`
   values, from entry start to unobscured message presentation. They include
-  the transition. Do not compare them directly to D4 dispatch times.
+  the transition. The summary also separates minimized and non-minimized
+  Windows states at the time of observation. A visible WebView2 document
+  alone cannot establish foreground focus or prove on-screen presentation.
+  Do not compare the timings directly to D4 dispatch times.
 - Backlog counts queued and delivered but unacknowledged updates across
   subscribed windows. A publish-time high-water mark captures spikes between
   samples and resets at each round start. The same update delivered to two
