@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-20T00:33:55Z",
-  "updated_at": "2026-12-23T10:34:38Z",
+  "updated_at": "2026-12-23T11:20:58Z",
   "files": {
     ".env.example": {
       "role": "index",
@@ -47,9 +47,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "f2cd2b2d59921b7a6724f334d88a91546c2166909c57a85f1bd633bf4aae72ed",
-      "size": 203846,
-      "normalized_sha256": "f2cd2b2d59921b7a6724f334d88a91546c2166909c57a85f1bd633bf4aae72ed"
+      "sha256": "fe8a3d69620c00117a6ae078ca52529873df43e451fd1987d13f22734aff05a1",
+      "size": 205523,
+      "normalized_sha256": "fe8a3d69620c00117a6ae078ca52529873df43e451fd1987d13f22734aff05a1"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -131,9 +131,9 @@
     },
     "docs/refactoring-plan.md": {
       "role": "index",
-      "sha256": "14cbfeaa44f079ab1a5f44eaefc7f459295f037f856d38487cf7fc039f0afc7a",
-      "size": 92731,
-      "normalized_sha256": "14cbfeaa44f079ab1a5f44eaefc7f459295f037f856d38487cf7fc039f0afc7a"
+      "sha256": "8f827db6369b4ed5df6a120fa2a74769d01849a9961263a5de9548c77e2a9009",
+      "size": 94858,
+      "normalized_sha256": "8f827db6369b4ed5df6a120fa2a74769d01849a9961263a5de9548c77e2a9009"
     },
     "docs/release-versioning.md": {
       "role": "index",
@@ -738,9 +738,9 @@
     },
     "src-tauri/src/telegram.rs": {
       "role": "index",
-      "sha256": "5567b6d3a2ba55b12380f50d0452498df781c3b7ff04fadf3a875323172cb1a0",
-      "size": 80310,
-      "normalized_sha256": "5567b6d3a2ba55b12380f50d0452498df781c3b7ff04fadf3a875323172cb1a0"
+      "sha256": "e81e56f06ad6865d0f79f5cca14ac869ed8d4ff450b29fd373a505180f0b176c",
+      "size": 60004,
+      "normalized_sha256": "e81e56f06ad6865d0f79f5cca14ac869ed8d4ff450b29fd373a505180f0b176c"
     },
     "src-tauri/src/telegram/assets.rs": {
       "role": "index",
@@ -754,17 +754,29 @@
       "size": 59676,
       "normalized_sha256": "da8640b27e3317e2041ce497008e3c288125e25ca43e04e3701b063793083aa6"
     },
+    "src-tauri/src/telegram/performance.rs": {
+      "role": "index",
+      "sha256": "5d68c4104cec0d37db5c4c4f724f5a1dc7ad1e27f34b2f8fef2c38db4c9de6df",
+      "size": 20116,
+      "normalized_sha256": "5d68c4104cec0d37db5c4c4f724f5a1dc7ad1e27f34b2f8fef2c38db4c9de6df"
+    },
     "src-tauri/src/telegram/runtime_log.rs": {
       "role": "index",
-      "sha256": "f3118c038ee86ad5bd711426c38b3a5bd842def373c49f7cfe9f48e73386765b",
-      "size": 14718,
-      "normalized_sha256": "f3118c038ee86ad5bd711426c38b3a5bd842def373c49f7cfe9f48e73386765b"
+      "sha256": "b948062f004e2390ef38d7a3454cb0492982c1671a2353b728abc1e2938e31b1",
+      "size": 16933,
+      "normalized_sha256": "b948062f004e2390ef38d7a3454cb0492982c1671a2353b728abc1e2938e31b1"
     },
     "src-tauri/src/telegram/security.rs": {
       "role": "index",
-      "sha256": "e50ee6917541e0b1aefdc4e3577a1e1991c68220e2fd3738bfc33b3f4d6e1f9d",
-      "size": 128561,
-      "normalized_sha256": "e50ee6917541e0b1aefdc4e3577a1e1991c68220e2fd3738bfc33b3f4d6e1f9d"
+      "sha256": "4ccb6cf59a73d2111927c5af8e33550cff5c9a208525193fcabd8d78fc767028",
+      "size": 130408,
+      "normalized_sha256": "4ccb6cf59a73d2111927c5af8e33550cff5c9a208525193fcabd8d78fc767028"
+    },
+    "src-tauri/src/telegram/security/message.rs": {
+      "role": "index",
+      "sha256": "0b87613b3e2c38f33dbdd5b78702633b479b6857f53b3bce8efcba53c7c101c5",
+      "size": 1290,
+      "normalized_sha256": "0b87613b3e2c38f33dbdd5b78702633b479b6857f53b3bce8efcba53c7c101c5"
     },
     "src-tauri/src/telegram/stream_scheduler.rs": {
       "role": "index",
