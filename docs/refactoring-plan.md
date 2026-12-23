@@ -4,7 +4,7 @@
 
 优先降低一次业务变更需要理解和修改的模块数量。保留 React、Zustand、Tauri、TDLib 和现有多窗口架构，逐个划清业务规则、状态写入和资源释放的责任。以行为回归、依赖范围和真实交互成本衡量收益。
 
-**C1 消息重试已完成本轮核对。** `retryMessage` 现在只使用调用方明确的聊天，普通消息不再按消息 ID 扫描其他聊天。发件箱重试和 TDLib 原生重试分开处理，保存失败只回滚当前仍归属本次操作的队列，账号切换后的迟到结果不会写入新账号。下一步继续核对其余业务动作的账号归属，再按历史、读取、媒体与发送逐域交接清理职责。保留 C3 的快照调度和 C5 的发送确认专项验收。
+**C1 已完成历史分页和本地已读计数的清理交接。** 连接替换时清空旧聊天、话题和计数任务，保留按账号持久化的阅读游标。同账号恢复时，等传输层重置同步状态后再重新计数。下一步核对主 Store 的已读请求链、延迟已读和提醒确认，再继续媒体与发送的清理交接。
 
 ## 1. 起点与成果指标
 
@@ -115,7 +115,8 @@ A2 登记的 7 条例外已在 B3 全部移除，包括发送者名称 1 条、�
   - [x] 编辑、单条及批量删除绑定发起时的工作区与目标聊天。区分在线消息、本地保留副本和发件箱条目，覆盖权限变化、切换失败、连接替换、共享媒体和取消上传。
   - [x] 消息重试绑定发起时的账号和聊天。普通消息只接受当前目标聊天内的失败消息，不再跨聊天按同一消息 ID 回退。发件箱重试独立于 TDLib `resendMessages`，发送中的条目不重复排队，队列持久化失败只回滚仍属于当前账号的更新，账号切换后的迟到确认和错误均被丢弃。
   - [x] 历史分页在聊天淘汰、账号清空和连接重建时收束首屏等待与聊天级重试。已失效的请求仍可自然返回，但不再阻塞调用方或占用新的历史作用域。
-  - [ ] 核对其余业务动作的账号归属，再分域处理历史、读取、媒体与发送的清理交接。保留 C3 的快照调度和 C5 的发送确认专项验收。
+  - [x] 将本地已读计数的排队、并发和取消交给[计数队列](../src/telegram/localReadRecountQueue.ts)。覆盖连接替换、启动失败、切换账号、重连、唤醒、群组迁移和旧分页迟到。
+  - [ ] 核对主 Store 的已读请求链、延迟已读和提醒确认，以及其余业务动作的账号归属。继续交接媒体与发送的清理职责。保留 C3 的快照调度和 C5 的发送确认专项验收。
 - [ ] **C2　统一身份构造。** 对普通聊天、话题、讨论线程分别定义目标及键转换。复用已验证的键格式，覆盖跨聊天同消息 ID、跨账号同聊天 ID、话题草稿和讨论组回复。持久化键需与旧数据往返兼容。
 - [ ] **C3　先提取独立规则。** 分别迁移聊天列表排序与确认、消息权限缓存、快照写入调度。每次只转移一个写入或清理责任。根 Store 保留动作入口、跨域编排和状态提交。
 - [ ] **C4　统一消息变更路径。** 复用 [消息归并](../src/store/telegramStore.messages.ts)、[历史窗口](../src/store/conversationHistory.ts) 和 [文件索引](../src/store/messageFileIndex.ts)。仅向订阅者发布已提交的结果。区分替换、淘汰、删除、恢复和本地保留，验证消息、文件索引、共享媒体同步一致。
@@ -145,7 +146,8 @@ A2 登记的 7 条例外已在 B3 全部移除，包括发送者名称 1 条、�
 | Store 与 Transport 的单条和批量删除 | 单条复用批量入口。检查整批权限后逐条重验修订。切换或退出开始后停止后续请求，失败也不恢复。原生确认和失败只修改原连接的删除记录。共享媒体可在历史窗口外核对，权限结果不插入时间线 | 保留请求，逐条提交已确认的删除，失败项保留。同步删除事件已开始退场时不重复发布 |
 | 本地副本与[发件箱](../src/store/telegramStore.outboxController.ts) | 两类都只允许本地移除。保留副本立即移除。发件箱删除与取消排队上传共用持久化和附件清理，核对原条目、账号及工作区。保存失败只回滚仍由本次操作持有的队列 | 不向 TDLib 请求本地条目的权限或删除。已开始发送的队列项不再作为待发条目移除 |
 | Transport 的创建步骤和[聊天头像选择](../src/telegram/tdRequestBroker.ts) | 连接替换后终止后续请求与缓存提交。请求代理在原生对话框仍打开时即可拒绝等待。[原生端](../src-tauri/src/telegram.rs)在发送锁内核对打开选择框时的客户端，拒绝已关闭、关闭中或被替换的客户端 | 同步重置允许原请求继续，不能重发创建请求。丢弃结果不撤销服务端已接受的操作 |
-| [本地已读包装器](../src/telegram/localReadTransport.ts)的偏好订阅、计数队列及定时器 | `stopConnection` 在替换、失败或断开时退订并使在途读取失效，切换时加载目标账号记录。设置窗口不订阅 | 保留本地记录，重新上线继续核对计数 |
+| [本地已读包装器](../src/telegram/localReadTransport.ts)的偏好订阅与原始聊天、话题数据 | 连接替换、启动失败、断开或成功选择账号时，`stopConnection` 退订、清空原始数据与已发布计数，并使在途读取失效。账号切换按目标身份加载本地记录。设置窗口不订阅、不计数 | 保留订阅、原始数据和本地阅读游标。群组迁移时移除旧聊天与话题，按目标聊天重新核对计数 |
+| [本地已读计数队列](../src/telegram/localReadRecountQueue.ts)的定时器、等待和在途分页 | 普通更新合并同一聊天的请求。聊天迁移释放原聊天的名额，离线、同步重置和连接结束释放整批任务。取消信号结束页间等待。已发出的请求可以返回，不能继续翻页、提交部分结果或释放后继任务的名额 | 重新上线和唤醒经 `resetSyncState` 重置底层分页，再核对当前连接已收到且有本地记录的聊天。每轮最多并行两个聊天 |
 | Transport 建立的 [更新流](../src/telegram/tdUpdateStream.ts)、桥接监听、前台恢复监视 | `resetSessionState` 释放原连接持有的资源。迟到注册立即退订。流自行关闭对应租约和轮询。仅主窗口安装恢复监视和发起原生关闭，下一次启动等待关闭结束 | 保留流、确认序号和监听，沿用状态防抖与恢复信号合并 |
 | [请求代理](../src/telegram/tdRequestBroker.ts)的响应、超时及文件选择回调，Transport 的启动重试和连接防抖 | 回包或超时结束单项等待。桥接错误或会话重置拒绝待处理请求。Transport 清除重试与防抖计时器 | 保留会话请求。同步查询另查同步代际，发送结果未知时禁止自动重放 |
 | Store 和 Transport 的列表、话题、历史分页与重试 | Store 清除同步重试、论坛定时器和控制器请求，[历史控制器](../src/store/conversationHistory.ts)清空阅读范围。传输重置同步游标及在途页，会话重置另清列表计数、原始消息与删除记录 | 废弃旧页，保留已展示消息、阅读窗口与列表加载规模。刷新头页，向旧方向补页由阅读输入驱动 |
@@ -217,8 +219,7 @@ npm test -- src/telegram/historyWindows.transport.test.ts src/telegram/tauriForu
 | C 账号、历史、发送 | `npm test`，`npm run test:e2e -- accounts.e2e.ts recovery.e2e.ts history-gap.e2e.ts history-retention.e2e.ts forum-topics.e2e.ts` | 对照第 2 节检查身份、顺序与持久化 |
 | C1 原始消息与机器人按钮 | `npm test -- telegramStore.test.ts telegramStore.recovery.test.ts tauriTransport.test.ts tauriTransport.session.test.ts localReadHistory.test.ts channelDiscussion.test.ts clipboard.test.ts externalLinks.test.ts`，`npm run test:e2e -- accounts.e2e.ts recovery.e2e.ts settings.e2e.ts:598 chat-management.e2e.ts:262 chat-management.e2e.ts:328 channel-discussion.e2e.ts:451 message-lifecycle.e2e.ts` | 检查原生请求返回后更换连接、快照保存失败、同账号网络恢复、删除与同步订阅触发切换。验证两种复制入口、离开聊天、回调链接及同 ID 讨论区路由 |
 | C1 消息编辑与删除 | `npm test -- telegramStore.test.ts telegramStore.recovery.test.ts telegramStore.sendRecovery.test.ts tauriTransport.test.ts tauriTransport.session.test.ts mockTransport.contract.test.ts channelDiscussion.test.ts messageActionPermissions.test.ts telegramStore.retained.test.ts telegramStore.integrity.test.ts tauriTransport.integrity.test.ts telegramStore.batchDelete.test.ts messagePermissions.test.ts tauriTransport.mentions.test.ts sharedMediaIndex.test.ts telegramStore.outboxController.test.ts`，`npm run test:e2e -- accounts.e2e.ts recovery.e2e.ts message-actions.e2e.ts:6 message-actions.e2e.ts:408 channel-discussion.e2e.ts:451 message-multiselect.e2e.ts composer-context.e2e.ts media-files.e2e.ts:204 search-profile.e2e.ts:361 message-removal.e2e.ts` | 检查切换、退出及失败、重连、错目标回包、批量权限变化和本地移除。55 项基线使用同一浏览器命令去掉最后两个文件参数 |
-| C1 消息重试 | `6137c36` | 新增重试归属单测 4 项，覆盖跨聊天同 ID、发件箱保存失败回滚、发送中条目防重复排队，以及账号切换后 TDLib 重试迟到的成功和错误。`npm run check` 通过，脚本 6 项、前端 2,206 项、Rust 195 项通过。 | 未跑全量 E2E、真实账号、WebView2 和升级验收。下一步核对 C1 其余业务动作 |
-| C1 历史分页清理 | `158eaae` | `ConversationHistory` 在 `clear`、`discard` 和 `invalidate` 时收束未完成的空首屏等待，并按聊天清理同步重试。新增 2 项历史生命周期测试和 1 项重试队列测试。定向回归 52 项通过，相关 Store/Transport 回归 355 项通过，`npm run build` 通过。 | 未跑全量 E2E、真实账号、WebView2 和升级验收。下一步继续核对 C1 读取、媒体与发送清理交接 |
+| C1 本地已读计数清理 | `npm test -- localReadTransport.test.ts localReadBridge.test.ts localReadHistory.test.ts telegramStore.forumRead.test.ts telegramStore.recovery.test.ts tauriTransport.session.test.ts localReadRecountQueue.test.ts`，`npm run test:e2e -- local-read-state.e2e.ts accounts.e2e.ts recovery.e2e.ts forum-topics.e2e.ts:346` | 核对旧连接数据、分页和定时器释放，重连后按原游标重新计数，群组迁移只查询目标聊天。验证论坛计数收敛、账号切换和唤醒 |
 | D 消息与样式 | `npm run test:e2e -- message-actions.e2e.ts channel-discussion.e2e.ts focus.e2e.ts`，`npm run theme:check`，`npm run motion:check`，`npm run test:e2e:visual` | 检查不同主题、窗口尺寸、讨论组目标和焦点 |
 | D4 视口 | `npm run test:e2e -- history-reading-stability.e2e.ts history-scroll.e2e.ts conversation-navigation.e2e.ts`，`npm run test:e2e:performance`，`npm run test:performance:switch` | 比较锚点偏移、输入延迟和切换耗时。生产构建的[冷会话测试](../tests/e2e/session-switch-performance.e2e.ts)需额外设置 `NOTGRAM_SWITCH_COLD_TEST=1` |
 | 跨层或原生变更 | `npm run check`，按影响执行[原生冒烟](native-smoke.md)中的 Clean 与 Existing 场景 | `check` 仅检查 E2E 类型。真实 TDLib、WebView2、文件与窗口行为需原生证据 |
@@ -246,6 +247,9 @@ npm test -- src/telegram/historyWindows.transport.test.ts src/telegram/tauriForu
 | C1 表情回应与投票 | `1dc3d15` → `dead24d`、`a0573c3`、`8edc80f`，测试修正 `3334eec` | 上表 8 个文件由 453 项增至 472 项，全部通过。原生传输的 3 项测试迁至公开接口，私有字段转换由 120 处降至 117 处。Mock E2E 从 27/28 到 28/28，最终复跑全过。`npm run check` 通过，脚本 6 项、前端 2,157 项、Rust 195 项通过 | 原生恢复仍忽略 1 项，保留大分块和链接器提示。使用模拟 IPC，未跑全量 E2E、真实账号、WebView2 和升级验收。下一步核对原始消息读取与机器人按钮回调 |
 | C1 原始消息与机器人按钮 | `f50f68d` → `ebe367d`、`74cb86e`、`f75e3ca`、`2c4403d` | 上表 9 个文件从 442 项增至 460 项，全数通过。Mock E2E 从 27/27 增至 32/32。`npm run check` 通过，脚本 6 项、前端 2,175 项、Rust 195 项通过 | 原生恢复仍忽略 1 项，保留大分块和链接器提示。使用模拟 IPC，未跑全量 E2E、真实账号、WebView2 和升级验收。下一步核对消息编辑与删除 |
 | C1 消息编辑与删除 | `5b7eea1` → `344bf2b`、`f99ea95` | 16 个文件 591 项单测通过。两项传输测试迁至公开接口，私有字段转换由 117 处降至 115 处。`npm run check` 通过，脚本 6 项、前端 2,202 项、Rust 195 项通过。Mock E2E 基线与最终复跑均为 55/55，扩大回归首轮 67/70，失败项复跑 2/3 通过。 | 原生恢复仍忽略 1 项，保留大分块和链接器提示。原生桥接使用模拟 IPC，未跑全量 E2E、真实账号、WebView2 和升级验收。下一步继续 C1 消息重试 |
+| C1 消息重试 | `6137c36` | 新增重试归属单测 4 项，覆盖跨聊天同 ID、发件箱保存失败回滚、发送中条目防重复排队，以及账号切换后 TDLib 重试迟到的成功和错误。`npm run check` 通过，脚本 6 项、前端 2,206 项、Rust 195 项通过。 | 未跑全量 E2E、真实账号、WebView2 和升级验收。下一步核对 C1 其余业务动作 |
+| C1 历史分页清理 | `158eaae` | `ConversationHistory` 在 `clear`、`discard` 和 `invalidate` 时收束未完成的空首屏等待，并按聊天清理同步重试。新增 2 项历史生命周期测试和 1 项重试队列测试。定向回归 52 项通过，相关 Store/Transport 回归 355 项通过，`npm run build` 通过。 | 未跑全量 E2E、真实账号、WebView2 和升级验收。下一步继续核对 C1 读取、媒体与发送清理交接 |
+| C1 本地已读计数清理 | `b15165e` → `1b06c18` | 新增 12 项测试。定向单测由 237 项增至 249 项，全部通过。Mock E2E 改动前后均为 30/30。`npm run check` 通过，脚本 6 项、前端 2,221 项、Rust 195 项通过 | 原生恢复测试仍按配置忽略 1 项，保留大分块及链接器提示。未跑全量 E2E、真实账号、WebView2 和升级验收。下一步核对主 Store 的已读请求与提醒确认 |
 
 C1 编辑与删除扩大回归时，论坛阅读恢复和托盘积压回放分别遇到页面上下文销毁、无活动会话，单独复跑均通过。`message-removal.e2e.ts:80` 的相册用例在当前代码和 `5b7eea1` 均出现下方消息短暂位移。基线连续 3 次复现约 12 px 位移，超过 1 px 上限。保留断言，待 D4 复核视口与退场动画。可用 `node node_modules/playwright/cli.js test message-removal.e2e.ts --grep "smoothly drops upper messages .album." --repeat-each=3` 复验。
 
