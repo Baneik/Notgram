@@ -69,6 +69,38 @@ async function enterSelection(scope: Locator) {
   await settle(scope);
 }
 
+test("album menus require all forwarding permissions and release pending lookups on close", async ({ page }) => {
+  const { album } = await prepare(page, 1366, false, false, true);
+  await page.evaluate(async path => {
+    const { telegramStore } = await import(path) as typeof import("../../src/store/telegramStore");
+    const state = telegramStore.getState();
+    const group = state.messages.get("chat-product")!;
+    const memberId = "album-selection-2";
+    const pending = { requested: false, aborted: false };
+    Object.assign(window, { pending });
+    telegramStore.setState({
+      messages: new Map(state.messages).set("chat-product", group.map(message =>
+        message.id === memberId ? { ...message, permissions: undefined } : message)),
+      loadMessageProperties: async (chatId, id, force, signal) => {
+        if (id !== memberId) return state.loadMessageProperties(chatId, id, force, signal);
+        pending.requested = true;
+        return new Promise(resolve => signal?.addEventListener("abort", () => {
+          pending.aborted = true;
+          resolve(undefined);
+        }, { once: true }));
+      },
+    });
+  }, "/src/store/telegramStore.ts");
+  await album.locator('[data-message-id="album-selection-1"] .message-bubble-shell').click({ button: "right" });
+  const menu = page.getByRole("menu", { name: "消息操作", exact: true });
+  await expect(menu.getByRole("menuitem", { name: "复制图片" })).toBeEnabled();
+  const pending = () => page.evaluate(() => (window as Window & { pending?: { requested: boolean; aborted: boolean } }).pending);
+  await expect.poll(pending).toEqual({ requested: true, aborted: false });
+  await expect(menu.getByRole("menuitem", { name: "转发", exact: true })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect.poll(pending).toEqual({ requested: true, aborted: true });
+});
+
 test("discussion photos separate image copying from the album caption", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.goto("/");

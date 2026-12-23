@@ -25,12 +25,9 @@ import {
   ArrowDown,
   ArrowUpRight,
   AtSign,
-  Check,
   ChevronRight,
   Heart,
   ChevronLeft,
-  Copy,
-  Forward,
   MoreVertical,
   LoaderCircle,
   Pin,
@@ -73,7 +70,7 @@ import {
   type MessageConversationScrollRequest,
 } from "../hooks/useConversationScroll";
 import { useMessageDragSelection } from "../hooks/useMessageDragSelection";
-import { MessageSelectionDeleteAction } from "./MessageSelectionDeleteAction";
+import { MessageSelectionBar } from "./MessageSelectionBar";
 import { useMessageForwarding } from "../hooks/useMessageForwarding";
 import { useConversationActivityTracker } from "../hooks/useConversationActivityTracker";
 import { ConversationViewportBoundary } from "./ConversationViewportBoundary";
@@ -134,10 +131,7 @@ import { motionLifecycleTiming } from "../utils/motionTokens";
 import { recentMentionUserIdsFor } from "../utils/mentionSuggestions";
 import { ForumTopicStrip } from "./ForumTopicStrip";
 import { FORUM_ALL_TOPIC_ID } from "../telegram/types";
-import { copyMessageContent, writeClipboardText, type MessageCopyKind } from "../utils/clipboard";
-import { messageCanBeSaved } from "../telegram/messageLifecycle";
 import { senderChatId, senderNameForMessage } from "../telegram/messageSender";
-import { formatSelectedMessages } from "../utils/messageClipboard";
 import {
   clampSelectionToMessageText,
   messageTextSurfaceAtPointer,
@@ -169,7 +163,7 @@ import {
   type ComposerTextInsertion,
 } from "../utils/composerInsertion";
 import { layoutMediaAlbum } from "../utils/mediaAlbumLayout";
-import { mediaAlbumCaptionMessage, mediaAlbumMessagesFor } from "../utils/mediaAlbums";
+import { mediaAlbumCaptionMessage } from "../utils/mediaAlbums";
 import { messageHasUnreadLocalBlockedReaction, messageHasVisibleUnreadReaction, visibleMessageReactions } from "../utils/localBlockedReactions";
 import { isEditableMessageContent, messageContentText } from "../telegram/messageContent";
 import { MessageRichText } from "./MessageRichText";
@@ -740,9 +734,6 @@ export function Conversation({
   const selectionMessageRef = useRef<HTMLElement | null>(null);
   const selectionPointerRef = useRef<SelectionPointerPosition | undefined>(undefined);
   const selectionClampActiveRef = useRef(false);
-  const selectionCopyResetTimerRef = useRef<ReturnType<typeof globalThis.setTimeout> | undefined>(undefined);
-  const [selectionCopying, setSelectionCopying] = useState(false);
-  const [selectionCopied, setSelectionCopied] = useState(false);
   const selectedReplyQuoteSnapshotRef = useRef<{
     messageId: string;
     quote: MessageReplyQuote;
@@ -753,12 +744,6 @@ export function Conversation({
   const performanceTraceId = chat && scrollRequest?.chatId === chat.id
     ? scrollRequest.performanceTraceId
     : undefined;
-
-  useEffect(() => () => {
-    if (selectionCopyResetTimerRef.current !== undefined) {
-      globalThis.clearTimeout(selectionCopyResetTimerRef.current);
-    }
-  }, []);
 
   const displayMessages = useMemo(
     () => chat?.kind === "saved"
@@ -1146,14 +1131,6 @@ export function Conversation({
     selectedIds: selectedMessageIds,
     loadingIds: selectionLoadingIds,
     selectionMode,
-    dialogOpen: forwardDialogOpen,
-    forwardMessageIds,
-    initialTargetId: initialForwardTargetId,
-    query: forwardQuery,
-    pending: forwardPending,
-    pendingTargetId: forwardPendingTargetId,
-    filteredTargets: filteredForwardTargets,
-    clearSelection,
   } = forwarding;
   const pinnedBannerVisible = !pinnedViewOpen && !selectionMode &&
     (chat?.kind === "group" || chat?.kind === "channel") &&
@@ -1563,31 +1540,7 @@ export function Conversation({
     mobileViewHidden,
     pinnedViewOpen,
   ]);
-  const actionMessage = actionMenu
-    ? messagesById.get(actionMenu.messageId)
-    : undefined;
-  // The server-side message is gone by definition, so operation permissions
-  // cannot be loaded for an archived copy. Keep the safe local actions
-  // available and let forwarding/replying use their local fallbacks.
-  const actionMessageForMenu = actionMessage?.isLocallyDeleted
-    ? {
-        ...actionMessage,
-        permissions: {
-          canReply: true,
-          canEdit: false,
-          canDeleteOnlyForSelf: true,
-          canDeleteForAllUsers: false,
-          canForward: true,
-        },
-      }
-    : actionMessage;
-  const actionAlbumMessageIds = actionMessage
-    ? mediaAlbumMessagesFor(renderedMessages, actionMessage).map((message) => message.id)
-    : [];
-  const actionCaptionMessage = actionMessage
-    ? mediaAlbumCaptionMessage(mediaAlbumMessagesFor(renderedMessages, actionMessage))
-    : undefined;
-  const actionCopyText = actionCaptionMessage && messageCanBeSaved(actionCaptionMessage) ? actionCaptionMessage.content.caption : undefined;
+  const actionMessageForMenu = actionMenu ? messagesById.get(actionMenu.messageId) : undefined;
   const positioningFeedbackVisible = useStableVisibility(
     !pinnedViewOpen && positioning && hideUnpositionedEntry,
     { minimumVisible: 0 },
@@ -2073,52 +2026,6 @@ export function Conversation({
     });
   }, [activeAccountId]);
 
-  const copyMessage = async (message: Message, kind: MessageCopyKind) => {
-    try {
-      await copyMessageContent(message, kind, kind === "text" ? actionCopyText : undefined);
-      closeActionMenu(false);
-    } catch {
-      // Keep the menu open so the user can retry or download an unavailable image.
-    }
-  };
-
-  const copySelectedMessages = useCallback(async () => {
-    if (!chat || !forwarding.canCopySelection || selectionCopying) return;
-    const ordered = renderedMessages.filter((message) => selectedMessageIds.has(message.id));
-    if (ordered.length === 0) return;
-    setSelectionCopying(true);
-    try {
-      const text = formatSelectedMessages(ordered, users, chat, forwardTargetsById, messagesById);
-      await writeClipboardText(text);
-      setSelectionCopied(true);
-      if (selectionCopyResetTimerRef.current !== undefined) {
-        globalThis.clearTimeout(selectionCopyResetTimerRef.current);
-      }
-      selectionCopyResetTimerRef.current = globalThis.setTimeout(() => {
-        selectionCopyResetTimerRef.current = undefined;
-        setSelectionCopied(false);
-      }, 1600);
-      clearSelection();
-    } catch {
-      setSelectionCopied(false);
-    } finally {
-      setSelectionCopying(false);
-    }
-  }, [chat, clearSelection, forwardTargetsById, forwarding.canCopySelection, messagesById, renderedMessages, selectedMessageIds, selectionCopying, users]);
-
-  useEffect(() => {
-    if (!selectionMode) return;
-    const onCopyShortcut = (event: KeyboardEvent) => {
-      if (event.key.toLocaleLowerCase() !== "c" || !(event.ctrlKey || event.metaKey) || event.altKey) return;
-      if (selectedMessageIds.size === 0) return;
-      event.preventDefault();
-      event.stopPropagation();
-      void copySelectedMessages();
-    };
-    document.addEventListener("keydown", onCopyShortcut, true);
-    return () => document.removeEventListener("keydown", onCopyShortcut, true);
-  }, [copySelectedMessages, selectedMessageIds.size, selectionMode]);
-
   const cancelEditing = () => {
     setEditingMessage(undefined);
   };
@@ -2238,17 +2145,6 @@ export function Conversation({
     setAutoDeletePending(false);
     if (succeeded) setAutoDeleteDialogOpen(false);
   };
-
-  const openForwardDialog = (messageIds: Iterable<string>) => {
-    if (editingMessage) {
-      setEditingMessage(undefined);
-    }
-    setActionMenu(undefined);
-    forwarding.openDialogForMessages(messageIds);
-  };
-
-  const toggleMessageSelection = forwarding.toggleSelection;
-  const confirmForward = forwarding.confirm;
 
   return (
     <section
@@ -2721,7 +2617,7 @@ export function Conversation({
                         selectionPending={selectionPending}
                         joinsSelectionBefore={joinsSelectionBefore}
                         selectionLimitReached={selectedMessageIds.size >= 100}
-                        onToggleSelection={toggleMessageSelection}
+                        onToggleSelection={forwarding.toggleSelection}
                         onOpenActions={openActionMenu}
                         onLoadRawMessage={onLoadRawMessage}
                         onDownload={onDownloadFile}
@@ -3059,12 +2955,10 @@ export function Conversation({
           keyboardNavigation={actionMenu.keyboardNavigation}
           onReply={() => startReply(actionMessageForMenu, actionMenu.replyQuote)}
           onEdit={() => startEditing(actionMessageForMenu)}
-          onForward={() => openForwardDialog(actionAlbumMessageIds.length > 1 ? actionAlbumMessageIds : [actionMessageForMenu.id])}
+          messages={renderedMessages}
+          forwarding={forwarding}
           forwardTargets={actionForwardTargets}
-          onQuickForward={(target) => {
-            closeActionMenu(false);
-            void forwarding.quickForward(actionAlbumMessageIds.length > 1 ? actionAlbumMessageIds : [actionMessageForMenu.id], target);
-          }}
+          onBeforeForward={() => setEditingMessage(undefined)}
           onRepeat={chat.kind === "group" && topic?.isClosed !== true && !actionMessageForMenu.outgoing
             ? () => void repeatMessage(actionMessageForMenu)
             : undefined}
@@ -3100,8 +2994,6 @@ export function Conversation({
                 );
               }
             : undefined}
-          copyText={actionCopyText}
-          onCopy={kind => void copyMessage(actionMessageForMenu, kind)}
           onLoadRawMessage={onLoadRawMessage}
           onReport={!actionMessageForMenu.isLocallyDeleted
             ? () => { setReportTarget(actionMessageForMenu); setActionMenu(undefined); }
@@ -3143,38 +3035,15 @@ export function Conversation({
       </MotionPresence>
 
       {pinnedViewOpen ? null : selectionMode ? (
-        <div className="message-selection-bar" role="toolbar" aria-label={translate("消息选择操作")}>
-          <span>{selectedMessageIds.size > 0 ? translate("复制、转发或删除所选消息") : translate("点击或拖动选择消息")}</span>
-          <div className="message-selection-actions">
-            <button
-              className={`icon-button ${selectionCopied ? "is-confirmed" : ""}`}
-              type="button"
-              aria-label={translate("复制已选消息")}
-              title={selectionCopied ? translate("已复制") : translate("复制文本")}
-              disabled={!forwarding.canCopySelection || selectionCopying}
-              onClick={() => void copySelectedMessages()}
-            >
-              {selectionCopied ? <Check size={18} strokeWidth={2.2} /> : <Copy size={18} strokeWidth={1.9} />}
-            </button>
-            <button
-              className="icon-button"
-              type="button"
-              aria-label={translate("转发已选消息")}
-              title={translate("转发")}
-              disabled={!forwarding.canForwardSelection}
-              onClick={forwarding.openSelectedDialog}
-            >
-              <Forward size={19} strokeWidth={1.9} />
-            </button>
-            <MessageSelectionDeleteAction
-              key={conversationIdentity}
-              messages={forwarding.selectedMessages}
-              permissionsLoading={selectionLoadingIds.size > 0}
-              onRetryPermissions={forwarding.retrySelectionPermissions}
-              onDelete={onDeleteMessages}
-            />
-          </div>
-        </div>
+        <MessageSelectionBar
+          key={conversationIdentity}
+          forwarding={forwarding}
+          chat={chat}
+          users={users}
+          chats={forwardTargetsById}
+          messagesById={messagesById}
+          onDelete={onDeleteMessages}
+        />
       ) : needsMembershipBar(chat) ? <ChatMembershipBar chat={chat} /> : botStartPending ? (
         <div className="bot-start-bar">
           <button
@@ -3271,22 +3140,12 @@ export function Conversation({
         /> : null}
       </MotionPresence>
 
-      <MotionPresence present={Boolean(forwardDialogOpen && forwardMessageIds.length > 0)}>
-        {forwardDialogOpen && forwardMessageIds.length > 0 ? <ForwardMessagesDialog
-          selectedCount={forwardMessageIds.length}
-          targets={filteredForwardTargets}
-          topicsByChat={forumTopics}
-          currentChatId={chat.id}
-          initialTargetId={initialForwardTargetId}
-          query={forwardQuery}
-          pending={forwardPending}
-          pendingTargetId={forwardPendingTargetId}
-          onQueryChange={forwarding.setQuery}
-          onLoadTopics={onLoadForumTopics}
-          onConfirm={(targets, description) => void confirmForward(targets, description)}
-          onClose={forwarding.closeDialog}
-        /> : null}
-      </MotionPresence>
+      <ForwardMessagesDialog
+        forwarding={forwarding}
+        topicsByChat={forumTopics}
+        currentChatId={chat.id}
+        onLoadTopics={onLoadForumTopics}
+      />
     </section>
   );
 }

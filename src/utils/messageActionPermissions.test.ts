@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Message, MessagePermissions } from "../telegram/types";
-import { loadMessageActionPermissions } from "./messageActionPermissions";
+import { canForwardMessage, loadMessageActionPermissions, messageActionPermissions } from "./messageActionPermissions";
 
 const message = (id: string, editedAt?: string) => ({
   id,
@@ -20,6 +20,18 @@ const permissions: MessagePermissions = {
   canDeleteForAllUsers: true,
   canForward: true,
 };
+
+it("keeps retained actions local and rejects unresolved, denied or removing live messages", () => {
+  const live = message("p-1");
+  expect(canForwardMessage(live)).toBe(false);
+  expect(canForwardMessage({ ...live, permissions: { ...permissions, canForward: false } })).toBe(false);
+  expect(canForwardMessage({ ...live, permissions, isRemoving: true })).toBe(false);
+  const retained = { ...live, isLocallyDeleted: true };
+  expect(canForwardMessage(retained)).toBe(true);
+  expect(messageActionPermissions(retained)).toMatchObject({
+    canReply: true, canEdit: false, canDeleteOnlyForSelf: true, canDeleteForAllUsers: false,
+  });
+});
 
 describe("loadMessageActionPermissions", () => {
   it("does not retry or return a result after its menu closes", async () => {

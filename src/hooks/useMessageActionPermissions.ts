@@ -4,19 +4,55 @@ import type { TelegramState } from "../store/telegramStore.types";
 import { connectionPresentation } from "../telegram/connectionState";
 import type { Message } from "../telegram/types";
 import { loadMessageActionPermissions } from "../utils/messageActionPermissions";
-import { chatMessagePermissionRevision } from "../utils/messagePermissionRevision";
+import { chatMessagePermissionRevision, messagePermissionRevision } from "../utils/messagePermissionRevision";
 
 const PERMISSION_TIMEOUT_MS = 10_000;
 export type MessagePermissionStatus = "loading" | "ready" | "unavailable" | "retryable";
 
 // Owned by the mounted menu, so closing it cancels retries as well as UI writes.
-export function useMessageActionPermissions(message: Message, load: TelegramState["loadMessageProperties"]) {
+export function useMessageActionPermissions(
+  message: Message,
+  load: TelegramState["loadMessageProperties"],
+  album: readonly Message[],
+) {
   const accountId = useTelegramStore(state => state.activeAccountId);
   const operational = useTelegramStore(state => connectionPresentation(state.connectionStatus).operational);
   const { chatId, id: messageId, isLocallyDeleted } = message;
   const chatRevision = useTelegramStore(state => chatMessagePermissionRevision(state.chats.get(chatId)));
   const [phase, setPhase] = useState<MessagePermissionStatus>(message.permissions ? "ready" : "loading");
   const pendingRef = useRef<{ controller: AbortController; timer: ReturnType<typeof setTimeout> } | undefined>(undefined);
+
+  // A menu forwards the whole album. Query missing siblings once per revision,
+  // without restarting the other requests when the first result is published.
+  const albumRequests = useRef(new Map<string, AbortController>());
+  useEffect(() => {
+    const requests = albumRequests.current;
+    return () => {
+      requests.forEach(controller => controller.abort());
+      requests.clear();
+    };
+  }, [accountId, chatId, messageId, chatRevision, operational, load]);
+  useEffect(() => {
+    if (!operational) return;
+    const requests = albumRequests.current;
+    const missing = new Map(album
+      .filter(member => member.id !== messageId && !member.permissions && !member.isLocallyDeleted)
+      .map(member => [messagePermissionRevision(member), member]));
+    for (const [key, controller] of requests) {
+      if (missing.has(key)) continue;
+      controller.abort();
+      requests.delete(key);
+    }
+    for (const [key, member] of missing) {
+      if (requests.has(key)) continue;
+      const controller = new AbortController();
+      requests.set(key, controller);
+      queueMicrotask(() => {
+        if (controller.signal.aborted) return;
+        void load(member.chatId, member.id, false, controller.signal).catch(() => undefined);
+      });
+    }
+  }, [accountId, album, chatId, messageId, chatRevision, operational, load]);
 
   const request = useCallback((force = false) => {
     if (pendingRef.current || !operational || isLocallyDeleted) return;

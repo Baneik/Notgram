@@ -1,5 +1,7 @@
 import { currentLanguage, translate } from "../i18n";
 import { messageContentText } from "../telegram/messageContent";
+import { messageCanBeSaved } from "../telegram/messageLifecycle";
+import { replyTargetMessage } from "../telegram/messageReplyTarget";
 import type { Chat, Message, User } from "../telegram/types";
 
 const copyTimestamp = (date: Date) => new Intl.DateTimeFormat(currentLanguage(), {
@@ -26,32 +28,6 @@ const senderNameForCopy = (
   return chat.kind === "direct" ? chat.title : translate("Telegram 用户");
 };
 
-const replyAuthorForCopy = (
-  message: Message,
-  messagesById: ReadonlyMap<string, Message>,
-  users: ReadonlyMap<string, User>,
-  chat: Chat,
-  chats: ReadonlyMap<string, Chat>,
-) => {
-  if (!message.replyTo || message.replyTo.kind !== "message") return undefined;
-  const target = message.replyTo.messageId ? messagesById.get(message.replyTo.messageId) : undefined;
-  if (target) return senderNameForCopy(target, users, chat, chats);
-  if (message.replyTo.outgoing) return translate("你");
-  return undefined;
-};
-
-const quoteForCopy = (
-  message: Message,
-  messagesById: ReadonlyMap<string, Message>,
-) => {
-  if (!message.replyTo || message.replyTo.kind !== "message") return undefined;
-  const quoted = message.replyTo.quote?.trim() || (
-    message.replyTo.messageId ? messagesById.get(message.replyTo.messageId) : undefined
-  )?.content;
-  if (typeof quoted === "string") return quoted.trim() || undefined;
-  return quoted ? messageContentText(quoted).trim() || undefined : undefined;
-};
-
 const quoteLines = (text: string) => text.split(/\r?\n/).map((line) => `> ${line}`);
 
 /** Formats selected messages in a compact, readable transcript style. */
@@ -63,14 +39,20 @@ export const formatSelectedMessages = (
   messagesById: ReadonlyMap<string, Message> = new Map(messages.map((message) => [message.id, message])),
 ) => {
   return messages.map((message) => {
-    const replyAuthor = replyAuthorForCopy(message, messagesById, users, chat, chats);
+    const reply = message.replyTo?.kind === "message" ? message.replyTo : undefined;
+    const target = replyTargetMessage(message, messagesById);
+    const replyAuthor = target
+      ? senderNameForCopy(target, users, chat, chats)
+      : reply?.outgoing ? translate("你") : undefined;
     const prefix = translate("[{{value0}}] {{value1}}{{value2}}:", {
       value0: copyTimestamp(new Date(message.sentAt)),
       value1: senderNameForCopy(message, users, chat, chats),
       value2: replyAuthor ? translate(" 回复 {{value0}}", { value0: replyAuthor }) : "",
     });
     const lines = [prefix];
-    const quote = quoteForCopy(message, messagesById);
+    const quote = reply?.quote?.trim() || (target && messageCanBeSaved(target)
+      ? messageContentText(target.content).trim()
+      : undefined);
     if (quote) lines.push(...quoteLines(quote));
     const body = messageContentText(message.content).trim();
     if (body) {

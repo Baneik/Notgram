@@ -16,6 +16,21 @@ const textMessage = (id: string, text: string, sentAt = "2026-08-23T16:29:00+08:
 });
 
 describe("selected message clipboard formatting", () => {
+  it("resolves reply authors and fallback quotes within the referenced chat", () => {
+    const target = textMessage("same-id", "讨论里的同号消息");
+    const messages = new Map([[target.id, target]]);
+    const reply: Message = {
+      ...textMessage("reply", "回复内容"),
+      replyTo: { kind: "message", chatId: "channel", messageId: target.id },
+    };
+    const copy = () => formatSelectedMessages([reply], users, chat, new Map(), messages);
+    expect(copy()).toMatch(/Olivia:  回复内容$/);
+    reply.replyTo = { kind: "message", messageId: target.id };
+    expect(copy()).toContain("Olivia 回复 Olivia:\n> 讨论里的同号消息\n回复内容");
+    target.canSave = false;
+    expect(copy()).not.toContain("讨论里的同号消息");
+  });
+
   it("keeps a normal message body on the sender line", () => {
     expect(formatSelectedMessages([textMessage("m-1", "真好啊，外面根本没有雨")], users, chat))
       .toContain("Olivia:  真好啊，外面根本没有雨");

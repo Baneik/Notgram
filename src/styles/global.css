@@ -2481,9 +2481,6 @@ html.reduce-motion .audio-disc { animation: none; }
 .message-selection-actions .icon-button.is-danger { color: var(--color-status-danger); }
 .message-selection-actions .icon-button.is-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--color-status-danger) 12%, transparent); }
 .message-delete-count { margin-left: 8px; font-variant-numeric: tabular-nums; }
-.message-selection-actions .icon-button.is-confirmed {
-  color: var(--color-status-success); background: color-mix(in srgb, var(--color-status-success) 12%, transparent);
-}
 .chat-membership-bar {
   min-width: 0; height: 50px; min-height: 50px; display: flex; align-items: center; justify-content: center;
   color: var(--muted); background: var(--color-bg-surface); box-shadow: inset 0 1px var(--line); font-size: 13px;

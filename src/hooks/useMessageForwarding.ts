@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { addMessageSelectionGroups, isSelectableMessage, messageSelectionGroups, toggleMessageSelectionGroup } from "../utils/messageSelection";
 import { messageCanBeSaved } from "../telegram/messageLifecycle";
+import { canForwardMessage } from "../utils/messageActionPermissions";
 import type {
   Chat,
   ForwardMessagesResult,
@@ -88,16 +89,12 @@ export const useMessageForwarding = ({
     setTargetSnapshot(captureTargets());
     selectionPermissionRequestsRef.current.clear();
     return () => { operationGenerationRef.current += 1; };
-  }, [conversationIdentity ?? chatId]);
+  }, [conversationIdentity, chatId]);
 
   useEffect(() => {
     setSelectedIds((current) => {
       const available = new Set([...current].filter((messageId) => messagesById.has(messageId) && !messagesById.get(messageId)?.isRemoving));
       return available.size === current.size ? current : available;
-    });
-    setForwardMessageIds((current) => {
-      const available = current.filter((messageId) => messagesById.has(messageId));
-      return available.length === current.length ? current : available;
     });
   }, [messagesById]);
 
@@ -191,20 +188,26 @@ export const useMessageForwarding = ({
     setPermissionRetry(value => value + 1);
   }, []);
 
-  const selectedMessages = messages.filter(message => selectedIds.has(message.id));
-  const selectionReady = selectedMessages.length > 0 && selectedMessages.every(message =>
-    message.isLocallyDeleted || Boolean(message.permissions));
+  const selectedMessages = messages.filter(message => message.chatId === chatId && selectedIds.has(message.id));
+  const selectionReady = selectedMessages.length > 0 && selectedMessages.length === selectedIds.size &&
+    selectedMessages.every(message => !message.isRemoving && (message.isLocallyDeleted || message.permissions));
   const canCopySelection = selectionReady && selectedMessages.every(messageCanBeSaved);
-  const canForwardSelection = selectionReady && selectedMessages.every(message =>
-    message.isLocallyDeleted || message.permissions?.canForward === true);
+  const canForwardSelection = selectionReady && selectedMessages.every(canForwardMessage);
 
   const orderedMessageIds = useCallback((messageIds: Iterable<string>) => {
     const requested = new Set(messageIds);
-    return messages
-      .filter((message) => requested.has(message.id))
-      .map((message) => message.id)
-      .slice(0, 100);
-  }, [messages]);
+    if (requested.size > 100) return [];
+    const ordered = messages.filter(message => message.chatId === chatId && requested.has(message.id));
+    return ordered.length === requested.size && ordered.every(canForwardMessage)
+      ? ordered.map(message => message.id)
+      : [];
+  }, [chatId, messages]);
+
+  // Never silently shrink a confirmed batch or send it using stale permissions.
+  const dialogAllowed = forwardMessageIds.length > 0 && forwardMessageIds.every(id => {
+    const message = messagesById.get(id);
+    return message && message.chatId === chatId && canForwardMessage(message);
+  });
 
   const openDialogForMessages = useCallback((
     messageIds: Iterable<string>,
@@ -246,7 +249,7 @@ export const useMessageForwarding = ({
     selectedTargets: ForwardTargetSelection[],
     description: string,
   ) => {
-    if (!chatId || pending || forwardMessageIds.length === 0 || selectedTargets.length === 0) return;
+    if (!chatId || pending || !dialogAllowed || selectedTargets.length === 0) return;
     const generation = operationGenerationRef.current;
     setPending(true);
     const failedMessageIds = new Set<string>();
@@ -280,7 +283,7 @@ export const useMessageForwarding = ({
       return;
     }
     clearSelection();
-  }, [chatId, clearSelection, forwardMessageIds, onForwardMessages, pending, selectionActive]);
+  }, [chatId, clearSelection, dialogAllowed, forwardMessageIds, onForwardMessages, pending, selectionActive]);
 
   const closeDialog = useCallback(() => {
     if (pending) return;
@@ -289,6 +292,10 @@ export const useMessageForwarding = ({
     setInitialTargetId(undefined);
     setQuery("");
   }, [pending]);
+
+  useEffect(() => {
+    if (dialogOpen && !dialogAllowed) closeDialog();
+  }, [closeDialog, dialogAllowed, dialogOpen]);
 
   return {
     selectedIds,
@@ -319,3 +326,5 @@ export const useMessageForwarding = ({
     confirm,
   };
 };
+
+export type MessageForwarding = ReturnType<typeof useMessageForwarding>;

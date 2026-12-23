@@ -70,6 +70,121 @@ async function dragRows(page: Page, scope: Locator, from: string, to: string) {
   await page.mouse.up();
 }
 
+type ActionSurface = "conversation" | "discussion";
+type RecordedActions = { copied: string[]; forwarded: unknown[][] };
+
+const recordedActions = (page: Page) => page.evaluate(() =>
+  (window as Window & { recordedActions?: RecordedActions }).recordedActions!);
+
+async function prepareActions(page: Page, surface: ActionSurface) {
+  await page.setViewportSize({ width: 1366, height: 900 });
+  await page.goto("/");
+  const chatId = surface === "discussion" ? "chat-release" : "chat-product";
+  await page.locator(`.chat-list[data-active=true] [data-chat-id="${chatId}"]`).click();
+  await expect(page.locator(".conversation").getByRole("log")).toHaveAttribute("aria-busy", "false");
+  await page.evaluate(async ({ storePath, permissions, surface }) => {
+    const { telegramStore } = await import(storePath) as typeof import("../../src/store/telegramStore");
+    const state = telegramStore.getState();
+    const messages = new Map(state.messages);
+    // The first group message and the channel post intentionally share an ID.
+    const group = ["release-post-1", "second", "third"].map((id, index): Message => ({
+      id, chatId: "chat-product", senderId: "u-mia", outgoing: false, delivery: "read",
+      sentAt: new Date(1_786_000_000_000 + index * 1000).toISOString(),
+      content: { kind: "text", text: "操作样本 " + (index + 1) },
+      messageThreadId: surface === "discussion" ? "thread-root" : undefined,
+      permissions,
+    }));
+    messages.set("chat-product", group);
+    const root = { ...group[0], id: "thread-root", messageThreadId: undefined };
+    if (surface === "discussion") {
+      messages.set("chat-product", [root, ...group]);
+      messages.set("chat-release", messages.get("chat-release")!.map(message => message.id === group[0].id
+        ? { ...message, discussionThread: { chatId: root.chatId, messageId: root.id } }
+        : message));
+    }
+    const actions: RecordedActions = { copied: [], forwarded: [] };
+    Object.assign(window, { recordedActions: actions });
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: async (text: string) => { actions.copied.push(text); } },
+    });
+    telegramStore.setState({
+      messages,
+      loadMessageThreadHistory: async () => ({
+        chatId: root.chatId, messageId: root.id, messages: [root, ...group], hasMore: false,
+      }),
+      forwardMessages: async (...args) => {
+        actions.forwarded.push(args);
+        return { forwardedCount: args[1].length, failedMessageIds: [] };
+      },
+    });
+  }, { storePath, permissions: permissions(true, true), surface });
+  if (surface === "discussion") {
+    await page.locator('[data-message-id="release-post-1"] .channel-post-discussion').click();
+  }
+  const scope = page.locator(surface === "discussion" ? ".channel-discussion-panel" : ".conversation");
+  await expect(scope.locator('[data-message-id="third"]')).toBeVisible();
+  await settle(scope);
+  // Exclude the channel post, which shares the first comment's ID.
+  await dragRows(page, scope.locator(".message-group"), "second", "release-post-1");
+  await expect(scope.locator(".message-row.is-selected")).toHaveCount(2);
+  expect(await scope.locator(".message-row.is-selected").evaluateAll(rows =>
+    rows.map(row => row.getAttribute("data-message-id")))).toEqual(["release-post-1", "second"]);
+  return scope;
+}
+
+for (const surface of ["conversation", "discussion"] as const) {
+  test(`${surface} actions copy and forward the same ordered range in its own chat`, async ({ page }) => {
+    const scope = await prepareActions(page, surface);
+    const toolbar = scope.getByRole("toolbar", { name: "消息选择操作" });
+    await expect(toolbar.getByRole("button", { name: /复制.*选消息/ })).toBeEnabled();
+    await page.keyboard.press("Control+c");
+    await expect(toolbar).toHaveCount(0);
+    expect((await recordedActions(page)).copied).toEqual([
+      expect.stringMatching(/^\[.*?\] Mia Chen:  操作样本 1\n\[.*?\] Mia Chen:  操作样本 2$/),
+    ]);
+
+    await settle(scope);
+    await dragRows(page, scope.locator(".message-group"), "second", "release-post-1");
+    await toolbar.getByRole("button", { name: /转发.*选消息/ }).click();
+    const dialog = page.getByRole("dialog", { name: "转发 2 条消息" });
+    await dialog.locator(".forward-target-row").filter({ hasText: "Mia Chen" }).click();
+    const note = dialog.getByLabel("转发附言");
+    await note.fill("  请查收  ");
+    await note.selectText();
+    await page.keyboard.press("Control+c");
+    await dialog.locator(".forward-confirm-button").click();
+    await expect(dialog).toHaveCount(0);
+    await expect(toolbar).toHaveCount(0);
+    const actions = await recordedActions(page);
+    expect(actions.copied).toHaveLength(1);
+    expect(actions.forwarded).toEqual([["chat-product", ["release-post-1", "second"], "chat-mia", undefined, "请查收"]]);
+  });
+
+  test(`${surface} actions reject a range when one permission is revoked in the dialog`, async ({ page }) => {
+    const scope = await prepareActions(page, surface);
+    const toolbar = scope.getByRole("toolbar", { name: "消息选择操作" });
+    const forward = toolbar.getByRole("button", { name: /转发.*选消息/ });
+    await forward.click();
+    const dialog = page.getByRole("dialog", { name: "转发 2 条消息" });
+    await dialog.locator(".forward-target-row").filter({ hasText: "Mia Chen" }).click();
+    await page.evaluate(async path => {
+      const { telegramStore } = await import(path) as typeof import("../../src/store/telegramStore");
+      const messages = new Map(telegramStore.getState().messages);
+      messages.set("chat-product", messages.get("chat-product")!.map(message => message.id === "second"
+        ? { ...message, permissions: { ...message.permissions!, canSave: false, canForward: false } }
+        : message));
+      telegramStore.setState({ messages });
+    }, storePath);
+    await expect(dialog).toHaveCount(0);
+    await expect(forward).toBeDisabled();
+    await expect(toolbar.getByRole("button", { name: /复制.*选消息/ })).toBeDisabled();
+    await expect(toolbar.getByRole("button", { name: "删除已选消息" })).toBeEnabled();
+    await page.keyboard.press("Control+c");
+    await expect(scope.locator(".message-row.is-selected")).toHaveCount(2);
+    expect(await recordedActions(page)).toEqual({ copied: [], forwarded: [] });
+  });
+}
+
 for (const width of [1366, 390]) {
   test(`blank drag requires two messages, supports reverse/additional ranges and Escape (${width})`, async ({ page }) => {
     const scope = await prepare(page, width);

@@ -3,6 +3,20 @@ import { messagePermissionRevision } from "./messagePermissionRevision";
 
 const MAX_MESSAGE_PERMISSION_SNAPSHOTS = 3;
 
+// Retained copies have no server message to query. Reply and forward use local fallbacks.
+export const messageActionPermissions = (message: Message): MessagePermissions | undefined =>
+  message.isLocallyDeleted ? {
+    canReply: true,
+    canEdit: false,
+    canDeleteOnlyForSelf: true,
+    canDeleteForAllUsers: false,
+    canForward: true,
+    canSave: message.permissions?.canSave,
+  } : message.permissions;
+
+export const canForwardMessage = (message: Message) =>
+  !message.isRemoving && messageActionPermissions(message)?.canForward === true;
+
 interface LoadMessageActionPermissionsOptions {
   chatId: string;
   messageId: string;

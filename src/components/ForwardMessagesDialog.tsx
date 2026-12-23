@@ -12,41 +12,36 @@ import { useEffect, useRef, useState } from "react";
 import {
   forwardTargetKey,
   type ForwardTargetSelection,
+  type MessageForwarding,
 } from "../hooks/useMessageForwarding";
 import { useModalFocus } from "../hooks/useModalFocus";
 import type { Chat, ForumTopic, ForumTopicPage } from "../telegram/types";
 import { Avatar } from "./Avatar";
 import { messageSummary } from "./conversationMessages";
+import { MotionPresence } from "./MotionPresence";
 
 interface ForwardMessagesDialogProps {
-  selectedCount: number;
-  targets: Chat[];
+  forwarding: MessageForwarding;
   topicsByChat: Map<string, ForumTopic[]>;
   currentChatId: string;
-  initialTargetId?: string;
-  query: string;
-  pending: boolean;
-  pendingTargetId?: string;
-  onQueryChange: (query: string) => void;
   onLoadTopics: (chatId: string) => Promise<ForumTopicPage | undefined>;
-  onConfirm: (targets: ForwardTargetSelection[], description: string) => void;
-  onClose: () => void;
 }
 
-export function ForwardMessagesDialog({
-  selectedCount,
-  targets,
-  topicsByChat,
-  currentChatId,
-  initialTargetId,
-  query,
-  pending,
-  pendingTargetId,
-  onQueryChange,
-  onLoadTopics,
-  onConfirm,
-  onClose,
-}: ForwardMessagesDialogProps) {
+export function ForwardMessagesDialog(props: ForwardMessagesDialogProps) {
+  const { dialogOpen } = props.forwarding;
+  return (
+    <MotionPresence present={dialogOpen}>
+      {dialogOpen ? <ForwardDialogContent {...props} /> : null}
+    </MotionPresence>
+  );
+}
+
+function ForwardDialogContent({ forwarding, topicsByChat, currentChatId, onLoadTopics }: ForwardMessagesDialogProps) {
+  const {
+    filteredTargets: targets, initialTargetId, query, pending, pendingTargetId,
+    setQuery: onQueryChange, confirm: onConfirm, closeDialog: onClose,
+  } = forwarding;
+  const selectedCount = forwarding.forwardMessageIds.length;
   const searchRef = useRef<HTMLInputElement>(null);
   const dialogRef = useModalFocus<HTMLElement>(onClose, pending, searchRef);
   const [selectedTargets, setSelectedTargets] = useState<ForwardTargetSelection[]>([]);

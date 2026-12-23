@@ -11,13 +11,9 @@ import type { ComposerInputElement } from "./ComposerInput";
 import { useEditVisibleMessage } from "../hooks/useEditVisibleMessage";
 import { isEditableMessageContent } from "../telegram/messageContent";
 import {
-  Check,
   ChevronLeft,
-  Copy,
-  Forward,
   LoaderCircle,
   RotateCcw,
-  X,
 } from "lucide-react";
 import {
   useCallback,
@@ -30,7 +26,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { useMessageDragSelection } from "../hooks/useMessageDragSelection";
-import { MessageSelectionDeleteAction } from "./MessageSelectionDeleteAction";
+import { MessageSelectionBar } from "./MessageSelectionBar";
 import { useMessageForwarding } from "../hooks/useMessageForwarding";
 import { telegramStore, useTelegramStore } from "../store/telegramStore";
 import type {
@@ -48,14 +44,10 @@ import type {
   ReportChatInput,
   User,
 } from "../telegram/types";
-import { copyMessageContent, writeClipboardText } from "../utils/clipboard";
-import { mediaAlbumCaptionMessage, mediaAlbumMessagesFor } from "../utils/mediaAlbums";
-import { messageCanBeSaved } from "../telegram/messageLifecycle";
 import {
   mentionTextForUser,
   type ComposerTextInsertion,
 } from "../utils/composerInsertion";
-import { formatSelectedMessages } from "../utils/messageClipboard";
 import { recentMentionUserIdsFor } from "../utils/mentionSuggestions";
 import { Avatar } from "./Avatar";
 import { ConversationComposer } from "./ConversationComposer";
@@ -316,8 +308,6 @@ export function ChannelDiscussionPanel({
     y: number;
   }>();
   const [textInsertion, setTextInsertion] = useState<ComposerTextInsertion>();
-  const [selectionCopying, setSelectionCopying] = useState(false);
-  const [selectionCopied, setSelectionCopied] = useState(false);
 
   const forwarding = useMessageForwarding({
     chatId: discussionChatId,
@@ -339,13 +329,6 @@ export function ChannelDiscussionPanel({
     selectMessages: forwarding.selectMessages,
   });
   const actionMessage = actionMenu ? messagesById.get(actionMenu.messageId) : undefined;
-  const actionAlbumMessageIds = actionMessage?.mediaAlbumId
-    ? comments.filter((message) => message.mediaAlbumId === actionMessage.mediaAlbumId).map((message) => message.id)
-    : [];
-  const actionCaptionMessage = actionMessage
-    ? mediaAlbumCaptionMessage(mediaAlbumMessagesFor(comments, actionMessage))
-    : undefined;
-  const actionCopyText = actionCaptionMessage && messageCanBeSaved(actionCaptionMessage) ? actionCaptionMessage.content.caption : undefined;
 
   const composerFocus = useComposerFocus(inputRef, `${activeAccountId}:${discussionChatId}:${draftKey}`,
     Boolean(threadId) && !forwarding.selectionMode);
@@ -510,39 +493,6 @@ export function ChannelDiscussionPanel({
     });
   }, []);
 
-  const copySelectedMessages = useCallback(async () => {
-    if (!forwarding.canCopySelection || selectionCopying) return;
-    const ordered = comments.filter((message) => forwarding.selectedIds.has(message.id));
-    if (ordered.length === 0) return;
-    setSelectionCopying(true);
-    try {
-      await writeClipboardText(formatSelectedMessages(
-        ordered,
-        users,
-        discussionChat,
-        targetChatsById,
-        messagesById,
-      ));
-      setSelectionCopied(true);
-      forwarding.clearSelection();
-      globalThis.setTimeout(() => setSelectionCopied(false), 1600);
-    } finally {
-      setSelectionCopying(false);
-    }
-  }, [comments, discussionChat, forwarding, messagesById, selectionCopying, targetChatsById, users]);
-
-  useEffect(() => {
-    if (!forwarding.selectionMode) return;
-    const copyWithKeyboard = (event: KeyboardEvent) => {
-      if (event.key.toLocaleLowerCase() !== "c" || !(event.ctrlKey || event.metaKey) || event.altKey) return;
-      if (forwarding.selectedIds.size === 0) return;
-      event.preventDefault();
-      void copySelectedMessages();
-    };
-    document.addEventListener("keydown", copyWithKeyboard, true);
-    return () => document.removeEventListener("keydown", copyWithKeyboard, true);
-  }, [copySelectedMessages, forwarding.selectedIds.size, forwarding.selectionMode]);
-
   const preserveComposerFocus = useCallback((event: ReactPointerEvent<HTMLElement>) => {
     if (!forwarding.selectionMode) focusComposerFromPointer(event, composerFocus);
   }, [composerFocus, forwarding.selectionMode]);
@@ -700,50 +650,16 @@ export function ChannelDiscussionPanel({
       </div>
 
       {forwarding.selectionMode ? (
-        <div className="message-selection-bar" role="toolbar" aria-label={translate("消息选择操作")}>
-          <span>{forwarding.selectedIds.size > 0 ? translate("复制、转发或删除所选消息") : translate("点击或拖动选择消息")}</span>
-          <div className="message-selection-actions">
-            <button
-              className={`icon-button ${selectionCopied ? "is-confirmed" : ""}`}
-              type="button"
-              aria-label={translate("复制所选消息")}
-              title={translate("复制")}
-              disabled={!forwarding.canCopySelection || selectionCopying}
-              onClick={() => void copySelectedMessages()}
-            >
-              {selectionCopied ? <Check size={19} /> : selectionCopying ? <LoaderCircle className="spin" size={18} /> : <Copy size={18} />}
-            </button>
-            <button
-              className="icon-button"
-              type="button"
-              aria-label={translate("转发所选消息")}
-              title={translate("转发")}
-              disabled={!forwarding.canForwardSelection}
-              onClick={forwarding.openSelectedDialog}
-            >
-              <Forward size={19} />
-            </button>
-            <MessageSelectionDeleteAction
-              key={`${activeAccountId}:${draftKey}`}
-              messages={forwarding.selectedMessages}
-              permissionsLoading={forwarding.loadingIds.size > 0}
-              onRetryPermissions={forwarding.retrySelectionPermissions}
-              onDelete={onDeleteMessages}
-            />
-            <button
-              className="icon-button"
-              type="button"
-              aria-label={translate("取消选择")}
-              title={translate("取消选择")}
-              onClick={() => {
-                forwarding.clearSelection();
-                focusComposer();
-              }}
-            >
-              <X size={20} />
-            </button>
-          </div>
-        </div>
+        <MessageSelectionBar
+          key={`${activeAccountId}:${draftKey}`}
+          forwarding={forwarding}
+          chat={discussionChat}
+          users={users}
+          chats={targetChatsById}
+          messagesById={messagesById}
+          onDelete={onDeleteMessages}
+          discussion
+        />
       ) : (
         <div className="channel-discussion-composer">
           <ConversationComposer
@@ -827,15 +743,9 @@ export function ChannelDiscussionPanel({
           keyboardNavigation={actionMenu.keyboardNavigation}
           onReply={() => startReply(actionMessage, actionMenu.replyQuote)}
           onEdit={() => startEditing(actionMessage)}
-          onForward={() => {
-            forwarding.openDialogForMessages(actionAlbumMessageIds.length > 1 ? actionAlbumMessageIds : [actionMessage.id]);
-            setActionMenu(undefined);
-          }}
+          messages={comments}
+          forwarding={forwarding}
           forwardTargets={forwardTargets}
-          onQuickForward={(target) => {
-            setActionMenu(undefined);
-            void forwarding.quickForward(actionAlbumMessageIds.length > 1 ? actionAlbumMessageIds : [actionMessage.id], target);
-          }}
           onRepeat={!actionMessage.outgoing ? () => {
             const restoreFocus = composerFocus.capture();
             setActionMenu(undefined);
@@ -849,11 +759,7 @@ export function ChannelDiscussionPanel({
             setDeleteTarget(actionMessage);
             setActionMenu(undefined);
           }}
-          copyText={actionCopyText}
           onLoadRawMessage={messagePreviewOptions?.onLoadRawMessage}
-          onCopy={kind => {
-            void copyMessageContent(actionMessage, kind, kind === "text" ? actionCopyText : undefined).then(closeActionMenu).catch(() => undefined);
-          }}
           onPin={actionMessage.permissions?.canPin ? () => void openPinDialog(actionMessage) : undefined}
           onUnpin={actionMessage.permissions?.canPin ? () => void unpinMessage(actionMessage) : undefined}
           onPlayInWindow={actionMessage.content.kind === "media" &&
@@ -949,26 +855,12 @@ export function ChannelDiscussionPanel({
         ) : null}
       </MotionPresence>
 
-      <MotionPresence present={forwarding.dialogOpen && forwarding.forwardMessageIds.length > 0}>
-        {forwarding.dialogOpen && forwarding.forwardMessageIds.length > 0 ? (
-          <ForwardMessagesDialog
-            selectedCount={forwarding.forwardMessageIds.length}
-            targets={forwarding.filteredTargets}
-            topicsByChat={forumTopics}
-            currentChatId={discussionChatId}
-            initialTargetId={forwarding.initialTargetId}
-            query={forwarding.query}
-            pending={forwarding.pending}
-            pendingTargetId={forwarding.pendingTargetId}
-            onQueryChange={forwarding.setQuery}
-            onLoadTopics={onLoadForumTopics}
-            onConfirm={(targets, description) => void forwarding.confirm(targets, description)}
-            onClose={() => {
-              forwarding.closeDialog();
-            }}
-          />
-        ) : null}
-      </MotionPresence>
+      <ForwardMessagesDialog
+        forwarding={forwarding}
+        topicsByChat={forumTopics}
+        currentChatId={discussionChatId}
+        onLoadTopics={onLoadForumTopics}
+      />
     </section>
   );
 }

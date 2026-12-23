@@ -1,7 +1,10 @@
 import { translate } from "../i18n";
 import { isEditableMessageContent } from "../telegram/messageContent";
 import { messageCanBeSaved } from "../telegram/messageLifecycle";
-import { isClipboardImageMessage, messageClipboardImageSource, writeClipboardText, type MessageCopyKind } from "../utils/clipboard";
+import { copyMessageContent, isClipboardImageMessage, messageClipboardImageSource, writeClipboardText, type MessageCopyKind } from "../utils/clipboard";
+import { mediaAlbumCaptionMessage, mediaAlbumMessagesFor } from "../utils/mediaAlbums";
+import { canForwardMessage, messageActionPermissions } from "../utils/messageActionPermissions";
+import type { MessageForwarding } from "../hooks/useMessageForwarding";
 import { usePreferencesStore } from "../store/preferencesStore";
 import { telegramStore } from "../store/telegramStore";
 import {
@@ -30,7 +33,7 @@ import {
   UsersRound,
   X,
 } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { calculateContextMenuLayout } from "../utils/contextMenuLayout";
 import { useNativeContextMenu, type NativeContextMenuItem } from "../contextMenu/nativeContextMenuBridge";
 import { ContextMenuPanel, ContextMenuSurface, type ContextMenuPoint } from "./ContextMenuSurface";
@@ -107,18 +110,17 @@ interface MessageActionMenuProps {
   keyboardNavigation?: boolean;
   onReply: () => void;
   onEdit: () => void;
-  onForward: () => void;
+  messages: Message[];
+  forwarding: Pick<MessageForwarding, "openDialogForMessages" | "quickForward">;
   forwardTargets: Chat[];
-  onQuickForward: (target: Chat) => void;
+  onBeforeForward?: () => void;
   onRepeat?: () => void;
   onDelete: () => void;
   onPin?: () => void;
   onUnpin?: () => void;
   onPlayInWindow?: () => void;
   onDownload?: () => void;
-  onCopy: (kind: MessageCopyKind) => void;
   onLoadRawMessage?: TelegramState["loadRawMessage"];
-  copyText?: string;
   onDismiss: () => void;
   onClose: () => void;
   onReport?: () => void;
@@ -131,23 +133,50 @@ export function MessageActionMenu({
   keyboardNavigation = false,
   onReply,
   onEdit,
-  onForward,
+  messages,
+  forwarding,
   forwardTargets,
-  onQuickForward,
+  onBeforeForward,
   onRepeat,
   onDelete,
   onPin,
   onUnpin,
   onPlayInWindow,
   onDownload,
-  onCopy,
   onLoadRawMessage,
-  copyText = message.content.kind === "media" ? message.content.caption : undefined,
   onDismiss,
   onClose,
   onReport,
 }: MessageActionMenuProps) {
-  const permissions = message.permissions;
+  const permissions = messageActionPermissions(message);
+  const album = useMemo(() => mediaAlbumMessagesFor(messages, message), [messages, message]);
+  const caption = mediaAlbumCaptionMessage(album);
+  const copyText = caption && messageCanBeSaved(caption)
+    ? caption.content.caption
+    : message.content.kind === "media" ? message.content.caption : undefined;
+  const onCopy = async (kind: MessageCopyKind) => {
+    try {
+      await copyMessageContent(message, kind, kind === "text" ? copyText : undefined);
+      onDismiss();
+    } catch {
+      // Keep the menu open to retry or download an unavailable image.
+    }
+  };
+
+  const group = album.length > 1 ? album : [message];
+  const groupIds = group.map(item => item.id);
+  const canForward = group.every(canForwardMessage);
+  const onForward = () => {
+    if (!canForward) return;
+    onBeforeForward?.();
+    onDismiss();
+    forwarding.openDialogForMessages(groupIds);
+  };
+  const onQuickForward = (target: Chat) => {
+    if (!canForward) return;
+    onDismiss();
+    void forwarding.quickForward(groupIds, target);
+  };
   const copyImage = isClipboardImageMessage(message);
   const copyLabel = copyImage ? translate("复制图片") : translate("复制");
   const copyDisabled = !messageCanBeSaved(message) || (copyImage && !messageClipboardImageSource(message));
@@ -183,7 +212,8 @@ export function MessageActionMenu({
       <ClipboardCopy size={17} strokeWidth={2.1} /><span>COPY</span>
     </button>}
   </>;
-  const { status: permissionStatus, loading, retry: retryPermissions } = useMessageActionPermissions(message, onLoadPermissions);
+  const { status: permissionStatus, loading, retry: retryPermissions } =
+    useMessageActionPermissions(message, onLoadPermissions, album);
   const permissionLabel = permissionStatus === "unavailable" ? translate("连接恢复后自动重试")
     : permissionStatus === "loading" ? translate("正在读取操作权限") : translate("无法读取操作权限");
   const menuRef = useRef<HTMLDivElement>(null);
@@ -212,7 +242,7 @@ export function MessageActionMenu({
   }));
   const nativeItems: NativeContextMenuItem[] = permissions ? [
     ...(permissions.canReply ? [{ id: "reply", label: translate("回复"), icon: "reply" as const }] : []),
-    ...(permissions.canForward ? [{
+    ...(canForward ? [{
       id: "forward",
       label: translate("转发"),
       icon: "forward" as const,
@@ -253,7 +283,7 @@ export function MessageActionMenu({
     if (actionId === "retry-permissions") retryPermissions();
     else if (actionId === "reply") onReply();
     else if (actionId === "forward") onForward();
-    else if (actionId === "repeat") onRepeat?.();
+    else if (actionId === "repeat" && canForward) onRepeat?.();
     else if (actionId.startsWith("quick-forward:")) {
       const targetId = decodeURIComponent(actionId.slice("quick-forward:".length));
       const target = quickForwardTargets.find((candidate) => candidate.id === targetId);
@@ -322,7 +352,7 @@ export function MessageActionMenu({
               <span>{translate("回复")}</span>
             </button>
           )}
-          {permissions.canForward && quickForwardTargets.length > 0 ? (
+          {canForward && quickForwardTargets.length > 0 ? (
             <div
               className="message-action-menu-group"
               onMouseEnter={() => setExpandedForwardAction("forward")}
@@ -356,7 +386,7 @@ export function MessageActionMenu({
                 </div>
               )}
             </div>
-          ) : permissions.canForward ? (
+          ) : canForward ? (
             <button
               type="button"
               role="menuitem"
