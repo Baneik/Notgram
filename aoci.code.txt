@@ -4,7 +4,7 @@
 .env.example[FC4T]: F:展示浏览器 Mock 与 Tauri 运行模式及 Rust TDLib 所需的 API、路径、数据库密钥、测试 DC 和系统语言变量 | R:code:package.json,code:src-tauri/src/lib.rs,code:scripts/publish-portable.ps1 | A:VITE_TELEGRAM_TRANSPORT,NOTGRAM_API_ID,NOTGRAM_API_HASH,NOTGRAM_TDLIB_PATH,NOTGRAM_DATABASE_KEY_BASE64,NOTGRAM_USE_TEST_DC | S:VITE_TELEGRAM_TRANSPORT 控制前端运行时，其他变量由原生侧或发布脚本读取
 .gitattributes[FV2T]: F:统一仓库文本文件的检出换行策略并保持 AOCI 基线的原始字节稳定 | R:- | A:* text=auto eol=lf | S:AOCI 基线按原始字节比较，跨平台检出必须保持 LF
 .gitignore[FS4T]: F:排除凭据、运行数据、构建产物、TDLib 源码、测试输出和本机 Agent 配置 | R:code:.env.example,code:package.json | A:secrets,build-output,runtime-data,tdlib-source,test-output,.codex/config.toml | S:.codex/config.toml 是机器绑定的 MCP 配置，不能进入版本库
-AGENTS.md[SQ5S]: F:规定代理加载、验证与增量维护 AOCI 仓库认知的会话流程 | R:code:aoci.txt | A:aoci_rules,aoci_overview,aoci_maintain,aoci_update_entry | S:宿主折叠输出但保留完整文件时读至末尾，无需重取。模型须依据源码创作整批条目，维护返回 authoring_required 表示待创作。
+AGENTS.md[SQ5S]: F:约定本仓库代理的 MCP 输出处理及 AOCI 认知加载、校验与增量维护流程 | R:code:aoci.txt | A:aoci_rules,aoci_overview,aoci_maintain,aoci_update_entry | S:字符串不逐字符展开，分块原文只输出一次，折叠后有完整文件则读至末尾。模型据源码整批创作，authoring_required 表示待创作。
 CHANGELOG.md[SB6M]: F:记录 Notgram 候选版本的新增、变更和修复，供发布回溯 | R:code:version.json,code:docs/release-versioning.md,code:README.md | A:Unreleased,SemVer,release-candidate | S:候选版本使用 SemVer 预发布标识，发布说明需与版本标题对应
 LICENSE[SZ3T]: F:声明 Notgram 源码及文档按 MIT License 授权的版权和责任条款 | R:- | A:MIT License,copyright,permission,warranty | S:-
 README.md[SB7M]: F:说明 Notgram 桌面 Telegram 客户端的产品范围、技术架构、运行方式和验证边界 | R:code:package.json,code:src/app/App.tsx,code:src-tauri/src/lib.rs,code:docs/testing.md | A:React,TypeScript,Zustand,Tauri,TDLib,Mock | S:-

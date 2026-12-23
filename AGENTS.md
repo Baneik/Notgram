@@ -1,3 +1,9 @@
+## 本仓库的 MCP 输出处理
+
+- 先判断 MCP 返回值类型。字符串按需原样输出一次（如 `text(value)`），不要再用 `JSON.stringify` 包装，禁止用 `Object.entries`、`Object.keys`、`Object.values` 或展开语法逐字符输出。
+- `content` 与 `structuredContent` 内容重复时只输出一份，保留各自独有的必要信息和错误。检查返回结构时只看类型、字段名和长度，避免重复打印完整响应。
+- AOCI Overview 每次只处理一个分块，完整保留并输出该块的原始元数据和正文。单独解析并复用游标与校验信息，不再回显解析结果或重取已收到的完整分块。截断、重试和校验遵循下方 AOCI 合同。
+
 <!-- aoci:begin -->
 ## AOCI 仓库认知
 
