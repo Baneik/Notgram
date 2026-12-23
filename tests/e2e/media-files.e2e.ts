@@ -457,7 +457,11 @@ test("stale cached photos request recovery and render the refreshed local source
   await expect.poll(() => page.evaluate(() => (
     window as unknown as { __notgramRecoveredFiles: number[] }
   ).__notgramRecoveredFiles)).toContain(510);
-  await expect(photoMessage.locator('img[src*="mock-video-poster.jpg"]')).toBeVisible();
+  await expect.poll(() => photoMessage.locator("img[data-photo-preview=true][data-image-state=ready]").evaluateAll(async images => {
+    const { latestPhotoPreview } = await import("/src/media/photoPreview.ts" as string) as typeof import("../../src/media/photoPreview");
+    const recovered = latestPhotoPreview("/mock-video-poster.jpg", true)?.value;
+    return images.some(image => image.getAttribute("src") === recovered?.url && (image as HTMLImageElement).naturalWidth > 0);
+  })).toBe(true);
 });
 
 test("unloaded media keeps its clear preview visible", async ({ page }) => {
@@ -513,10 +517,10 @@ test("spoilers reveal on click and reset after leaving the viewport", async ({ p
     storeModule.telegramStore.setState({ messages });
   }, "/src/store/telegramStore.ts");
 
-  await messageList.focus();
-  await page.keyboard.press("End");
-  let photoMessage = page.locator('[data-message-id="p-5"]');
-  await expect(photoMessage).toBeVisible();
+  // The album row can be mounted outside the viewport. Reveal it before
+  // clicking so a pending scroll to the tail cannot re-conceal the spoiler.
+  let photoMessage = await revealVirtualMessage(page, "p-5");
+  await expect(photoMessage).toBeInViewport();
   let mediaSpoiler = photoMessage.locator('.media-spoiler[data-spoiler-state="concealed"]');
   const concealedContent = mediaSpoiler.locator(".media-spoiler-content");
   const revealMedia = mediaSpoiler.getByRole("button", { name: "显示遮罩媒体" });
@@ -553,10 +557,9 @@ test("spoilers reveal on click and reset after leaving the viewport", async ({ p
   await popup.close();
 
   await revealVirtualMessage(page, "p-rich-message");
-  await messageList.focus();
-  await page.keyboard.press("End");
-  photoMessage = page.locator('[data-message-id="p-5"]');
-  await expect(photoMessage).toBeVisible();
+  await expect(photoMessage).not.toBeInViewport();
+  photoMessage = await revealVirtualMessage(page, "p-5");
+  await expect(photoMessage).toBeInViewport();
   await expect(photoMessage.locator('.media-spoiler[data-spoiler-state="concealed"]')).toBeVisible();
 });
 
@@ -780,10 +783,14 @@ test("opening an oversized image document previews and downloads it with synchro
   await preview.locator(".photo-open").click({ position: { x: 12, y: 12 } });
   const popup = await popupPromise;
   await popup.waitForLoadState("domcontentloaded");
+  await expect(popup.locator('.media-viewer-image[alt="Image sent as a file"]')).toBeVisible();
+  expect(await page.evaluate(() => (
+    window as unknown as { __notgramOpenedImageDownloads: Array<[number, string]> }
+  ).__notgramOpenedImageDownloads)).toEqual([]);
+  await popup.getByRole("button", { name: "下载图片" }).click();
   await expect.poll(() => page.evaluate(() => (
     window as unknown as { __notgramOpenedImageDownloads: Array<[number, string]> }
   ).__notgramOpenedImageDownloads)).toEqual([[181, "design-export.png"]]);
-  await expect(popup.locator('.media-viewer-image[alt="Image sent as a file"]')).toBeVisible();
 
   const mainProgress = row.getByRole("progressbar", { name: "下载 design-export.png" });
   const thumbnail = popup.getByRole("button", { name: "查看 design-export.png" });

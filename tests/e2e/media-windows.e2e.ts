@@ -183,14 +183,22 @@ test("audio controls remember volume and keep the collapsible player inside the 
 test("audio message controls remain inside their bubble at narrow conversation widths", async ({ page }) => {
   await page.setViewportSize({ width: 760, height: 720 });
   await page.goto("/");
-  const audio = page.getByRole("group", { name: "产品语音.m4a" });
+  const voice = page.getByRole("group", { name: "产品语音.m4a" });
+  const waveform = voice.getByRole("slider", { name: "播放进度" });
+  await expect(waveform).toBeVisible();
+  await expect(voice.getByRole("slider", { name: "音量" })).toHaveCount(0);
+  expect((await waveform.boundingBox())!.width).toBeGreaterThanOrEqual(68);
+  const audio = page.getByRole("group", { name: "评审跟进.m4a" });
   const bubble = audio.locator("xpath=ancestor::*[contains(@class, 'message-bubble')][1]");
   const volume = audio.getByRole("slider", { name: "音量" });
   await expect(audio).toBeVisible();
   await expect(volume).toHaveAttribute("step", "0.01");
-  const volumeBounds = await volume.boundingBox();
-  expect(volumeBounds).not.toBeNull();
-  expect(volumeBounds!.width).toBeGreaterThanOrEqual(68);
+  await expect(volume).toBeVisible();
+  expect(await volume.evaluate(element => {
+    const box = element.getBoundingClientRect();
+    const player = element.closest(".audio-player")!.getBoundingClientRect();
+    return box.left >= player.left && box.right <= player.right;
+  })).toBe(true);
   const geometry = await audio.evaluate((element) => {
     const bubbleElement = element.closest<HTMLElement>(".message-bubble");
     const player = element.getBoundingClientRect();
@@ -204,6 +212,8 @@ test("audio message controls remain inside their bubble at narrow conversation w
   expect(geometry.player.bottom).toBeLessThanOrEqual(geometry.parent!.bottom + 0.5);
   expect(geometry.player.width).toBeLessThanOrEqual(geometry.parent!.width);
   await expect(bubble).toHaveCount(1);
+  await page.setViewportSize({ width: 1366, height: 720 });
+  await expect.poll(async () => (await volume.boundingBox())!.width).toBeGreaterThanOrEqual(68);
 });
 
 test("single-clicking a photo opens a dedicated fullscreen viewer with wheel zoom and dragging", { tag: "@smoke" }, async ({ page }) => {
@@ -286,10 +296,8 @@ test("single-clicking a photo opens a dedicated fullscreen viewer with wheel zoo
   await expect(page.getByRole("dialog", { name: "图片查看器：界面预览.jpg" })).toHaveCount(0);
   await expect(popup.getByRole("dialog", { name: "图片查看器：界面预览.jpg" })).toBeVisible();
   const viewer = popup.locator(".media-viewer");
-  await expect.poll(() => viewer.evaluate((element) => {
-    const animations = element.getAnimations({ subtree: false });
-    return animations.length > 0 && animations.every((animation) => animation.playState === "finished");
-  })).toBe(true);
+  await expect(viewer.locator('.media-viewer-image[data-image-state="ready"]')).toBeVisible();
+  expect(await viewer.evaluate(element => element.getAnimations({ subtree: false }).length)).toBe(0);
   const downloadButton = viewer.getByRole("button", { name: "下载图片" });
   await expect(viewer.locator(".media-viewer-toolbar")).toHaveCount(0);
   await expect(viewer.getByRole("button", { name: "关闭图片查看器" })).toHaveCount(0);
