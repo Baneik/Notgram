@@ -2,6 +2,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { telegramStore } from "../src/store/telegramStore";
 import { filterAndSortChats } from "../src/store/telegramStore.selectors";
+import { matchesFileIdentity } from "../src/telegram/messageFileState";
+import { mediaPlaybackCoordinator } from "../src/media/mediaPlayback";
 import { getPerformanceRecords, isPerformanceMonitoringEnabled } from "../src/utils/performanceMonitor";
 import { openSettingsWindow } from "../src/windows/settingsWindow";
 import {
@@ -33,8 +35,26 @@ const members = () => filterAndSortChats(state().chats.values(), folder, "");
 const samePair = () => bound() && folders().length === 1 && folders()[0].id === folder &&
   state().chatFilter === folder && members().length === 2 &&
   members().every(chat => chat.id === first || chat.id === second) && row(first) && row(second);
-const sameDataset = () => samePair() && video(second)?.id === clip.id &&
-  video(second)?.content.fileId === clip.content.fileId;
+function selectedVideo() {
+  // A newly received video must not replace the one chosen during preflight.
+  const current = messages(second).find(item => item.id === clip.id);
+  const content = current?.content;
+  if (content?.kind !== "media" || content.mediaType !== "video" || !content.fileId ||
+      content.size !== clip.content.size || content.duration !== clip.content.duration) return;
+  const original = clip.content;
+  const same = original.remoteUniqueId || original.remoteId
+    ? matchesFileIdentity(original.remoteId, original.remoteUniqueId, content)
+    : original.fileId === content.fileId;
+  if (same) return current;
+}
+
+function dataset() {
+  const fail = code => { stage = code; throw new Error("Dataset changed"); };
+  if (!bound()) fail(21);
+  if (folders().length !== 1 || folders()[0].id !== folder || state().chatFilter !== folder) fail(22);
+  if (!samePair()) fail(23);
+  return selectedVideo() ?? fail(24);
+}
 const until = async (condition, timeout = 15000) => {
   const deadline = performance.now() + timeout;
   while (performance.now() < deadline && (account === undefined || bound())) {
@@ -53,7 +73,8 @@ async function record(event, value = 0, index = cycle) {
 }
 
 async function switchTo(id) {
-  check(sameDataset() && state().activeChatId !== id);
+  dataset();
+  check(state().activeChatId !== id);
   const start = performance.now();
   row(id).click();
   const trace = await until(() => getPerformanceRecords().find(item =>
@@ -81,15 +102,16 @@ async function network() {
     return current.state === "connectionStateReady" && current.phase === "idle" &&
       state().connectionStatus === "online";
   }, 90000);
-  check(sameDataset());
+  dataset();
   await record("online");
 }
 
 async function playback() {
+  const item = dataset();
+  check((await inspect()).leases === 0);
   const channel = new BroadcastChannel(MEDIA_VIEWER_WINDOW_CHANNEL);
   let viewerId, start, progress = 0;
-  const item = video(second);
-  check(sameDataset() && (await inspect()).leases === 0);
+  mediaPlaybackCoordinator.clear(second + ":" + item.id);
   channel.onmessage = ({ data }) => {
     if (data.type !== "video-state" || data.id !== viewerId || data.state.phase !== "playing" ||
         data.state.paused || data.key !== second + ":" + item.id) return;
@@ -137,7 +159,8 @@ async function exercise() {
   await record("settingsOpened");
   await native("closeSettings");
   await until(async () => !(await inspect()).settings && state().connectionStatus === "online");
-  check(sameDataset() && state().activeChatId === second);
+  dataset();
+  check(state().activeChatId === second);
   await record("settingsClosed");
   stage = 6;
 }
@@ -178,7 +201,8 @@ async function run() {
   }
   clip = video(second);
   await sleep(2000);
-  check(isPerformanceMonitoringEnabled() && sameDataset());
+  check(isPerformanceMonitoringEnabled());
+  dataset();
   stage = 15;
   await record("sample", 0, 0);
   cycle = 1;
@@ -196,7 +220,7 @@ async function run() {
       for (let index = 0; index <= 120; index++) {
         await waitUntil(start + index * 30000 + (index === 120 ? 1000 : 0));
         if (stopped) return;
-        check(sameDataset());
+        dataset();
         await record("sample", performance.memory?.usedJSHeapSize ?? 0, index);
         show("第 " + round + " 轮 · " + index / 2 + " / 60 分钟，请勿操作测试窗口");
       }
