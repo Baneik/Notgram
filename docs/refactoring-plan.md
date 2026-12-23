@@ -1,10 +1,10 @@
 # Notgram 重构与优化计划
 
-**状态**　阶段 A、B、C 已验收 · D1 至 D3 已完成 · 下一项 D4 · **审查基线**　`main@d4ff186`（`0.5.0-rc.5`）· **适用范围**　Windows 桌面客户端
+**状态**　阶段 A 至 D 已验收 · 下一项 E1 · **审查基线**　`main@d4ff186`（`0.5.0-rc.5`）· **适用范围**　Windows 桌面客户端
 
 优先降低一次业务变更需要理解和修改的模块数量。保留 React、Zustand、Tauri、TDLib 和现有多窗口架构，逐个划清业务规则、状态写入和资源释放的责任。以行为回归、依赖范围和真实交互成本衡量收益。
 
-**下一步**　按[第 5 节](#5-验证与交接)建立 D4 视口与性能基线，先复核相册删除时下方消息的位移，保留 1 px 上限。依次拆分进入与跟随、阅读锚点补偿、跳转与返回决策，原协调器继续负责 DOM 测量和滚动执行。
+**下一步**　按[第 5 节](#5-验证与交接)建立 E1 原生请求校验和更新流基线，核对允许、拒绝样例及诊断读写。只整理消息目标与消息 ID 校验、分离性能诊断实现，保持原生命令契约和上传流程。
 
 ## 1. 起点与成果指标
 
@@ -186,10 +186,10 @@ A2 登记的 7 条例外已在 B3 全部移除，包括发送者名称 1 条、�
   - **通过条件已满足。** [同一组用例](../tests/e2e/message-multiselect.e2e.ts)在两处反向拖选后核对时间线顺序、复制内容和转发参数。频道原帖和评论同号时，转发和本地副本删除都使用评论所在群。复制附言不再改写多选内容，确认前撤权会关闭弹窗并保留选择。验证止于发送接口，转发中断仍单列。
 - [x] **D3　按功能拆分 CSS。** [主题检查](../scripts/verify-theme-contract.mjs)和[动效检查](../scripts/verify-motion-contract.mjs)共用[样式扫描](../scripts/source-styles.mjs)，递归检查 `src` 下的 CSS。只有 `src/styles/themes.css` 可定义主题色板。[编辑器](../src/components/ConversationComposer.tsx)直接加载[命令、提及与内联查询样式](../src/components/composerSuggestions.css)，跨组件的弹出动效、头像和焦点规则留在全局。
   - **通过条件已满足。** 两类临时违规分别使对应命令失败，移除后均通过。35 条规则原样迁移，选择器优先级和组内顺序不变。开发环境中组件样式先于全局样式加载，生产构建中主窗样式在共享样式之后加载。两种环境下三个面板的计算样式、焦点、键盘选中与悬停高亮均与迁移前一致。常规视觉套件的既有差异见[独立待办](#独立待办)。
-- [ ] **D4　最后拆分滚动决策。** C4、D2 和相关布局变更稳定后，依次提取进入与跟随、阅读锚点补偿、跳转与返回三类决策。复用[滚动状态模型](../src/hooks/conversationScrollState.ts)和[阅读锚点](../src/utils/conversationReadingAnchor.ts)。[原协调器](../src/hooks/useConversationScroll.ts)保留 DOM 测量和最终滚动执行权。
-  - **通过条件**　三类决策均可脱离 DOM 重放。下列六个场景通过几何断言，含相册删除时下方消息位移不超过 1 px。生产构建的冷会话、空闲返回和连续 30 次热切换均通过[现有性能预算](../tests/e2e/session-switch-performance.e2e.ts)，不得放宽阈值。
+- [x] **D4　拆分滚动决策。** [滚动状态模型](../src/hooks/conversationScrollState.ts)决定进入位置和底部跟随，[阅读锚点](../src/utils/conversationReadingAnchor.ts)计算偏移补偿和稳定帧，[跳转历史](../src/hooks/conversationJumpHistory.ts)选择跳转方式和返回目标。[原协调器](../src/hooks/useConversationScroll.ts)保留 DOM 测量、请求失效检查和最终滚动执行权。
+  - **通过条件已满足。** 三类决策均可脱离 DOM 重放。六个场景均通过几何断言。相册删除下方消息逐帧位移上限保持 1 px，生产构建的冷会话、空闲返回和连续 30 次热切换均通过[原性能预算](../tests/e2e/session-switch-performance.e2e.ts)。
 
-**阶段验收**　覆盖连续上滚补页、异步媒体增高、底部新消息、删除、引用跳转返回及快速切换。对照同一环境的几何采样和生产构建性能预算。发现阅读位置漂移、重复定位或焦点丢失时，暂停下一项视口迁移。
+**阶段验收已通过。** 连续上滚补页、异步媒体增高、底部新消息、删除、引用跳转返回及快速切换均已在同一环境验证，见[D4 视口与性能复核](#d4-视口与性能复核)。后续视口迁移遇到阅读位置漂移、重复定位或焦点丢失时暂停。
 
 ### E · 原生模块与交付验证（P2，验证工作从 A1 开始）
 
@@ -278,7 +278,9 @@ npm test -- src/telegram/historyWindows.transport.test.ts src/telegram/tauriForu
 | D1 主窗编排 | `npm test -- notificationRouting.test.ts downloadManager.test.ts telegramStore.search.test.ts tauriTransport.session.test.ts desktopNotifications.test.ts messageNotificationPolicy.test.ts accountMetadata.test.ts useConversationNavigation.test.ts`，`npm run test:e2e -- notification-window.e2e.ts media-files.e2e.ts search-profile.e2e.ts main-window.e2e.ts conversation-entry.e2e.ts:361 conversation-navigation.e2e.ts:66 conversation-navigation.e2e.ts:120 conversation-navigation.e2e.ts:284 channel-discussion.e2e.ts:299` | 比较重挂载前后的订阅、消息定位、下载登记与写入次数。检查设置窗隔离、迟到的搜索定位、通知先选中再加载，以及链接和讨论返回 |
 | D2 消息操作 | `npm test -- messageClipboard.test.ts messageActionPermissions.test.ts messageSelection.test.ts messagePermissionCache.test.ts mediaAlbums.test.ts clipboard.test.ts`，`npm run test:e2e -- message-actions.e2e.ts message-multiselect.e2e.ts channel-discussion.e2e.ts focus.e2e.ts media-album-selection.e2e.ts` | 两处对照选择范围、复制文本、转发参数和拒绝条件，检查焦点、相册成员权限及菜单关闭后的取消 |
 | D3 组件样式 | `npm run theme:check`，`npm run motion:check`，`npm run test:e2e:visual`，`npm run test:e2e -- composer.e2e.ts:1030 composer.e2e.ts:268 composer.e2e.ts:895 keyboard.e2e.ts:39 chat-management.e2e.ts:195 chat-management.e2e.ts:258 chat-management.e2e.ts:286` | 留存违规样例检查结果。按[面板用例](../tests/e2e/composer.e2e.ts#L1030)在 390 和 1280 px 下打开三个面板，待进场和加载提示结束后，对照命令与提及的键盘选中、内联查询的悬停截图 |
-| D4 视口 | `npm run test:e2e -- history-reading-stability.e2e.ts history-scroll.e2e.ts conversation-navigation.e2e.ts message-removal.e2e.ts`，`npm run test:e2e:performance`，`npm run test:performance:switch` | 生产构建测试进程设置 `NOTGRAM_SWITCH_COLD_TEST=1`，核实冷热用例都已执行。保留相册删除逐帧采样与性能结果 |
+| D4 决策与删除 | `npm test -- conversationScrollState.test.ts conversationBottomState.test.ts conversationReadingAnchor.test.ts conversationJumpHistory.test.ts telegramStore.test.ts telegramStore.batchDelete.test.ts telegramStore.recovery.test.ts mediaAlbums.test.ts`，`node node_modules/playwright/cli.js test message-removal.e2e.ts --grep "smoothly drops upper messages .album" --repeat-each=3` | 重放定位、补偿和返回决策。连续与间隔 80 ms 删除各三次，核对每轮的 `album-frames.json`，下方消息每帧距初始位置不超过 1 px，上方回落不反弹 |
+| D4 视口 | `npm run test:e2e -- history-reading-stability.e2e.ts history-scroll.e2e.ts conversation-navigation.e2e.ts message-removal.e2e.ts`，`npm run test:e2e -- conversation-entry.e2e.ts conversation-stability.e2e.ts:163 conversation-stability.e2e.ts:577 conversation-stability.e2e.ts:604` | 复核连续上滚、媒体增高、底部新消息、删除、引用跳转与返回。连续切换 24 次后核对最终会话、末条消息和连续 8 帧距底值 |
+| D4 性能 | `npm run test:e2e:performance`，PowerShell 下 `$env:NOTGRAM_SWITCH_COLD_TEST='1'` 后运行 `npm run test:performance:switch` | 串行执行，保留生产构建的 `COLD_SWITCH_METRICS` 与 `SESSION_SWITCH_METRICS`。核实 8 个冷会话、空闲 60 秒返回和 30 次热切换全部执行 |
 | E1 原生边界 | `npm run check`，对照迁移前后的请求样例与[原生命令注册](../src-tauri/src/lib.rs) | 核对允许及拒绝结果、诊断读写和更新批次顺序 |
 | E2 Windows 长时间运行 | 按[原生冒烟](native-smoke.md)记录环境并核验运行目录，另附两轮采样和场景执行记录 | 固定采样间隔、计量单位和恢复判据，逐轮报告缺失及异常 |
 | E3 候选追溯 | [签名核验](../scripts/verify-windows-signatures.ps1)、[安装与升级验证](../scripts/test-release-lifecycle.ps1)及下列候选检查 | 按制品哈希关联实测记录。仅检查归档不算完成安装和升级 |
@@ -324,6 +326,22 @@ npm test -- src/telegram/historyWindows.transport.test.ts src/telegram/tauriForu
 | D1 主窗编排 | `0f77f84` → `7b39dd8`、`345e7d8` | 原定向单测 85/85、Mock 浏览器 36/36。新增用例在迁移前复现通知监听反复注册、重挂载回写下载记录，以及后退后旧搜索结果切走会话。上表扩大回归单测 120/120，Mock 浏览器复跑 45/45。`npm run check` 通过，脚本 6 项、前端 2,344 项、Rust 196 项通过 | 首轮扩大回归中通知定位用例在 `page.evaluate` 报 Promise 被回收，原用例单独连跑 3 次及整组复跑均通过。原生恢复测试 1 项按配置忽略，保留构建分块和 Windows 链接器提示。未跑全量 E2E、真实账号、WebView2 及升级验收。下一项为 D2 |
 | D2 消息操作 | `dac054f` → `62d237f`、`8b609c3`、`870c2fa` | 原 4 个文件的 Mock 浏览器基线为 59/61。修正拖选定位，按实际解码的预览地址核对讨论区照片来源，相关 3 项各连跑 3 次通过。新增用例复现跨聊天同号误引、附言复制被拦截和撤权后仍显示确认框。最终定向单测 42/42，含相册和本地副本删除的浏览器回归 81/81。`npm run check` 复跑通过，脚本 6 项、前端 2,346 项、Rust 196 项通过 | 首次检查中 `localReadHistory.test.ts` 收藏夹用例等待更新确认超时，单跑原文件 15/15，未修改该用例。原生恢复测试 1 项按配置忽略，保留构建分块和 Windows 链接器提示。未跑全量 E2E、真实账号、WebView2 或升级验收。下一项为 D3 |
 | D3 组件样式 | `89903df` → `886bf93`、`c9ff6ab` | 临时组件中分别植入旧主题选择器、未知色标和颜色字面量，或固定时长、宽度过渡和定位关键帧。两组均只有对应检查退出 1，移除后两项退出 0。上表定向回归 8/8。390 和 1280 px、浅色正常动效与深色减弱动效、开发与生产各 12 组，24 组面板截图均为 0 像素差异 | 常规视觉 0/6，扩大回归 48/50，均为基线已有失败。未更新快照。生产宽窗浅色内联查询的整窗图仅在面板外视频区域有 9 个像素单通道相差 1。`npm run check` 首轮 `localReadHistory.test.ts` 等待更新确认超时，原文件单跑 15/15，整套复跑通过，前端 2,346 项、Rust 196 项通过，1 项忽略。未跑全量 E2E、真实账号、WebView2 或升级验收 |
+| D4 视口与性能 | `1db305f` → `211f4ad`、`c20eb41`、`f03d56d`、`76d636e`、`aad434a` | 上表定向单测 8 个文件 332 项通过。四个视口文件 62/62，补充回归 12/12，性能套件 8/8，生产切换 2/2。相册两种时序各连跑 3 次，752 个样本中下方消息最大位移 0 px。`npm run check` 通过，脚本 9 项、前端 2,355 项、Rust 196 项通过 | 需固定版 TDLib 及本机 API 配置的原生恢复测试仍忽略 1 项。保留构建分块和 Windows 链接器提示。未跑全量 E2E、真实账号、WebView2 或升级验收。下一项为 E1 |
+
+#### D4 视口与性能复核
+
+`1db305f` 上四个文件一次通过 61/61，但相册单独跑 3 次有 1 次位移 11.80 px，距底仍为 0。两张照片的退场时间相差超过清理缓冲时，先清掉一张会让另一张短暂展开为单图。错开 80 ms 的回归还复现了上方消息反向移动。`211f4ad` 让同一相册内重叠退场的照片一起移出布局。消息仍立即从历史中移除，独立计时器保留兜底清理。开发性能基线 7/8，热切换时单帧读取列表高度 14 次，超过 12 次上限。`c20eb41` 复用本次尺寸通知的测量值，跳过无待显示日期时的检查，单项连续 5 次通过。
+
+同一台 Windows 机器使用 Node 24.18.0、Playwright 1.62.1、无头静音 Chromium 和单 worker。下表为 Mock 生产构建实测，耗时单位为 ms。冷会话和空闲返回依次列出派发、输入、定位，热切换依次列出帧间隔、派发、输入、响应的 P95。
+
+| 场景 | 基线 `1db305f` | D4 `aad434a` | 原预算 |
+| --- | --- | --- | --- |
+| 8 个冷会话各指标最大值 | 16.5 / 0.9 / 59.4 | 15.0 / 1.0 / 59.1 | 各小于 40 / 8 / 150 |
+| 空闲 60 秒返回 | 12.3 / 0.8 / 61.3 | 12.5 / 0.8 / 68.0 | 各小于 40 / 8 / 150 |
+| 30 次热切换 P95 | 8.4 / 8.7 / 0.5 / 11.4 | 8.4 / 7.7 / 0.5 / 10.5 | 各小于 22 / 16.7 / 8 / 40 |
+| 热切换最长帧 / 长任务数 / 文本重测次数 | 8.5 / 0 / 0 | 8.5 / 0 / 0 | 最长帧小于 40，后两项均为 0 |
+
+#### 早期阶段复核记录
 
 C1 机器人回归基线中，论坛回应跳转单独运行 3 次均失败。模拟群的两条未读提及优先于回应，管理弹窗还会独立重读话题。`52d5322` 只调整测试数据，预载回应目标、隔离未读提及并让两处话题列表读取同一份数据。保留原断言，单独复跑 3 次均通过。
 
@@ -331,7 +349,7 @@ C1 媒体基线的 6 项失败中，5 项更新了用例。照片恢复核对实
 
 C1 已读回归在基线复现了 `message-actions.e2e.ts:784` 的提醒跳转失败。原用例只向 Store 注入消息，Mock 缺少定位和确认所需的记录。`a0e6e58` 改由模拟传输发布实时消息和提及计数，保留最新目标高亮和提醒清除断言，单跑连续 3 次通过。完整检查中 `localReadHistory.test.ts:260` 的话题搜索用例有一次超时。该文件在 `1fffe21` 和当前实现各连续 3 次通过，完整检查复跑通过，未改超时或断言。
 
-C1 编辑与删除扩大回归时，论坛阅读恢复和托盘积压回放分别遇到页面上下文销毁、无活动会话，单独复跑均通过。`message-removal.e2e.ts:80` 的相册用例在当前代码和 `5b7eea1` 均出现下方消息短暂位移。基线连续 3 次复现约 12 px 位移，超过 1 px 上限。保留断言，待 D4 复核视口与退场动画。可用 `node node_modules/playwright/cli.js test message-removal.e2e.ts --grep "smoothly drops upper messages .album." --repeat-each=3` 复验。
+C1 编辑与删除扩大回归时，论坛阅读恢复和托盘积压回放分别遇到页面上下文销毁、无活动会话，单独复跑均通过。当时的相册删除用例在工作分支和 `5b7eea1` 均出现下方消息短暂位移，基线连续 3 次复现约 12 px。D4 沿用 1 px 上限，见[D4 复核记录](#d4-视口与性能复核)。
 
 C1 原始消息与按钮测试复现了旧连接回填缓存、离开聊天后打开链接、切换失败后复制旧内容及显示旧提示。与浏览器测试并行时，`localReadHistory.test.ts` 的 `viewMessages` 用例有一次未等到更新批次确认。该文件单独连续 4 次通过，后续定向及完整检查也通过，未调整等待时间或断言。
 
