@@ -25,6 +25,7 @@ import { bindMessageFile, matchesFileIdentity, messageFileCacheChanged, updateMe
 import { MediaFileRestorer } from "./mediaFileRestorer";
 import { createMediaActions } from "./telegramStore.media";
 import { SyncRetryQueue } from "../telegram/syncRetryQueue";
+import { ChatListOrder } from "./chatListOrder";
 import { ConversationHistory } from "./conversationHistory";
 import { draftKeyFor, historyScopeKey, isTopicKeyForChat, migrateChatKey, parseConversationKey } from "../telegram/conversationTarget";
 import { yieldToBackground } from "../utils/yieldToBackground";
@@ -37,7 +38,6 @@ import type { TelegramTransport } from "../telegram/transport";
 import type {
   CachedTelegramSnapshot,
   Chat,
-  ChatFolder,
   ChatManagement,
   ChatManagementCapabilities,
   ChatDraft,
@@ -348,32 +348,7 @@ export const createTelegramStore = (
     };
     const cachedChatIds = new Set<string>();
     const chatJoinTargets = new Map<string, string>();
-    const pendingPinnedReorders = new Map<string, {
-      serverOrders: Map<string, string | undefined>;
-      optimisticOrders: Map<string, string>;
-    }>();
-    const withListOrder = (chat: Chat, listId: string, order: string | undefined): Chat => {
-      const listOrderByFolder = { ...chat.listOrderByFolder };
-      if (order === undefined) delete listOrderByFolder[listId];
-      else listOrderByFolder[listId] = order;
-      return { ...chat, listOrderByFolder };
-    };
-    const chatsWithServerOrders = (chats: Map<string, Chat>) => {
-      if (pendingPinnedReorders.size === 0) return chats;
-      const result = new Map(chats);
-      for (const [listId, reorder] of pendingPinnedReorders) {
-        for (const [chatId, order] of reorder.serverOrders) {
-          const chat = result.get(chatId);
-          if (chat) result.set(chatId, withListOrder(chat, listId, order));
-        }
-      }
-      return result;
-    };
-    let pendingFolderReorder: {
-      generation: number;
-      order: string[];
-      serverFolders?: ChatFolder[];
-    } | undefined;
+    const listOrder = new ChatListOrder();
     let syncGeneration = 0;
     let hasConnected = false;
     const syncRetries = new SyncRetryQueue(() =>
@@ -1198,8 +1173,7 @@ export const createTelegramStore = (
       retireSends();
       chatJoinTargets.clear();
       history.clear();
-      pendingPinnedReorders.clear();
-      pendingFolderReorder = undefined;
+      listOrder.reset(get());
       removedMessageIds.clear();
       deletedHistory.clear();
       historyDeletionVersions.clear();
@@ -1509,7 +1483,7 @@ export const createTelegramStore = (
     const snapshotWithHistory = (state: TelegramState) => {
       const snapshot = cachedSnapshotFrom({
         ...state,
-        chats: chatsWithServerOrders(state.chats),
+        ...listOrder.confirmed(state),
         messages: pendingReactions.confirmedMessages(state.messages),
       }, profileController.getCachedProfiles());
       Object.assign(snapshot, emojiPickerController.snapshot());
@@ -2215,16 +2189,7 @@ export const createTelegramStore = (
       }
 
       if (event.type === "folders.replaced") {
-        let folders = event.folders;
-        const reorder = pendingFolderReorder;
-        if (reorder?.generation === accountGeneration && !accountTransition) {
-          reorder.serverFolders = folders;
-          const byId = new Map(folders.filter((folder) => folder.id !== "archive").map((folder) => [folder.id, folder]));
-          if (byId.size === reorder.order.length && reorder.order.every((id) => byId.has(id))) {
-            // Keep the pending order visible while still accepting current titles and icons.
-            folders = [...reorder.order.map((id) => byId.get(id)!), ...folders.filter((folder) => folder.id === "archive")];
-          }
-        }
+        const folders = listOrder.observeFolders(event.folders);
         const activeFolderExists = folders.some(
           (folder) => folder.id === get().chatFilter,
         );
@@ -2270,14 +2235,7 @@ export const createTelegramStore = (
         for (let chat of incomingChats) {
           cachedChatIds.delete(chat.id);
           if (!transport.usesLocalReadState?.(chat.id)) chat = forumUnreadState.observeChat(chat);
-          for (const [listId, reorder] of pendingPinnedReorders) {
-            if (!reorder.serverOrders.has(chat.id)) continue;
-            reorder.serverOrders.set(chat.id, chat.listOrderByFolder?.[listId]);
-            if (isChatPinnedInFolder(chat, listId) && chat.folderIds.includes(listId)) {
-              chat = withListOrder(chat, listId, reorder.optimisticOrders.get(chat.id));
-            }
-          }
-          chats.set(chat.id, chat);
+          chats.set(chat.id, listOrder.observeChat(chat));
         }
         if (event.type === "chats.upserted" && event.initialSyncComplete) {
           // Drop only unconfirmed cache positions, never membership or history.
@@ -2742,6 +2700,7 @@ export const createTelegramStore = (
         accountPending: true,
         accountSwitching,
         ...readPatch,
+        ...listOrder.reset(get()),
         ...retireMessageActions(),
         ...retireChatCreation(),
         ...blockedSendersController.reset(),
@@ -2841,7 +2800,7 @@ export const createTelegramStore = (
         state.authorization.kind !== "ready" ||
         !state.chats.has(chatId) ||
         state.chatManagementPending.has(chatId) ||
-        [...pendingPinnedReorders.values()].some((reorder) => reorder.serverOrders.has(chatId))
+        listOrder.includes(chatId)
       ) return false;
 
       const pending = new Set(state.chatManagementPending);
@@ -3507,6 +3466,7 @@ export const createTelegramStore = (
           accountPending: true,
           accountSwitching: false,
           ...suspendReads(),
+          ...listOrder.reset(get()),
           ...retireMessageActions(),
           ...retireChatCreation(),
           ...blockedSendersController.reset(),
@@ -3730,72 +3690,27 @@ export const createTelegramStore = (
         },
       ),
       reorderPinnedChats: async (chatListId, orderedChatIds) => {
-        const generation = accountGeneration;
-        const isCurrent = () => generation === accountGeneration && !accountTransition;
-        if (!isCurrent() || get().authorization.kind !== "ready" || pendingPinnedReorders.has(chatListId)) return false;
-        const pinnedChats = filterAndSortChats(get().chats.values(), chatListId, "")
-          .filter((chat) => isChatPinnedInFolder(chat, chatListId));
-        const currentIds = pinnedChats.map((chat) => chat.id);
-        const uniqueIds = [...new Set(orderedChatIds)];
-        if (
-          uniqueIds.length !== currentIds.length ||
-          uniqueIds.some((chatId) => !currentIds.includes(chatId))
-        ) return false;
-        if (uniqueIds.every((chatId, index) => chatId === currentIds[index])) return true;
+        const isCurrent = beginMessageAction();
+        if (!isCurrent) return false;
+        const order = listOrder.beginPins(get(), chatListId, orderedChatIds);
+        if (typeof order === "boolean") return order;
+        set({ chats: order.chats, operationError: undefined });
+        if (!isCurrent()) return false;
 
-        if (currentIds.some((id) => get().chatManagementPending.has(id))) return false;
-        const serverOrders = new Map(pinnedChats.map((chat) => [chat.id, chat.listOrderByFolder?.[chatListId]]));
-        const optimisticOrders = new Map<string, string>();
-        const chats = new Map(get().chats);
-        const rankBase = BigInt(uniqueIds.length);
-        for (const [index, chatId] of uniqueIds.entries()) {
-          const chat = chats.get(chatId);
-          if (!chat) return false;
-          const order = String(rankBase - BigInt(index));
-          optimisticOrders.set(chatId, order);
-          chats.set(chatId, {
-            ...chat,
-            listOrderByFolder: { ...chat.listOrderByFolder, [chatListId]: order },
-          });
-        }
-        pendingPinnedReorders.set(chatListId, { serverOrders, optimisticOrders });
-        set({ chats, operationError: undefined });
-
-        const settleOrder = () => {
-          const latest = new Map(get().chats);
-          for (const [id, order] of serverOrders) {
-            const chat = latest.get(id);
-            if (chat) latest.set(id, withListOrder(chat, chatListId, order));
-          }
-          pendingPinnedReorders.delete(chatListId);
-          set({ chats: latest });
-        };
-
+        let failure: string | undefined;
         try {
-          await transport.setPinnedChats(chatListId, uniqueIds);
-          if (!isCurrent()) return false;
-          const confirmedIds = filterAndSortChats(chatsWithServerOrders(get().chats).values(), chatListId, "")
-            .filter((chat) => isChatPinnedInFolder(chat, chatListId)).map((chat) => chat.id);
-          if (confirmedIds.length !== uniqueIds.length || uniqueIds.some((id, index) => confirmedIds[index] !== id)) {
-            throw new Error(translate("Telegram 未确认置顶顺序"));
-          }
-          settleOrder();
-          await flushCachedSnapshot().catch(() => {
-            if (isCurrent()) set({ cacheHealth: "invalid" });
-          });
-          return isCurrent();
+          await transport.setPinnedChats(chatListId, order.request.ids);
         } catch (error) {
-          if (!isCurrent()) return false;
-          settleOrder();
-          await flushCachedSnapshot().catch(() => {
-            if (isCurrent()) set({ cacheHealth: "invalid" });
-          });
-          if (!isCurrent()) return false;
-          set({
-            operationError: error instanceof Error ? error.message : translate("无法调整置顶顺序"),
-          });
-          return false;
+          failure = errorMessage(error, translate("无法调整置顶顺序"));
         }
+        const result = listOrder.finishPins(order.request, get().chats);
+        if (!result) return false;
+        if (!result.confirmed) failure ??= translate("Telegram 未确认置顶顺序");
+        set({ chats: result.chats, operationError: failure });
+        await flushCachedSnapshot().catch(() => {
+          if (isCurrent()) set({ cacheHealth: "invalid" });
+        });
+        return !failure && isCurrent();
       },
       setChatMuted: (chatId, muted) => {
         if (get().chats.get(chatId)?.kind === "saved") {
@@ -3905,68 +3820,31 @@ export const createTelegramStore = (
           [...get().chats.values()].every((chat) => !chat.folderIds.includes(folderId)),
       )),
       reorderChatFolders: async (orderedFolderIds) => {
-        const state = get();
-        const generation = accountGeneration;
-        const isCurrent = () => generation === accountGeneration && !accountTransition;
-        const reorderableFolders = state.folders.filter((folder) => folder.id !== "archive");
-        const currentIds = reorderableFolders.map((folder) => folder.id);
-        const uniqueIds = [...new Set(orderedFolderIds)];
-        if (
-          state.authorization.kind !== "ready" ||
-          !isCurrent() ||
-          state.folderManagementPending ||
-          uniqueIds.length !== orderedFolderIds.length ||
-          uniqueIds.length !== currentIds.length ||
-          uniqueIds.some((folderId) => !currentIds.includes(folderId))
-        ) return false;
-        if (uniqueIds.every((folderId, index) => folderId === currentIds[index])) return true;
+        const isCurrent = beginMessageAction();
+        if (!isCurrent || get().folderManagementPending) return false;
+        const order = listOrder.beginFolders(get().folders, orderedFolderIds);
+        if (typeof order === "boolean") return order;
+        set({ folders: order.folders, folderManagementPending: true, operationError: undefined });
+        if (!isCurrent()) return false;
 
-        const originalIds = state.folders.map((folder) => folder.id);
-        const reorder = { generation, order: uniqueIds, serverFolders: undefined as ChatFolder[] | undefined };
-        pendingFolderReorder = reorder;
-        const byId = new Map(reorderableFolders.map((folder) => [folder.id, folder]));
-        const optimisticFolders = [
-          ...uniqueIds.map((folderId) => byId.get(folderId)!),
-          ...state.folders.filter((folder) => folder.id === "archive"),
-        ];
-        set({
-          folders: optimisticFolders,
-          folderManagementPending: true,
-          operationError: undefined,
-        });
+        let failure: string | undefined;
         try {
-          await transport.reorderChatFolders(uniqueIds);
-          if (!isCurrent()) return false;
-          const confirmedIds = (reorder.serverFolders ?? get().folders)
-            .filter((folder) => folder.id !== "archive")
-            .map((folder) => folder.id);
-          if (confirmedIds.length !== uniqueIds.length || !uniqueIds.every((folderId, index) => folderId === confirmedIds[index])) {
-            throw new Error(translate("Telegram 未确认文件夹顺序"));
-          }
-          pendingFolderReorder = undefined;
-          await flushCachedSnapshot().catch(() => {
-            if (isCurrent()) set({ cacheHealth: "invalid" });
-          });
-          return isCurrent();
+          await transport.reorderChatFolders(order.request.ids);
         } catch (error) {
-          if (!isCurrent()) return false;
-          const latestFolders = get().folders;
-          const latestIds = latestFolders
-            .filter((folder) => folder.id !== "archive")
-            .map((folder) => folder.id);
-          if (reorder.serverFolders) {
-            set({ folders: reorder.serverFolders });
-          } else if (latestIds.length === uniqueIds.length && uniqueIds.every((folderId, index) => folderId === latestIds[index])) {
-            const latestById = new Map(latestFolders.map((folder) => [folder.id, folder]));
-            set({ folders: originalIds.flatMap((id) => latestById.has(id) ? [latestById.get(id)!] : []) });
-          }
-          set({ operationError: errorMessage(error, translate("无法调整文件夹顺序")) });
+          failure = errorMessage(error, translate("无法调整文件夹顺序"));
+        }
+        const result = listOrder.finishFolders(order.request);
+        if (!result) return false;
+        if (!result.confirmed) failure ??= translate("Telegram 未确认文件夹顺序");
+        set({ folders: result.folders, folderManagementPending: false, operationError: failure });
+        if (failure) {
           scheduleCacheWrite();
           return false;
-        } finally {
-          if (pendingFolderReorder === reorder) pendingFolderReorder = undefined;
-          if (isCurrent()) set({ folderManagementPending: false });
         }
+        await flushCachedSnapshot().catch(() => {
+          if (isCurrent()) set({ cacheHealth: "invalid" });
+        });
+        return isCurrent();
       },
       setChatFolderMembership: async (folderId, chatId, included) => {
         const chat = get().chats.get(chatId);

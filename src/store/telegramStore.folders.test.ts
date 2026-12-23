@@ -13,6 +13,38 @@ async function fixture() {
 }
 
 describe("folder operation completion", () => {
+  it("keeps folder previews out of snapshots and requires a server order to confirm them", async () => {
+    const { store, transport } = await fixture();
+    let release!: () => void;
+    vi.spyOn(transport, "reorderChatFolders").mockImplementation(() => new Promise<void>(resolve => { release = resolve; }));
+    const save = vi.spyOn(transport, "saveCachedSnapshot");
+    const original = store.getState().folders;
+    const request = store.getState().reorderChatFolders(["folder:work", "main"]);
+    expect(store.getState().folders[0].id).toBe("folder:work");
+    expect(await store.getState().rebuildCachedSnapshot()).toBe(true);
+    expect(save.mock.calls.at(-1)?.[0].folders.map(folder => folder.id)).toEqual(original.map(folder => folder.id));
+    release();
+    expect(await request).toBe(false);
+    expect(store.getState().folders).toEqual(original);
+    expect(store.getState().operationError).toBe("Telegram 未确认文件夹顺序");
+  });
+
+  it("retires an old reorder when switching fails, without releasing the replacement", async () => {
+    const { store, transport } = await fixture();
+    let release!: () => void;
+    vi.spyOn(transport, "reorderChatFolders").mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+    vi.spyOn(transport, "saveCachedSnapshot").mockRejectedValueOnce(new Error("disk unavailable"));
+    const requested = ["folder:work", "main"];
+    const pending = store.getState().reorderChatFolders(requested);
+    expect(await store.getState().switchAccount("second")).toBe(false);
+    expect(store.getState().folders[0].id).toBe("main");
+    expect(await store.getState().reorderChatFolders(requested)).toBe(true);
+    release();
+    expect(await pending).toBe(false);
+    expect(store.getState().folders[0].id).toBe("folder:work");
+    expect(store.getState().operationError).toBeUndefined();
+  });
+
   it.each([true, false])("keeps confirmed channel membership=%s when the UI cache cannot be saved", async included => {
     const { transport, store } = await fixture();
     await transport.setChatFolderMembership("folder:work", "chat-release", !included);

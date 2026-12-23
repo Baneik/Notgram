@@ -4471,7 +4471,7 @@ describe("chat filtering", () => {
     expect(store.getState().folderManagementPending).toBe(false);
   });
 
-  it("replaces a cached optimistic folder order after rollback", async () => {
+  it("caches the server folder order and latest titles both before and after rollback", async () => {
     vi.useFakeTimers();
     try {
       let release: () => void = () => undefined;
@@ -4491,7 +4491,9 @@ describe("chat filtering", () => {
       const reordering = store.getState().reorderChatFolders(["folder:work", "main"]);
       await transport.renameChatFolder("folder:work", "Updated");
       await vi.advanceTimersByTimeAsync(10_001);
-      expect(transport.savedSnapshot?.folders.map((folder) => folder.id)).toEqual(["folder:work", "main", "archive"]);
+      expect(store.getState().folders.map(folder => folder.id)).toEqual(["folder:work", "main", "archive"]);
+      expect(transport.savedSnapshot?.folders.map(folder => folder.id)).toEqual(["main", "folder:work", "archive"]);
+      expect(transport.savedSnapshot?.folders[1].title).toBe("Updated");
       release();
       await expect(reordering).resolves.toBe(false);
       await vi.advanceTimersByTimeAsync(10_001);
