@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import { useTelegramStore } from "../store/telegramStore";
 import { addMessageSelectionGroups, isSelectableMessage, messageSelectionGroups, toggleMessageSelectionGroup } from "../utils/messageSelection";
 import { messageCanBeSaved } from "../telegram/messageLifecycle";
 import { canForwardMessage } from "../utils/messageActionPermissions";
@@ -50,6 +51,7 @@ export const useMessageForwarding = ({
   onLoadMessageProperties,
   onForwardMessages,
 }: MessageForwardingOptions) => {
+  const workspace = useTelegramStore(state => state.messageActionSignal);
   const [selectionActive, setSelectionActive] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [loadingIds, setLoadingIds] = useState<Set<string>>(new Set());
@@ -89,7 +91,7 @@ export const useMessageForwarding = ({
     setTargetSnapshot(captureTargets());
     selectionPermissionRequestsRef.current.clear();
     return () => { operationGenerationRef.current += 1; };
-  }, [conversationIdentity, chatId]);
+  }, [conversationIdentity, chatId, workspace]);
 
   useEffect(() => {
     setSelectedIds((current) => {
@@ -231,7 +233,7 @@ export const useMessageForwarding = ({
     target: Chat,
   ) => {
     const ordered = orderedMessageIds(messageIds);
-    if (!chatId || ordered.length === 0 || pending) return;
+    if (!chatId || ordered.length === 0 || pending || workspace.aborted) return;
     if (target.isForum) {
       openDialogForMessages(ordered, target.id);
       return;
@@ -240,16 +242,16 @@ export const useMessageForwarding = ({
     setPending(true);
     setPendingTargetId(target.id);
     await onForwardMessages(chatId, ordered, target.id);
-    if (generation !== operationGenerationRef.current) return;
+    if (workspace.aborted || generation !== operationGenerationRef.current) return;
     setPending(false);
     setPendingTargetId(undefined);
-  }, [chatId, onForwardMessages, openDialogForMessages, orderedMessageIds, pending]);
+  }, [chatId, onForwardMessages, openDialogForMessages, orderedMessageIds, pending, workspace]);
 
   const confirm = useCallback(async (
     selectedTargets: ForwardTargetSelection[],
     description: string,
   ) => {
-    if (!chatId || pending || !dialogAllowed || selectedTargets.length === 0) return;
+    if (!chatId || pending || !dialogAllowed || selectedTargets.length === 0 || workspace.aborted) return;
     const generation = operationGenerationRef.current;
     setPending(true);
     const failedMessageIds = new Set<string>();
@@ -262,7 +264,8 @@ export const useMessageForwarding = ({
         target.topicId,
         description.trim() || undefined,
       );
-      if (generation !== operationGenerationRef.current) return;
+      // A failed transition can retire this dialog after a successful first target.
+      if (workspace.aborted || generation !== operationGenerationRef.current) return;
       if (!result) {
         forwardMessageIds.forEach((messageId) => failedMessageIds.add(messageId));
         // A cancelled account batch must not start another target on the new account.
@@ -283,7 +286,7 @@ export const useMessageForwarding = ({
       return;
     }
     clearSelection();
-  }, [chatId, clearSelection, dialogAllowed, forwardMessageIds, onForwardMessages, pending, selectionActive]);
+  }, [chatId, clearSelection, dialogAllowed, forwardMessageIds, onForwardMessages, pending, selectionActive, workspace]);
 
   const closeDialog = useCallback(() => {
     if (pending) return;

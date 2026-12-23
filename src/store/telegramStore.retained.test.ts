@@ -4,6 +4,7 @@ import type { TelegramEventListener } from "../telegram/transport";
 import type { CachedTelegramSnapshot, Message, MessageFileState, TelegramEvent, SendMessageInput, TelegramAccount } from "../telegram/types";
 import { createTelegramStore, type MessageChangeEvent } from "./telegramStore";
 import { preferencesStore } from "./preferencesStore";
+import { conversationActivityStore } from "./conversationActivity";
 import { cachedSnapshotFrom } from "./telegramStore.cache";
 import { projectHistoryWindow } from "./conversationHistory";
 import { ManagedDownloadIndex } from "../utils/downloadManager";
@@ -443,7 +444,7 @@ it.each([
   expect(result).toEqual({ forwardedCount: 1, failedMessageIds: [] });
   const text = `${author}\nHello`;
   expect(send).toHaveBeenCalledWith({
-    chatId: "chat-mia", topicId: undefined, clearDraft: false, text,
+    chatId: "chat-mia", topicId: undefined, clearDraft: false, text, signal: store.getState().messageActionSignal,
     entities: [
       { kind: "blockquote", offset: 0, length: text.length },
       ...(senderId === "u-jules" ? [{ kind: "mentionName", offset: 0, length: author.length, userId: senderId }] : []),
@@ -475,6 +476,55 @@ it("reports an unavailable retained media file as a failure without sending its 
     .toEqual({ forwardedCount: 1, failedMessageIds: [photo.id] });
   expect(sendText).not.toHaveBeenCalled();
 });
+
+for (const transition of ["switch", "failed switch", "failed logout"]) {
+  it.each(["live", "retained text", "retained media", "description"])(
+    `retires a pending %s forward on ${transition} without resuming the batch`, async stage => {
+      const { store, transport, source, photo, archive } = await fixture();
+      archive(photo);
+      archive({ ...source, id: "retained", content: { kind: "text", text: "quoted" } });
+      const state = store.getState();
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      const calls: string[] = [];
+      const owners: (AbortSignal | undefined)[] = [];
+      const wait = async (kind: string, signal?: AbortSignal) => {
+        calls.push(kind);
+        owners.push(signal);
+        if (kind === stage) await gate;
+        signal?.throwIfAborted();
+      };
+      vi.spyOn(transport, "forwardMessages").mockImplementation(async input => {
+        await wait("live", input.signal);
+        return { forwardedCount: input.messageIds.length, failedMessageIds: [] };
+      });
+      vi.spyOn(transport, "sendMediaCopy").mockImplementation(input => wait("retained media", input.signal));
+      vi.spyOn(transport, "sendMessage").mockImplementation(input =>
+        wait(input.text === "note" ? "description" : "retained text", input.signal));
+      const ids = stage === "description" ? [source.id] : [source.id, "retained", photo.id, "p-2"];
+      const forwarding = state.forwardMessages(source.chatId, ids, "chat-mia", undefined, "note");
+      await vi.waitFor(() => expect(calls.at(-1)).toBe(stage));
+      const attempted = [...calls];
+      expect(owners.every(signal => signal === state.messageActionSignal)).toBe(true);
+      if (transition === "failed logout") {
+        vi.spyOn(transport, "logOut").mockRejectedValueOnce(new Error("logout failed"));
+        expect(await state.logOutCurrentAccount()).toBe(false);
+      } else {
+        if (transition === "failed switch") {
+          vi.spyOn(transport, "saveCachedSnapshot").mockRejectedValueOnce(new Error("cannot save"));
+        }
+        expect(await state.switchAccount("secondary")).toBe(transition === "switch");
+      }
+      store.setState({ operationError: "current" });
+      const records = conversationActivityStore.getState().records;
+      release();
+      expect(await forwarding).toBeUndefined();
+      expect(calls).toEqual(attempted);
+      expect(store.getState().operationError).toBe("current");
+      expect(conversationActivityStore.getState().records).toBe(records);
+    },
+  );
+}
 
 it.each([false, true])("cancels retained forwarding and its description on account switch (rejection: %s)", async reject => {
   const accounts: TelegramAccount[] = ["default", "secondary"].map(id => ({ id, userId: id, displayName: id, avatar: { label: id, color: "#3390ec" } }));

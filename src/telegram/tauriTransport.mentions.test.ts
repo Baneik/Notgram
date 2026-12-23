@@ -237,6 +237,20 @@ describe("native mention preparation", () => {
     expect(request.mock.calls.filter(([value]) => value["@type"] === "getMessage").map(([value]) => value.message_id)).toEqual([2097152, 1048576]);
   });
 
+  it("stops a retained copy during mention preparation even when the native session survives", async () => {
+    const { transport, internal, request } = fixture("ready");
+    const owner = new AbortController();
+    let release!: () => void;
+    internal.mentionService.prepare = () => new Promise<void>(resolve => { release = resolve; });
+    const pending = transport.sendMediaCopy({ chatId: input.chatId, signal: owner.signal, content: {
+      kind: "file", fileId: 91, fileName: "test.txt", sizeLabel: "4 B", caption: input.text, captionEntities: entities,
+    } });
+    owner.abort();
+    release();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it("prepares retained media captions without changing their mention entities", async () => {
     const { transport, request } = fixture();
     await transport.sendMediaCopy({ chatId: input.chatId, content: {

@@ -5161,10 +5161,10 @@ export const createTelegramStore = (
         chatId ? get().deleteMessagesFromChat(chatId, [messageId], revoke) : Promise.resolve(false),
 
       forwardMessages: async (fromChatId, messageIds, toChatId, toTopicId, description) => {
-        if (accountTransition || !get().chats.has(fromChatId) || !get().chats.has(toChatId)) return undefined;
-        const generation = accountGeneration;
+        const isCurrent = beginMessageAction();
+        if (!isCurrent || !get().chats.has(fromChatId) || !get().chats.has(toChatId)) return undefined;
+        const signal = messageActions.signal;
         const accountId = get().activeAccountId;
-        const isCurrent = () => generation === accountGeneration && !accountTransition;
         const uniqueMessageIds = [...new Set(messageIds)];
         if (uniqueMessageIds.length === 0) return undefined;
         if (uniqueMessageIds.length > 100) {
@@ -5186,17 +5186,17 @@ export const createTelegramStore = (
             }
             try {
               if (!message?.isLocallyDeleted) {
-                const forwarded = await transport.forwardMessages({ fromChatId, toChatId, toTopicId, messageIds: batchIds });
+                const forwarded = await transport.forwardMessages({ fromChatId, toChatId, toTopicId, messageIds: batchIds, signal });
                 result.forwardedCount += forwarded.forwardedCount;
                 result.failedMessageIds.push(...forwarded.failedMessageIds);
               } else if (message.content.kind === "media" || message.content.kind === "file") {
-                await transport.sendMediaCopy({ chatId: toChatId, topicId: toTopicId, content: message.content });
+                await transport.sendMediaCopy({ chatId: toChatId, topicId: toTopicId, content: message.content, signal });
                 result.forwardedCount += 1;
               } else {
                 const author = senderNameForMessage(message, get().users, get().chats.get(fromChatId)!, get().chats);
                 const quote = retainedMessageQuote(message.content, author, undefined, message.senderId);
                 if (!quote.text) throw new Error(translate("消息转发失败"));
-                await transport.sendMessage({ chatId: toChatId, topicId: toTopicId, ...quote, clearDraft: false });
+                await transport.sendMessage({ chatId: toChatId, topicId: toTopicId, ...quote, clearDraft: false, signal });
                 result.forwardedCount += 1;
               }
             } catch {
@@ -5214,6 +5214,7 @@ export const createTelegramStore = (
                 text: normalizedDescription,
                 entities: [],
                 clearDraft: false,
+                signal,
               });
             } catch (error) {
               descriptionError = errorMessage(error, translate("转发成功，但描述发送失败"));

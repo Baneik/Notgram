@@ -2538,7 +2538,8 @@ export class MockTelegramTransport implements TelegramTransport {
     this.refreshChatPreview(chatId);
   }
 
-  async forwardMessages({ fromChatId, toChatId, toTopicId, messageIds }: ForwardMessagesInput): Promise<ForwardMessagesResult> {
+  async forwardMessages({ fromChatId, toChatId, toTopicId, messageIds, signal }: ForwardMessagesInput): Promise<ForwardMessagesResult> {
+    signal?.throwIfAborted();
     const uniqueMessageIds = [...new Set(messageIds)];
     const selected = uniqueMessageIds
       .map((messageId) => this.snapshot.messages.find(
@@ -2583,7 +2584,8 @@ export class MockTelegramTransport implements TelegramTransport {
     return { forwardedCount: selected.length, failedMessageIds: [] };
   }
 
-  async sendMediaCopy({ chatId, topicId, content }: SendMediaCopyInput) {
+  async sendMediaCopy({ chatId, topicId, content, signal }: SendMediaCopyInput) {
+    signal?.throwIfAborted();
     inputMediaCopy(content);
     this.appendMessage({
       id: crypto.randomUUID(), chatId, topicId, senderId: this.snapshot.currentUserId,

@@ -817,7 +817,7 @@ export class TauriMessageMediaService {
   }
 
   async forwardMessages(input: ForwardMessagesInput): Promise<ForwardMessagesResult> {
-    const generation = this.context.sessionGeneration();
+    const assertCurrent = this.sendGuard(input.signal);
     const messageIds = [...new Set(input.messageIds.map(numericId))]
       .sort((left, right) => left - right);
     if (messageIds.length === 0) throw new Error(translate("请选择要转发的消息"));
@@ -832,8 +832,8 @@ export class TauriMessageMediaService {
       send_copy: false,
       remove_caption: false,
     });
+    assertCurrent();
     const forwarded = Array.isArray(response.messages) ? response.messages : [];
-    if (generation !== this.context.sessionGeneration()) throw new Error(translate("账号已切换，发送已取消"));
     const failedMessageIds: string[] = [];
     let forwardedCount = 0;
     for (const [index, messageId] of messageIds.entries()) {
@@ -849,9 +849,9 @@ export class TauriMessageMediaService {
   }
 
   async sendMediaCopy(input: SendMediaCopyInput) {
-    const generation = this.context.sessionGeneration();
+    const assertCurrent = this.sendGuard(input.signal);
     await this.context.prepareMentions(input.chatId, input.content.caption ?? "", input.content.captionEntities);
-    if (generation !== this.context.sessionGeneration()) throw new Error(translate("账号已切换，发送已取消"));
+    assertCurrent();
     const response = await this.context.request({
       "@type": "sendMessage",
       chat_id: numericId(input.chatId),
@@ -861,9 +861,8 @@ export class TauriMessageMediaService {
       reply_markup: null,
       input_message_content: inputMediaCopy(input.content),
     });
-    if (generation === this.context.sessionGeneration() && response["@type"] === "message") {
-      this.context.emitMessage(response, true);
-    }
+    assertCurrent();
+    if (response["@type"] === "message") this.context.emitMessage(response, true);
   }
 
   async setChatDraft(input: SetChatDraftInput) {

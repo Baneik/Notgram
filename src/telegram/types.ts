@@ -1273,7 +1273,7 @@ export interface DeleteMessageInput {
   revoke: boolean;
 }
 
-export interface ForwardMessagesInput {
+export interface ForwardMessagesInput extends SendScope {
   fromChatId: string;
   toChatId: string;
   toTopicId?: string;
@@ -1384,7 +1384,7 @@ export interface ChatHistoryPage {
   nextFromMessageId?: string;
 }
 
-export interface SendMediaCopyInput {
+export interface SendMediaCopyInput extends SendScope {
   chatId: string;
   topicId?: string;
   content: Extract<MessageContent, { kind: "media" | "file" }>;

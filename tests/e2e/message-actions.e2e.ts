@@ -171,6 +171,47 @@ test("forwarding ranks quick targets and sends to multiple chats with a descript
   ]);
 });
 
+for (const transition of ["logout", "switch"] as const) {
+  test(`forwarding stops between targets after a failed ${transition}`, async ({ page }) => {
+    await page.goto("/");
+    const source = await revealVirtualMessage(page, "p-2");
+    await page.evaluate(async transition => {
+      const { telegramStore } = await import("/src/store/telegramStore.ts" as string) as typeof import("../../src/store/telegramStore");
+      const { MockTelegramTransport } = await import("/src/telegram/mockTransport.ts" as string) as typeof import("../../src/telegram/mockTransport");
+      const fail = async () => { throw new Error("transition failed"); };
+      if (transition === "logout") MockTelegramTransport.prototype.logOut = fail;
+      else MockTelegramTransport.prototype.saveCachedSnapshot = fail;
+      const { forwardMessages, logOutCurrentAccount, switchAccount } = telegramStore.getState();
+      const targets: string[] = [];
+      Object.assign(window, { targets });
+      telegramStore.setState({
+        forwardMessages: async (...args) => {
+          targets.push(args[2]);
+          const result = await forwardMessages(...args);
+          if (targets.length === 1 && result?.forwardedCount === 1) {
+            if (transition === "logout") await logOutCurrentAccount();
+            else await switchAccount("secondary");
+          }
+          return result;
+        },
+      });
+    }, transition);
+    await source.locator(".message-bubble-shell").click({ button: "right" });
+    await chooseMessageMenuItem(page, "转发");
+    const dialog = page.getByRole("dialog", { name: "转发 1 条消息" });
+    await dialog.locator(".forward-target-row").filter({ hasText: "Mia Chen" }).click();
+    await dialog.locator(".forward-target-row").filter({ hasText: "产品讨论" }).click();
+    await dialog.getByLabel("转发附言").fill("first target only");
+    await dialog.getByRole("button", { name: "转发", exact: true }).click();
+    await expect.poll(() => page.evaluate(async () => {
+      const { telegramStore } = await import("/src/store/telegramStore.ts" as string) as typeof import("../../src/store/telegramStore");
+      return telegramStore.getState().accountError;
+    })).toBe("transition failed");
+    await expect(dialog).toBeHidden();
+    expect(await page.evaluate(() => (window as unknown as { targets: string[] }).targets)).toEqual(["chat-mia"]);
+  });
+}
+
 test("conversation multi-select uses full message rows and album forwarding uses the whole group", async ({ page }) => {
   await page.goto("/");
 
