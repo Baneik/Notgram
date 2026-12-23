@@ -24,17 +24,17 @@ test("forum groups reopen the last topic and expose compact horizontal navigatio
     return telegramStore.getState().forumTopicsLoading.has("chat-forum");
   }, "/src/store/telegramStore.ts")).toBe(false);
   await page.evaluate(async (storePath) => {
-    const module = await import(storePath) as {
-      telegramStore: {
-        getState: () => { forumTopics: Map<string, Array<{ id: string; unreadCount: number; unreadReactionCount: number }>> };
-        setState: (state: { forumTopics: Map<string, Array<{ id: string; unreadCount: number; unreadReactionCount: number }>> }) => void;
-      };
+    const { telegramStore } = await import(storePath) as typeof import("../../src/store/telegramStore");
+    const { MockTelegramTransport } = await import("/src/telegram/mockTransport.ts" as string) as typeof import("../../src/telegram/mockTransport");
+    // The management dialog reads a fresh page, independent of the visible topic strip.
+    const getTopics = MockTelegramTransport.prototype.getForumTopics;
+    MockTelegramTransport.prototype.getForumTopics = async function (input) {
+      const page = await getTopics.call(this, input);
+      const design = page.topics.find(topic => topic.chatId === "chat-forum" && topic.id === "18");
+      if (design) Object.assign(design, { unreadCount: 0, unreadReactionCount: 2 });
+      return page;
     };
-    const forumTopics = new Map(module.telegramStore.getState().forumTopics);
-    forumTopics.set("chat-forum", (forumTopics.get("chat-forum") ?? []).map((topic) => topic.id === "18"
-      ? { ...topic, unreadCount: 0, unreadReactionCount: 2 }
-      : topic));
-    module.telegramStore.setState({ forumTopics });
+    await telegramStore.getState().loadForumTopics("chat-forum");
   }, "/src/store/telegramStore.ts");
   const reactionTopicTab = strip.locator('[data-topic-id="18"]');
   await expect(reactionTopicTab).toHaveAttribute("aria-label", "设计反馈，2 条未读回应");
@@ -73,26 +73,19 @@ test("forum groups reopen the last topic and expose compact horizontal navigatio
   await expect(page.getByRole("button", { name: "返回话题列表" })).toHaveCount(0);
   await expect(page.locator('[data-message-id="forum-release-1"]')).toBeVisible();
   await page.evaluate(async (storePath) => {
-    const module = await import(storePath) as {
-      telegramStore: {
-        getState: () => {
-          messages: Map<string, Message[]>;
-          unreadAttentionMessageIds: Map<string, string[]>;
-        };
-        setState: (state: {
-          messages: Map<string, Message[]>;
-          unreadAttentionMessageIds: Map<string, string[]>;
-        }) => void;
-      };
-    };
-    const state = module.telegramStore.getState();
+    const { telegramStore } = await import(storePath) as typeof import("../../src/store/telegramStore");
+    await telegramStore.getState().loadMessage("chat-forum", "forum-design-1");
+    const state = telegramStore.getState();
+    // The fixture also has two unindexed mentions, which take priority over the reaction jump.
+    const chats = new Map(state.chats);
+    chats.set("chat-forum", { ...chats.get("chat-forum")!, unreadMentionCount: 0 });
     const messages = new Map(state.messages);
     messages.set("chat-forum", (messages.get("chat-forum") ?? []).map((message) => message.id === "forum-design-1"
       ? { ...message, containsUnreadReaction: true }
       : message));
     const unreadAttentionMessageIds = new Map(state.unreadAttentionMessageIds);
     unreadAttentionMessageIds.set("chat-forum", ["forum-design-1"]);
-    module.telegramStore.setState({ messages, unreadAttentionMessageIds });
+    telegramStore.setState({ chats, messages, unreadAttentionMessageIds });
   }, "/src/store/telegramStore.ts");
   const reactionJump = page.getByRole("button", { name: "跳到回应，1 条待查看" });
   await expect(reactionJump).toBeVisible();
