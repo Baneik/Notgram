@@ -783,30 +783,35 @@ test("partial replies map rendered Markdown back to an exact source quote", asyn
 
 test("mention and reply notifications jump newest-first and are consumed once", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 760 });
+  // Both context navigation and mention confirmations read from the transport.
+  await page.route("**/src/telegram/mockTransport.ts*", async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: `${await response.text()}
+      const connectForAttention = MockTelegramTransport.prototype.connect;
+      MockTelegramTransport.prototype.connect = function(listener, options) {
+        globalThis.deliverAttention = messages => {
+          const chat = this.snapshot.chats.find(chat => chat.id === "chat-product");
+          this.snapshot.messages.push(...messages);
+          for (const message of messages) {
+            listener({ type: "message.upsert", message: structuredClone(message), animateEntrance: true });
+          }
+          chat.unreadMentionCount = messages.filter(message => message.containsUnreadMention).length;
+          listener({ type: "chat.upsert", chat: structuredClone(chat) });
+        };
+        return connectForAttention.call(this, listener, options);
+      };
+    ` });
+  });
   await page.goto("/");
   await expect(page.locator(".message-list")).toHaveAttribute("aria-busy", "false");
   await scrollAwayFromBottom(page);
 
   await page.evaluate(async (modulePath) => {
-    const module = await import(modulePath) as {
-      telegramStore: {
-        getState: () => {
-          messages: Map<string, Array<Record<string, unknown>>>;
-          unreadAttentionMessageIds: Map<string, string[]>;
-        };
-        setState: (partial: {
-          messages: Map<string, Array<Record<string, unknown>>>;
-          unreadAttentionMessageIds: Map<string, string[]>;
-        }) => void;
-      };
-    };
-    const state = module.telegramStore.getState();
-    const messages = new Map(state.messages);
-    const current = [...(messages.get("chat-product") ?? [])];
-    const latest = current.at(-1);
-    if (!latest) return;
+    const { telegramStore } = await import(modulePath) as typeof import("../../src/store/telegramStore");
+    const latest = telegramStore.getState().messages.get("chat-product")!.at(-1)!;
+    const { deliverAttention } = window as typeof window & { deliverAttention: (messages: Message[]) => void };
     const timestamp = Date.now() + 5_000;
-    current.push(
+    deliverAttention([
       {
         ...latest,
         id: "p-attention-1",
@@ -829,17 +834,12 @@ test("mention and reply notifications jump newest-first and are consumed once", 
           kind: "message",
           messageId: "p-attention-own-target",
           outgoing: true,
-          senderName: "我",
-          text: "被引用的消息",
+          senderId: telegramStore.getState().currentUserId,
           content: { kind: "text", text: "被引用的消息" },
         },
         content: { kind: "text", text: "第二条引用回复" },
       },
-    );
-    messages.set("chat-product", current);
-    const unreadAttentionMessageIds = new Map(state.unreadAttentionMessageIds);
-    unreadAttentionMessageIds.set("chat-product", ["p-attention-1", "p-attention-2"]);
-    module.telegramStore.setState({ messages, unreadAttentionMessageIds });
+    ]);
   }, "/src/store/telegramStore.ts");
 
   const attentionButton = page.locator(".jump-to-attention");
