@@ -1,3 +1,5 @@
+mod message;
+
 use serde_json::{Value, json};
 use std::{collections::HashSet, path::Path};
 
@@ -256,7 +258,7 @@ pub(super) fn validate_webview_tdlib_request(request: &Value) -> Result<(), Stri
             validate_nonzero_identifier(request, "chat_id")?;
         }
         "clickChatSponsoredMessage" => {
-            validate_message_target(request)?;
+            message::validate_target(request)?;
             if request
                 .get("is_media_click")
                 .and_then(Value::as_bool)
@@ -677,8 +679,7 @@ pub(super) fn validate_webview_tdlib_request(request: &Value) -> Result<(), Stri
             validate_profile_text(request, "offset", 64, true, false)?;
         }
         "getCallbackQueryAnswer" => {
-            validate_nonzero_identifier(request, "chat_id")?;
-            validate_nonzero_identifier(request, "message_id")?;
+            message::validate_callback_target(request)?;
             let payload = request
                 .get("payload")
                 .and_then(Value::as_object)
@@ -803,7 +804,7 @@ pub(super) fn validate_webview_tdlib_request(request: &Value) -> Result<(), Stri
             {
                 return Err("Invalid report fields".to_string());
             }
-            validate_message_ids(request, "message_ids", 100)?;
+            message::validate_report_ids(request)?;
         }
         "reorderChatFolders" => {
             let folder_ids = request
@@ -914,7 +915,7 @@ pub(super) fn validate_webview_tdlib_request(request: &Value) -> Result<(), Stri
             }
         }
         "getMessageAddedReactions" => {
-            validate_message_target(request)?;
+            message::validate_target(request)?;
             let offset = request
                 .get("offset")
                 .and_then(Value::as_str)
@@ -943,7 +944,7 @@ pub(super) fn validate_webview_tdlib_request(request: &Value) -> Result<(), Stri
             }
         }
         "pinChatMessage" => {
-            validate_message_target(request)?;
+            message::validate_target(request)?;
             if request
                 .get("disable_notification")
                 .and_then(Value::as_bool)
@@ -956,7 +957,6 @@ pub(super) fn validate_webview_tdlib_request(request: &Value) -> Result<(), Stri
                 return Err("Pin options are missing".to_string());
             }
         }
-        "unpinChatMessage" => validate_message_target(request)?,
         "setChatMessageAutoDeleteTime" => {
             let time = request
                 .get("message_auto_delete_time")
@@ -976,9 +976,11 @@ pub(super) fn validate_webview_tdlib_request(request: &Value) -> Result<(), Stri
                 return Err("Invalid message date".to_string());
             }
         }
-        "getMessage" | "getMessageThread" => validate_message_target(request)?,
+        "getMessage" | "getMessageThread" | "unpinChatMessage" => {
+            message::validate_target(request)?
+        }
         "getMessageThreadHistory" => {
-            validate_message_target(request)?;
+            message::validate_target(request)?;
             if request
                 .get("from_message_id")
                 .and_then(Value::as_i64)
@@ -1074,7 +1076,7 @@ pub(super) fn validate_webview_tdlib_request(request: &Value) -> Result<(), Stri
         return Err("Private chats must be resolved from the Telegram server".to_string());
     }
     if request_type == "editMessageCaption" {
-        validate_message_target(request)?;
+        message::validate_target(request)?;
         let caption = request.get("caption").ok_or("Missing message caption")?;
         if caption.get("@type").and_then(Value::as_str) != Some("formattedText")
             || !caption.get("entities").is_some_and(Value::is_array)
@@ -1149,21 +1151,6 @@ pub(super) fn validate_webview_tdlib_request(request: &Value) -> Result<(), Stri
     Ok(())
 }
 
-fn validate_message_target(request: &Value) -> Result<(), String> {
-    let chat_id = request
-        .get("chat_id")
-        .and_then(Value::as_i64)
-        .ok_or_else(|| "Chat identifier is missing".to_string())?;
-    let message_id = request
-        .get("message_id")
-        .and_then(Value::as_i64)
-        .ok_or_else(|| "Message identifier is missing".to_string())?;
-    if chat_id == 0 || message_id <= 0 {
-        return Err("Invalid message target".to_string());
-    }
-    Ok(())
-}
-
 fn validate_chat_action(request: &Value) -> Result<(), String> {
     validate_nonzero_identifier(request, "chat_id")?;
     if request
@@ -1188,21 +1175,6 @@ fn validate_chat_action(request: &Value) -> Result<(), String> {
         Some(action) if action.get("@type").and_then(Value::as_str) == Some("chatActionTyping") => {
         }
         _ => return Err("Only typing chat actions are allowed".to_string()),
-    }
-    Ok(())
-}
-
-fn validate_message_ids(request: &Value, field: &str, maximum: usize) -> Result<(), String> {
-    let values = request
-        .get(field)
-        .and_then(Value::as_array)
-        .ok_or_else(|| format!("Message identifiers are missing: {field}"))?;
-    if values.len() > maximum
-        || values
-            .iter()
-            .any(|value| value.as_i64().is_none_or(|id| id <= 0))
-    {
-        return Err("Invalid message identifiers".to_string());
     }
     Ok(())
 }
