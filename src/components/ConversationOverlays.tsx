@@ -115,7 +115,8 @@ interface MessageActionMenuProps {
   forwardTargets: Chat[];
   onBeforeForward?: () => void;
   onRepeat?: () => void;
-  onDelete: () => void;
+  onDeleteMessage: TelegramState["deleteMessage"];
+  onRequestDelete: (message: Message) => void;
   onPin?: () => void;
   onUnpin?: () => void;
   onPlayInWindow?: () => void;
@@ -138,7 +139,8 @@ export function MessageActionMenu({
   forwardTargets,
   onBeforeForward,
   onRepeat,
-  onDelete,
+  onDeleteMessage,
+  onRequestDelete,
   onPin,
   onUnpin,
   onPlayInWindow,
@@ -146,9 +148,18 @@ export function MessageActionMenu({
   onLoadRawMessage,
   onDismiss,
   onClose,
-  onReport,
+  onReport: report,
 }: MessageActionMenuProps) {
   const permissions = messageActionPermissions(message);
+  const onReport = message.isLocallyDeleted ? undefined : report;
+  const onDelete = () => {
+    onDismiss();
+    if (message.isLocallyDeleted) {
+      void onDeleteMessage(message.id, false, message.chatId);
+    } else {
+      onRequestDelete(message);
+    }
+  };
   const album = useMemo(() => mediaAlbumMessagesFor(messages, message), [messages, message]);
   const caption = mediaAlbumCaptionMessage(album);
   const copyText = caption && messageCanBeSaved(caption)

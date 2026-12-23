@@ -133,6 +133,31 @@ async function prepareActions(page: Page, surface: ActionSurface) {
 }
 
 for (const surface of ["conversation", "discussion"] as const) {
+  test(`${surface} actions delete retained copies only in their own chat`, async ({ page }) => {
+    const scope = await prepareActions(page, surface);
+    await page.keyboard.press("Escape");
+    await expect(scope.getByRole("toolbar")).toHaveCount(0);
+    await page.evaluate(async path => {
+      const { telegramStore } = await import(path) as typeof import("../../src/store/telegramStore");
+      const messages = new Map(telegramStore.getState().messages);
+      messages.set("chat-product", messages.get("chat-product")!.map(message => message.id === "release-post-1"
+        ? { ...message, isLocallyDeleted: true, permissions: undefined } : message));
+      const deleted: unknown[][] = [];
+      Object.assign(window, { deleted });
+      telegramStore.setState({
+        messages,
+        deleteMessage: async (...args) => { deleted.push(args); return true; },
+      });
+    }, storePath);
+    await scope.locator(".message-row.is-locally-deleted .message-bubble-shell").click({ button: "right" });
+    const menu = page.getByRole("menu", { name: "消息操作" });
+    await expect(menu.getByRole("menuitem", { name: "举报" })).toHaveCount(0);
+    await menu.getByRole("menuitem", { name: "删除", exact: true }).click();
+    await expect(menu).toBeHidden();
+    expect(await page.evaluate(() => (window as Window & { deleted?: unknown[][] }).deleted))
+      .toEqual([["release-post-1", false, "chat-product"]]);
+  });
+
   test(`${surface} actions copy and forward the same ordered range in its own chat`, async ({ page }) => {
     const scope = await prepareActions(page, surface);
     const toolbar = scope.getByRole("toolbar", { name: "消息选择操作" });

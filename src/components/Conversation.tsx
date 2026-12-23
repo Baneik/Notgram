@@ -2962,15 +2962,8 @@ export function Conversation({
           onRepeat={chat.kind === "group" && topic?.isClosed !== true && !actionMessageForMenu.outgoing
             ? () => void repeatMessage(actionMessageForMenu)
             : undefined}
-          onDelete={() => {
-            if (actionMessageForMenu.isLocallyDeleted) {
-              setActionMenu(undefined);
-              void onDeleteMessage(actionMessageForMenu.id, false, actionMessageForMenu.chatId);
-            } else {
-              setDeleteTarget(actionMessageForMenu);
-              setActionMenu(undefined);
-            }
-          }}
+          onDeleteMessage={onDeleteMessage}
+          onRequestDelete={setDeleteTarget}
           onPin={actionMessageForMenu.permissions?.canPin ? () => { void openPinDialog(actionMessageForMenu); } : undefined}
           onUnpin={actionMessageForMenu.permissions?.canPin ? () => { void unpinFromMenu(actionMessageForMenu); } : undefined}
           onPlayInWindow={actionMessageForMenu.content.kind === "media" &&
@@ -2995,9 +2988,7 @@ export function Conversation({
               }
             : undefined}
           onLoadRawMessage={onLoadRawMessage}
-          onReport={!actionMessageForMenu.isLocallyDeleted
-            ? () => { setReportTarget(actionMessageForMenu); setActionMenu(undefined); }
-            : undefined}
+          onReport={() => { setReportTarget(actionMessageForMenu); setActionMenu(undefined); }}
           onDismiss={() => closeActionMenu(false)}
           onClose={() => closeActionMenu(true)}
         />

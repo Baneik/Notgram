@@ -755,10 +755,8 @@ export function ChannelDiscussionPanel({
               discussionChatId,
             ).finally(restoreFocus);
           } : undefined}
-          onDelete={() => {
-            setDeleteTarget(actionMessage);
-            setActionMenu(undefined);
-          }}
+          onDeleteMessage={onDeleteMessage}
+          onRequestDelete={setDeleteTarget}
           onLoadRawMessage={messagePreviewOptions?.onLoadRawMessage}
           onPin={actionMessage.permissions?.canPin ? () => void openPinDialog(actionMessage) : undefined}
           onUnpin={actionMessage.permissions?.canPin ? () => void unpinMessage(actionMessage) : undefined}
