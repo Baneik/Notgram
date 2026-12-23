@@ -20,6 +20,36 @@ const localState = (): LocalUnsentState => ({
 afterEach(() => { vi.useRealTimers(); initializeMetadata.mockReset().mockResolvedValue(); });
 
 describe("independent local state recovery", () => {
+  it("serializes a rebuild and the old account's final snapshot before selecting another account", async () => {
+    vi.useFakeTimers();
+    const transport = new MockTelegramTransport();
+    const store = createTelegramStore(transport);
+    await store.getState().initialize();
+    const owner = store.getState().activeAccountId;
+    const writes: string[] = [];
+    let release!: () => void;
+    vi.spyOn(transport, "clearCachedSnapshot").mockImplementationOnce(() =>
+      new Promise<void>(resolve => { release = resolve; }));
+    vi.spyOn(transport, "saveCachedSnapshot").mockImplementation(async snapshot => {
+      const active = (await transport.getAccountState()).activeAccountId;
+      writes.push(`${active}/${snapshot.accountId}/${snapshot.drafts?.[0]?.text ?? ""}`);
+    });
+    const select = vi.spyOn(transport, "selectAccount");
+    const rebuilding = store.getState().rebuildCachedSnapshot();
+    await vi.advanceTimersByTimeAsync(0);
+    store.getState().updateChatDraft("chat-product", "before switch");
+    const switching = store.getState().switchAccount("second");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(select).not.toHaveBeenCalled();
+    expect(writes).toEqual([]);
+    release();
+    await rebuilding;
+    expect(await switching).toBe(true);
+    expect(writes).toEqual([`${owner}/${owner}/`, `${owner}/${owner}/before switch`]);
+    expect(store.getState().activeAccountId).toBe("second");
+    await transport.disconnect();
+  });
+
   it.each(["invalid shape", "unsupported version", "read failure"])("preserves durable drafts after a cache %s", async (failure) => {
     vi.useFakeTimers();
     const local = localState();

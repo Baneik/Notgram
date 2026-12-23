@@ -108,6 +108,7 @@ import { createForumController } from "./telegramStore.forum";
 import { createSessionController } from "./telegramStore.session";
 import { createBlockedSendersController } from "./telegramStore.blockedSenders";
 import { createEmojiPickerController } from "./telegramStore.emoji";
+import { createSnapshotScheduler } from "./snapshotScheduler";
 import { SharedMediaIndex } from "./sharedMediaIndex";
 import { registerMemoryCache } from "../media/memoryCacheBudget";
 import {
@@ -133,9 +134,6 @@ export type {
 } from "./telegramStore.types";
 export { filterAndSortChats, selectVisibleChats } from "./telegramStore.selectors";
 
-const CACHE_WRITE_DELAY_MS = 10_000;
-const CACHE_WRITE_MAX_DELAY_MS = 60_000;
-const CACHE_WRITE_IDLE_TIMEOUT_MS = 1_500;
 
 const normalizedUsername = (user?: Pick<User, "username">) =>
   user?.username?.trim().replace(/^@/, "").toLocaleLowerCase() || undefined;
@@ -257,10 +255,6 @@ export const createTelegramStore = (
       void get().markActiveChatRead();
     });
     const sharedMediaIndex = new SharedMediaIndex();
-    let cacheTimer: ReturnType<typeof setTimeout> | undefined;
-    let cacheIdleCallback: number | undefined;
-    let cacheDirtySince: number | undefined;
-    let cacheWrite = Promise.resolve();
     let accountTransition = false;
     let accountGeneration = 0;
     let connectionGeneration = 0;
@@ -946,41 +940,6 @@ export const createTelegramStore = (
       typingTimers.clear();
     };
 
-    const cancelPendingCacheCallback = () => {
-      if (cacheTimer) globalThis.clearTimeout(cacheTimer);
-      cacheTimer = undefined;
-      if (cacheIdleCallback !== undefined && typeof globalThis.cancelIdleCallback === "function") {
-        globalThis.cancelIdleCallback(cacheIdleCallback);
-      }
-      cacheIdleCallback = undefined;
-    };
-
-    const cancelScheduledCacheWrite = () => {
-      cancelPendingCacheCallback();
-      cacheDirtySince = undefined;
-    };
-
-    let localSaveTimer: ReturnType<typeof setTimeout> | undefined;
-    let savedLocalReferences: unknown[] = [];
-    const flushUnsentState = async () => {
-      if (localSaveTimer) globalThis.clearTimeout(localSaveTimer);
-      localSaveTimer = undefined;
-      if (!transport.saveLocalState) return flushCachedSnapshot();
-      const state = get();
-      if (!state.currentUserId) return;
-      const accountId = state.activeAccountId;
-      const value = {
-        currentUserId: state.currentUserId,
-        savedAt: new Date().toISOString(),
-        drafts: [...state.drafts.values()],
-        localAttachmentDrafts: [...state.localAttachmentDrafts.values()],
-        outbox: state.outbox,
-      };
-      const operation = cacheWrite.catch(() => undefined).then(() => transport.saveLocalState!(accountId, value));
-      cacheWrite = operation;
-      await operation;
-    };
-
     let boundedMessages: TelegramState["messages"] | undefined;
     let boundedMessageCount = 0;
     const retentionViewports = new Map<string, Set<() => HistoryRetentionViewport>>();
@@ -1072,51 +1031,23 @@ export const createTelegramStore = (
         }
       }
     };
+    const snapshotScheduler = createSnapshotScheduler({
+      get, transport,
+      snapshot: () => snapshotWithHistory(get()),
+      beforeBackgroundWrite: boundMessageHistory,
+      report: status => {
+        if (status === "local-error") {
+          set({ cacheHealth: "invalid", operationError: translate("无法保存附件草稿") });
+        } else set({ cacheHealth: status });
+      },
+    });
+    const { flush: flushCachedSnapshot, flushLocal: flushUnsentState } = snapshotScheduler;
     const scheduleCacheWrite = () => {
       boundMessageHistory();
       const state = get();
       if (state.authorization.kind !== "ready" || !state.currentUserId) return;
       scheduleMessageExpiry();
-      const references = [state.drafts, state.localAttachmentDrafts, state.outbox];
-      if (transport.saveLocalState && references.some((value, index) => value !== savedLocalReferences[index])) {
-        savedLocalReferences = references;
-        if (localSaveTimer) globalThis.clearTimeout(localSaveTimer);
-        localSaveTimer = globalThis.setTimeout(() => {
-          void flushUnsentState().catch(() => set({
-            cacheHealth: "invalid",
-            operationError: translate("无法保存附件草稿"),
-          }));
-        }, 500);
-      }
-      const now = Date.now();
-      cacheDirtySince ??= now;
-      const deadline = cacheDirtySince + CACHE_WRITE_MAX_DELAY_MS;
-      if ((cacheTimer || cacheIdleCallback !== undefined) && now >= deadline) return;
-      cancelPendingCacheCallback();
-      const delay = Math.max(0, Math.min(CACHE_WRITE_DELAY_MS, deadline - now));
-      cacheTimer = globalThis.setTimeout(() => {
-        cacheTimer = undefined;
-        const writeSnapshot = () => {
-          cacheIdleCallback = undefined;
-          cacheDirtySince = undefined;
-          boundMessageHistory();
-          const current = get();
-          if (current.authorization.kind !== "ready" || !current.currentUserId) return;
-          const snapshot = snapshotWithHistory(current);
-          cacheWrite = cacheWrite
-            .catch(() => undefined)
-            .then(() => transport.saveCachedSnapshot(snapshot))
-            .then(() => set({ cacheHealth: "healthy" }))
-            .catch(() => set({ cacheHealth: "invalid" }));
-        };
-        if (typeof globalThis.requestIdleCallback === "function") {
-          cacheIdleCallback = globalThis.requestIdleCallback(writeSnapshot, {
-            timeout: CACHE_WRITE_IDLE_TIMEOUT_MS,
-          });
-        } else {
-          writeSnapshot();
-        }
-      }, delay);
+      snapshotScheduler.schedule();
     };
 
     const discardLocalAttachmentDraft = (draftKey: string) => {
@@ -1179,10 +1110,7 @@ export const createTelegramStore = (
       hasConnected = false;
       syncRetries.clear();
       forumController.reset();
-      cancelScheduledCacheWrite();
-      if (localSaveTimer) globalThis.clearTimeout(localSaveTimer);
-      localSaveTimer = undefined;
-      savedLocalReferences = [];
+      snapshotScheduler.reset(clearSnapshot);
       if (expiryTimer) globalThis.clearTimeout(expiryTimer);
       expiryTimer = undefined;
       expiryMessages = undefined;
@@ -1254,7 +1182,6 @@ export const createTelegramStore = (
         cacheHealth: clearSnapshot ? "empty" : get().cacheHealth,
       });
       publishMessageChange({ type: "reset", messages: get().messages });
-      if (clearSnapshot) void transport.clearCachedSnapshot().catch(() => undefined);
     };
 
     const applyAccountState = (accountState: TelegramAccountState) => {
@@ -1287,20 +1214,6 @@ export const createTelegramStore = (
       });
       accountRegistration = request;
       return request;
-    };
-
-    const flushCachedSnapshot = async () => {
-      cancelScheduledCacheWrite();
-      if (localSaveTimer) globalThis.clearTimeout(localSaveTimer);
-      localSaveTimer = undefined;
-      const state = get();
-      if (state.authorization.kind === "ready" && state.currentUserId) {
-        const snapshot = snapshotWithHistory(state);
-        const operation = cacheWrite.catch(() => undefined).then(() => transport.saveCachedSnapshot(snapshot));
-        cacheWrite = operation;
-        await operation;
-        set({ cacheHealth: "healthy" });
-      }
     };
 
     const hydrateCachedSnapshot = (persistedSnapshot?: CachedTelegramSnapshot, localState?: ReturnType<typeof migrateLocalUnsentState>) => {
@@ -3410,15 +3323,15 @@ export const createTelegramStore = (
           set({ storageError: translate("Telegram 就绪后才能重建界面缓存") });
           return false;
         }
-        cancelScheduledCacheWrite();
+        if (accountTransition || current.storagePending) return false;
         set({ storagePending: true, storageError: undefined });
         try {
-          await cacheWrite.catch(() => undefined);
-          await transport.clearCachedSnapshot();
-          await transport.saveCachedSnapshot(snapshotWithHistory(get()));
+          await snapshotScheduler.rebuild();
+          if (current.activeAccountId !== get().activeAccountId) return false;
           set({ cacheHealth: "rebuilt", storagePending: false });
           return true;
         } catch (error) {
+          if (current.activeAccountId !== get().activeAccountId) return false;
           set({
             cacheHealth: "invalid",
             storagePending: false,
