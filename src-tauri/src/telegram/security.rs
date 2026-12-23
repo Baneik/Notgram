@@ -2170,6 +2170,36 @@ mod tests {
     }
 
     #[test]
+    fn report_message_ids_allow_empty_or_repeated_evidence_up_to_one_hundred() {
+        let mut request = json!({
+            "@type": "reportChat", "chat_id": -1007, "@extra": EXTRA,
+            "option_id": "", "text": ""
+        });
+        assert_eq!(
+            validate_webview_tdlib_request(&request),
+            Err("Message identifiers are missing: message_ids".into())
+        );
+        for ids in [json!([]), json!(vec![1; 100]), json!([1, i64::MAX])] {
+            request["message_ids"] = ids;
+            assert_eq!(validate_webview_tdlib_request(&request), Ok(()));
+        }
+        for ids in [
+            json!(vec![1; 101]),
+            json!([1, 0]),
+            json!([-1]),
+            json!([1.5]),
+            json!(["1"]),
+            json!([null]),
+        ] {
+            request["message_ids"] = ids;
+            assert_eq!(
+                validate_webview_tdlib_request(&request),
+                Err("Invalid message identifiers".into())
+            );
+        }
+    }
+
+    #[test]
     fn report_details_use_the_tdlib_character_limit_instead_of_utf8_bytes() {
         for character in ["a", "中", "あ", "😀"] {
             let mut request = json!({
@@ -2901,6 +2931,57 @@ mod tests {
             "@extra": EXTRA
         });
         assert!(validate_webview_tdlib_request(&message_by_date).is_ok());
+    }
+
+    #[test]
+    fn message_targets_require_a_nonzero_chat_and_a_positive_message_before_payload_checks() {
+        for kind in [
+            "clickChatSponsoredMessage",
+            "getMessageAddedReactions",
+            "pinChatMessage",
+            "unpinChatMessage",
+            "getMessage",
+            "getMessageThread",
+            "getMessageThreadHistory",
+            "editMessageCaption",
+        ] {
+            let mut request = json!({ "@type": kind, "@extra": EXTRA });
+            assert_eq!(
+                validate_webview_tdlib_request(&request),
+                Err("Chat identifier is missing".into()),
+                "{kind}"
+            );
+            request["chat_id"] = json!(-1007);
+            assert_eq!(
+                validate_webview_tdlib_request(&request),
+                Err("Message identifier is missing".into()),
+                "{kind}"
+            );
+            for (chat_id, message_id) in [(0, 1), (-1007, 0), (7, -1)] {
+                request["chat_id"] = json!(chat_id);
+                request["message_id"] = json!(message_id);
+                assert_eq!(
+                    validate_webview_tdlib_request(&request),
+                    Err("Invalid message target".into()),
+                    "{kind}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn callback_queries_keep_their_nonzero_identifier_rule() {
+        let mut request = json!({
+            "@type": "getCallbackQueryAnswer", "@extra": EXTRA,
+            "chat_id": -1007, "message_id": -1,
+            "payload": { "@type": "callbackQueryPayloadData", "data": "YQ==" }
+        });
+        assert_eq!(validate_webview_tdlib_request(&request), Ok(()));
+        request["message_id"] = json!(0);
+        assert_eq!(
+            validate_webview_tdlib_request(&request),
+            Err("Invalid identifier: message_id".into())
+        );
     }
 
     #[test]

@@ -353,10 +353,9 @@ mod tests {
         assert_eq!(value["items"][0]["text"], "[REDACTED]");
     }
 
-    #[test]
-    fn runtime_and_performance_records_use_separate_files() {
+    fn test_logger(name: &str) -> (PathBuf, RuntimeLogger) {
         let directory = std::env::temp_dir().join(format!(
-            "notgram-log-test-{}-{}",
+            "notgram-log-test-{name}-{}-{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -369,6 +368,61 @@ mod tests {
             directory.join("notgram-performance.log"),
         )
         .expect("logger writer should start");
+        (directory, logger)
+    }
+
+    #[test]
+    fn runtime_validates_whole_performance_batches_and_reads_only_the_latest_records() {
+        let (directory, logger) = test_logger("batches");
+        let runtime = crate::telegram::TelegramRuntime::new();
+        runtime.inner.lock().unwrap().logger = Some(logger.clone());
+        let record = |duration| {
+            serde_json::from_value(json!({
+                "event": "ui_tdlib_update_batch", "details": { "durationMs": duration }
+            }))
+            .unwrap()
+        };
+
+        runtime
+            .log_performance("ui_frame_drop", json!({ "missedFrames": 2 }))
+            .unwrap();
+        assert!(runtime.log_performance_batch(vec![]).is_err());
+        assert!(
+            runtime
+                .log_performance_batch((0..51).map(|n| record(json!(n))).collect())
+                .is_err()
+        );
+        assert!(
+            runtime
+                .log_performance_batch(vec![record(json!(1)), record(json!("invalid"))])
+                .is_err()
+        );
+        logger.flush().unwrap();
+        let records = runtime.read_performance_records();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["event"], "ui_frame_drop");
+        assert_eq!(records[0]["level"], "warn");
+
+        for start in (0..250).step_by(50) {
+            runtime
+                .log_performance_batch((start..start + 50).map(|n| record(json!(n))).collect())
+                .unwrap();
+        }
+        logger.flush().unwrap();
+        let records = runtime.read_performance_records();
+        assert_eq!(records.len(), 240);
+        assert_eq!(records[0]["details"]["durationMs"], 10);
+        assert_eq!(records[0]["level"], "info");
+        assert_eq!(records[239]["details"]["durationMs"], 249);
+        assert_eq!(records[239]["level"], "error");
+        runtime.clear_performance_records().unwrap();
+        assert!(runtime.read_performance_records().is_empty());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn runtime_and_performance_records_use_separate_files() {
+        let (directory, logger) = test_logger("separation");
 
         logger.write("info", "runtime_started", json!({}));
         logger.write_performance_batch(vec![
@@ -409,6 +463,7 @@ mod tests {
             .clear_performance_records()
             .expect("performance logs should clear");
         assert!(logger.read_performance_records(10).is_empty());
+        assert_eq!(fs::read_to_string(logger.path.as_ref()).unwrap(), runtime);
         fs::remove_dir_all(directory).expect("test directory should be removed");
     }
 }
