@@ -80,6 +80,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   for (const wrapped of instances.splice(0)) await wrapped.disconnect();
+  vi.useRealTimers();
   preferencesStore.setState({ blockReadReceipts: false });
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -276,6 +277,149 @@ it("ignores an old connection's events and snapshot without releasing a newer su
   preferencesStore.setState({ blockReadReceipts: true });
   expect(enabled).toHaveBeenCalledOnce();
   await wrapped.disconnect();
+});
+
+it.each(["replace", "disconnect", "startup failure"])(
+  "retires raw read-count inputs and queued work on %s without losing the local cursor", async mode => {
+    vi.useFakeTimers();
+    const raw = new ReadingTransport();
+    raw.rawChat = chat(2, { isForum: true });
+    raw.rawTopics = [topic("12", 2)];
+    raw.rows = [message(1, { topicId: "12" }), message(2, { topicId: "12" })];
+    const wrapped = await open(raw);
+    await wrapped.getForumTopics({ chatId: "7" });
+    await wrapped.markForumTopicRead("7", "12", "1");
+    if (mode === "disconnect") await wrapped.disconnect();
+    if (mode === "startup failure") {
+      vi.spyOn(raw, "connect").mockImplementationOnce(async listener => {
+        listener({ type: "connection.changed", status: "online" });
+        listener({ type: "chat.upsert", chat: raw.rawChat });
+        throw new Error("startup failed");
+      });
+      await expect(wrapped.connect(() => undefined)).rejects.toThrow("startup failed");
+    }
+    const page = vi.spyOn(raw, "loadReadStatePage");
+    raw.rawChat = chat(0, { id: "8" });
+    const listener = vi.fn();
+    await wrapped.connect(listener);
+    await vi.runAllTimersAsync();
+    expect(page).not.toHaveBeenCalled();
+    expect(listener).toHaveBeenCalledExactlyOnceWith({ type: "connection.changed", status: "online" });
+
+    raw.update({ id: "7", unreadCount: 2, isForum: true });
+    await vi.runAllTimersAsync();
+    expect(page).toHaveBeenCalledOnce();
+    expect(listener).toHaveBeenLastCalledWith(expect.objectContaining({
+      type: "chat.upsert", chat: expect.objectContaining({ id: "7", unreadCount: 1 }),
+    }));
+    expect(listener).not.toHaveBeenCalledWith(expect.objectContaining({ type: "forumTopics.changed" }));
+    expect((await wrapped.getForumTopics({ chatId: "7" })).topics[0].lastReadInboxMessageId).toBe("1");
+  },
+);
+
+it("retires the old feed and pending timer only after account selection succeeds", async () => {
+  vi.useFakeTimers();
+  const raw = new ReadingTransport();
+  raw.rawChat = chat(1);
+  raw.rows = [message(1)];
+  const counts: number[] = [];
+  const wrapped = await open(raw, counts);
+  await wrapped.markChatRead("7");
+  vi.spyOn(raw, "selectAccount").mockRejectedValueOnce(new Error("selection failed"));
+  await expect(wrapped.selectAccount("second")).rejects.toThrow("selection failed");
+  counts.length = 0;
+  raw.update();
+  expect(counts).toEqual([0]);
+  expect(vi.getTimerCount()).toBe(1);
+  await wrapped.selectAccount("second");
+  expect(vi.getTimerCount()).toBe(0);
+  raw.update();
+  expect(counts).toEqual([0]);
+});
+
+it("cancels the yield between recount pages without committing the partial count", async () => {
+  vi.useFakeTimers();
+  const raw = new ReadingTransport();
+  raw.rawChat = chat(1);
+  raw.rows = [message(1)];
+  const wrapped = await open(raw);
+  await wrapped.markChatRead("7");
+  const saved = localReadDependencies.metadata.read();
+  raw.rows.push(...Array.from({ length: 101 }, (_, i) => message(i + 2)));
+  raw.update({ unreadCount: raw.rows.length });
+  const page = vi.spyOn(raw, "loadReadStatePage");
+  vi.advanceTimersToNextTimer();
+  await Promise.resolve();
+  expect(page).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(1);
+  await wrapped.disconnect();
+  expect(vi.getTimerCount()).toBe(0);
+  expect(page).toHaveBeenCalledOnce();
+  expect(localReadDependencies.metadata.read()).toBe(saved);
+});
+
+it.each(["reconnect", "wake"])(
+  "restarts recounts after the transport sync reset on %s and drops a late page", async mode => {
+    vi.useFakeTimers();
+    const raw = new ReadingTransport();
+    raw.rawChat = chat(3);
+    raw.rows = [message(1)];
+    const wrapped = withLocalReadState(raw, localReadDependencies, () => undefined);
+    instances.push(wrapped);
+    await wrapped.getAccountState();
+    const counts: number[] = [];
+    let recovering = false;
+    await wrapped.connect(event => {
+      if (event.type === "chat.upsert") counts.push(event.chat.unreadCount);
+      if (recovering && (event.type === "sync.required" ||
+        (event.type === "connection.changed" && event.status === "online"))) wrapped.resetSyncState();
+    });
+    await wrapped.markChatRead("7");
+    const reset = vi.spyOn(raw, "resetSyncState");
+    let release!: (page: Awaited<ReturnType<ReadingTransport["loadReadStatePage"]>>) => void;
+    const page = vi.spyOn(raw, "loadReadStatePage").mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    await vi.runAllTimersAsync();
+    expect(page).toHaveBeenCalledOnce();
+    recovering = true;
+    raw.rows.push(message(2), message(3));
+    if (mode === "reconnect") {
+      raw.feed!({ type: "connection.changed", status: "offline" });
+      raw.feed!({ type: "connection.changed", status: "online" });
+    } else raw.feed!({ type: "sync.required" });
+    await vi.runAllTimersAsync();
+    expect(reset).toHaveBeenCalledOnce();
+    expect(page).toHaveBeenCalledTimes(2);
+    expect(page.mock.invocationCallOrder[1]).toBeGreaterThan(reset.mock.invocationCallOrder[0]);
+    expect(counts).toEqual([0, 2]);
+    release({ messages: [message(2)], hasMore: true, nextFromMessageId: "2" });
+    await vi.runAllTimersAsync();
+    expect(page).toHaveBeenCalledTimes(2);
+    expect(counts).toEqual([0, 2]);
+    const state = new LocalReadState(localReadDependencies.metadata);
+    state.load("default");
+    expect(state.get("7")).toMatchObject({ through: { id: "1" }, unreadCount: 2 });
+  },
+);
+
+it("reconciles a migrated read cursor against the already observed target chat", async () => {
+  vi.useFakeTimers();
+  const raw = new ReadingTransport();
+  raw.rawChat = chat(1);
+  raw.rows = [message(1)];
+  const counts: number[] = [];
+  const wrapped = await open(raw, counts);
+  await wrapped.markChatRead("7");
+  const page = vi.spyOn(raw, "loadReadStatePage");
+  raw.update({ id: "8", unreadCount: 2 });
+  raw.rows = [message(1, { chatId: "8" }), message(2, { chatId: "8" })];
+  raw.feed!({ type: "chat.migrated", fromChatId: "7", toChatId: "8" });
+  await vi.runAllTimersAsync();
+  expect(page.mock.calls.map(([chatId]) => chatId)).toEqual(["8"]);
+  expect(counts.at(-1)).toBe(1);
+  const state = new LocalReadState(localReadDependencies.metadata);
+  state.load("default");
+  expect(state.has("7")).toBe(false);
+  expect(state.get("8")).toMatchObject({ through: { id: "1" }, unreadCount: 1 });
 });
 
 it("waits for injected metadata writes before publishing, disconnecting, switching or removing an account", async () => {

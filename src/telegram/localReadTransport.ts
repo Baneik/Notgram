@@ -1,10 +1,20 @@
 import { ReadReceiptPolicyChanged } from "./readReceiptPolicy";
+import { LocalReadRecountQueue } from "./localReadRecountQueue";
 import { TdSessionSupersededError } from "./tdSession";
 import { atReadCursor, compareReadCursors, LocalReadState, readCursor, type LocalReadMetadata, type ReadCursor, type ReadCountSource } from "./localReadState";
 import type { TelegramEventListener, TelegramTransport } from "./transport";
 import type { Chat, ForumTopic, Message, TelegramEvent, TelegramSnapshot } from "./types";
 
 const topicKey = (chatId: string, topicId: string) => JSON.stringify([chatId, topicId]);
+const yieldBetweenPages = (signal: AbortSignal) => new Promise<void>(resolve => {
+  const finish = () => {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", finish);
+    resolve();
+  };
+  const timer = setTimeout(finish, 0);
+  signal.addEventListener("abort", finish);
+});
 const readCountSignature = (value: ReadCountSource) => JSON.stringify([
   value.unreadCount, value.lastReadInboxMessageId, value.unreadMentionCount, value.unreadReactionCount ?? 0,
 ]);
@@ -36,22 +46,20 @@ export const withLocalReadState = (
   const topics = new Map<string, ReadCountSource & { chatId: string }>();
   const publishedChatCounts = new Map<string, string>();
   const publishedTopicCounts = new Map<string, string>();
-  const revisions = new Map<string, number>();
-  const pending = new Set<string>();
-  const active = new Set<string>();
   let generation = 0;
   let accountId: string | undefined;
   let online = false;
   let connection: { listener: TelegramEventListener; settingsOnly: boolean; unsubscribe?: () => void } | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
   const stopConnection = () => {
     online = false;
     generation++;
     connection?.unsubscribe?.();
     connection = undefined;
-    clearTimeout(timer);
-    timer = undefined;
-    active.clear();
+    recounts.clear();
+    chats.clear();
+    topics.clear();
+    publishedChatCounts.clear();
+    publishedTopicCounts.clear();
   };
   const routeRead = async (send: () => Promise<void>, local?: (owner: number) => Promise<void>) => {
     const owner = generation;
@@ -64,7 +72,6 @@ export const withLocalReadState = (
     // A queued request can be retired after the account has already changed.
     if (owner === generation) await local?.(owner);
   };
-  const bump = (chatId: string) => revisions.set(chatId, (revisions.get(chatId) ?? 0) + 1);
   const projectTopic = <T extends ReadCountSource>(topic: T) => state.project(topic, topic.id);
 
   const publish = (chatId: string) => {
@@ -95,16 +102,18 @@ export const withLocalReadState = (
   };
   const persist = async () => { state.save(); await metadata.flush(); };
   const schedule = (chatId: string) => {
-    if (!state.has(chatId) || connection?.settingsOnly) return;
-    pending.add(chatId);
-    if (!timer && online && connection) timer = setTimeout(() => { timer = undefined; drain(); }, 40);
+    if (online && connection && !connection.settingsOnly && chats.has(chatId) && state.has(chatId)) {
+      recounts.schedule(chatId);
+    }
   };
-  const recount = async (chatId: string) => {
-    const owner = generation;
-    const revision = revisions.get(chatId);
-    const valid = () => owner === generation && revision === revisions.get(chatId) && online && connection !== undefined;
+  const scheduleObservedChats = () => {
+    if (!state.hasAny()) return;
+    for (const chatId of chats.keys()) schedule(chatId);
+  };
+  const recounts = new LocalReadRecountQueue(async (chatId, signal) => {
     const chat = chats.get(chatId);
-    if (!chat) return;
+    const rootRecord = state.get(chatId);
+    if (!chat || !rootRecord) return;
     const scopes = state.scopes(chatId);
     // A complete pass is committed atomically. Partial/failed pages never claim a count.
     const counts = new Map(scopes.map(record => [record.topicId, { unread: 0, mention: 0, reaction: 0 }]));
@@ -112,9 +121,9 @@ export const withLocalReadState = (
       let from: string | undefined;
       const seen = new Set<string>();
       let stop = false;
-      while (valid() && !stop) {
+      while (!signal.aborted && !stop) {
         const page = await base.loadReadStatePage(chatId, undefined, from, filter);
-        if (!valid()) return false;
+        if (signal.aborted) return false;
         let progress = false;
         for (const message of page.messages) {
           if (seen.has(message.id)) continue;
@@ -132,7 +141,7 @@ export const withLocalReadState = (
             continue;
           }
           const serverRead = chat.lastReadInboxMessageId && atReadCursor(message, { id: chat.lastReadInboxMessageId, sentAt: "" });
-          const globalRead = atReadCursor(message, state.get(chatId)?.through);
+          const globalRead = atReadCursor(message, rootRecord.through);
           if (serverRead || globalRead) { stop = true; continue; }
           const topic = message.topicId ? topics.get(topicKey(chatId, message.topicId)) : undefined;
           const topicServerRead = topic?.lastReadInboxMessageId && atReadCursor(message, { id: topic.lastReadInboxMessageId, sentAt: "" });
@@ -145,18 +154,17 @@ export const withLocalReadState = (
         if (stop || !page.hasMore) return true;
         if (!progress || !page.nextFromMessageId || page.nextFromMessageId === from) throw new Error("Reading state pagination stalled");
         from = page.nextFromMessageId;
-        await new Promise(resolve => setTimeout(resolve, 0));
+        await yieldBetweenPages(signal);
       }
-      return valid();
+      return !signal.aborted;
     };
-    const root = state.get(chatId)!;
     const history = state.hasReads(chatId);
     if (history && chat.unreadCount > 0 && !await scan()) return;
-    const mentions = Boolean(root.mentions?.length);
-    const reactions = Boolean(root.reactions?.length);
+    const mentions = Boolean(rootRecord.mentions?.length);
+    const reactions = Boolean(rootRecord.reactions?.length);
     if (mentions && chat.unreadMentionCount > 0 && !await scan("mention")) return;
     if (reactions && (chat.unreadReactionCount ?? 0) > 0 && !await scan("reaction")) return;
-    if (!valid()) return;
+    if (signal.aborted) return;
     for (const record of scopes) {
       const count = counts.get(record.topicId)!;
       if (history) record.unreadCount = count.unread;
@@ -166,32 +174,15 @@ export const withLocalReadState = (
       else delete record.reactionCount;
     }
     await persist();
-    if (valid()) publish(chatId);
-  };
-  const drain = () => {
-    if (!online || !connection || connection.settingsOnly) return;
-    for (const chatId of pending) {
-      if (active.size >= 2) break;
-      if (active.has(chatId)) continue;
-      pending.delete(chatId);
-      active.add(chatId);
-      const owner = generation;
-      void recount(chatId).catch(() => {
-        // Retry on the next server update/reconnection, keeping the last complete count.
-      }).finally(() => {
-        if (owner !== generation) return;
-        active.delete(chatId);
-        drain();
-      });
-    }
-  };
+    if (!signal.aborted) publish(chatId);
+  });
   const observeChat = (chat: Chat) => {
     const old = chats.get(chat.id);
     chats.set(chat.id, chat);
     const root = state.get(chat.id);
     if (root && chat.unreadMentionCount === 0) { root.mentions = []; delete root.mentionCount; }
     if (root && (chat.unreadReactionCount ?? 0) === 0) { root.reactions = []; delete root.reactionCount; }
-    if (!old || countSignature(old) !== countSignature(chat)) { bump(chat.id); schedule(chat.id); }
+    if (!old || countSignature(old) !== countSignature(chat)) schedule(chat.id);
     const projected = state.project(chat);
     publishedChatCounts.set(chat.id, readCountSignature(projected));
     return projected;
@@ -204,7 +195,7 @@ export const withLocalReadState = (
       lastReadInboxMessageId: topic.lastReadInboxMessageId,
       lastMessage: topic.lastMessage ? readCursor(topic.lastMessage) : undefined });
     if (state.has(topic.chatId)) state.ensure(topic.chatId, topic.id);
-    if (!old || countSignature(old) !== countSignature(topic)) { bump(topic.chatId); schedule(topic.chatId); }
+    if (!old || countSignature(old) !== countSignature(topic)) schedule(topic.chatId);
     const projected = projectTopic(topic);
     publishedTopicCounts.set(key, readCountSignature(projected));
     return projected;
@@ -224,12 +215,14 @@ export const withLocalReadState = (
     const listener = connection?.listener;
     if (event.type === "connection.changed") {
       online = event.status === "online";
-      if (online) { for (const chatId of chats.keys()) schedule(chatId); drain(); }
+      // Let the Store reset the transport's sync cursors before the first new page.
+      if (online) scheduleObservedChats();
+      else recounts.clear();
     }
     if (event.type === "chat.upsert") { listener?.({ ...event, chat: observeChat(event.chat) }); return; }
     if (event.type === "chats.upserted") { listener?.({ ...event, chats: event.chats.map(observeChat) }); return; }
     if (event.type === "message.upsert" || event.type === "message.replace") {
-      bump(event.message.chatId); schedule(event.message.chatId);
+      schedule(event.message.chatId);
       const alreadyRead = state.isRead(event.message);
       listener?.({ ...event, message: projectMessage(event.message),
         ...(event.type === "message.upsert" && alreadyRead ? { animateEntrance: false } : {}) });
@@ -238,15 +231,23 @@ export const withLocalReadState = (
     if (event.type === "messages.upserted") {
       listener?.({ ...event, messages: event.messages.map(projectMessage) }); return;
     }
-    if (event.type === "message.remove") { bump(event.chatId); schedule(event.chatId); }
+    if (event.type === "message.remove") schedule(event.chatId);
     if (event.type === "chat.migrated") {
-      bump(event.fromChatId); bump(event.toChatId);
+      recounts.discard(event.fromChatId);
+      chats.delete(event.fromChatId);
+      publishedChatCounts.delete(event.fromChatId);
+      for (const [key, topic] of topics) {
+        if (topic.chatId !== event.fromChatId) continue;
+        topics.delete(key);
+        publishedTopicCounts.delete(key);
+      }
       state.migrateChat(event.fromChatId, event.toChatId);
+      schedule(event.toChatId);
     }
     if (event.type === "forumTopics.changed" && event.topic) {
       const key = topicKey(event.chatId, event.topic.id);
       const old = topics.get(key);
-      if (old) { topics.set(key, { ...old, ...event.topic }); bump(event.chatId); }
+      if (old) topics.set(key, { ...old, ...event.topic });
       // A cached topic can receive an update before its raw metadata has loaded.
       const effective = projectTopic({ unreadCount: 0, unreadMentionCount: 0,
         ...old, ...event.topic, chatId: event.chatId });
@@ -262,15 +263,14 @@ export const withLocalReadState = (
     }
     listener?.(event);
   };
-  const loadAccount = (accountId: string) => {
-    generation++;
-    chats.clear(); topics.clear(); revisions.clear(); pending.clear(); active.clear();
-    publishedChatCounts.clear(); publishedTopicCounts.clear();
-    state.load(accountId);
+  const loadAccount = (nextAccountId: string) => {
+    stopConnection();
+    state.load(nextAccountId);
+    accountId = nextAccountId;
   };
   const commitRead = async (chatId: string) => {
     const owner = generation;
-    bump(chatId);
+    recounts.invalidate(chatId);
     await persist();
     if (owner !== generation) return;
     publish(chatId);
@@ -305,14 +305,13 @@ export const withLocalReadState = (
     usesLocalReadState: chatId => blocked() || state.has(chatId),
     getAccountState: async () => {
       const account = await base.getAccountState();
-      if (accountId !== account.activeAccountId) { loadAccount(account.activeAccountId); accountId = account.activeAccountId; }
+      if (accountId !== account.activeAccountId) loadAccount(account.activeAccountId);
       return account;
     },
     selectAccount: async nextAccountId => {
       await metadata.flush();
       const account = await base.selectAccount(nextAccountId);
       loadAccount(account.activeAccountId);
-      accountId = account.activeAccountId;
       return account;
     },
     removeAccount: async removedId => {
@@ -353,6 +352,11 @@ export const withLocalReadState = (
       stopConnection();
       await metadata.flush();
       await base.disconnect();
+    },
+    resetSyncState: () => {
+      recounts.clear();
+      base.resetSyncState();
+      scheduleObservedChats();
     },
     markChatRead: chatId => routeRead(() => base.markChatRead(chatId), async owner => {
       const page = await base.loadReadStatePage(chatId);
