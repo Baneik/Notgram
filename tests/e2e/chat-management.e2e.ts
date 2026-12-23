@@ -243,6 +243,9 @@ test("suggests bot commands and sends paginated inline results", { tag: "@smoke"
   await composer.fill("@notgram_bot release");
   const inline = page.getByRole("region", { name: "Inline 查询结果" });
   await expect(inline.getByRole("button").filter({ hasText: "快速摘要" })).toBeVisible();
+  await inline.getByRole("button", { name: "加载更多结果" }).click();
+  await expect(inline.getByRole("button").filter({ hasText: "引用模板" })).toBeVisible();
+  // The first page must keep its own query ID after the second page arrives.
   await inline.getByRole("button").filter({ hasText: "快速摘要" }).click();
   await expect(page.getByText("@notgram_bot: release", { exact: true })).toBeVisible();
 
@@ -250,6 +253,113 @@ test("suggests bot commands and sends paginated inline results", { tag: "@smoke"
   await composer.fill("/he");
   await composer.fill("/");
   await expect(suggestions.getByRole("option")).toHaveCount(3);
+});
+
+test("discards an old inline page without stealing the new query's next offset", async ({ page }) => {
+  await page.goto("/");
+  const composer = page.getByLabel("消息内容");
+  await expect(composer).toBeVisible();
+  await page.evaluate(async () => {
+    const { MockTelegramTransport } = await import("/src/telegram/mockTransport.ts" as string) as typeof import("../../src/telegram/mockTransport");
+    const getPage = MockTelegramTransport.prototype.getInlineQueryResults;
+    MockTelegramTransport.prototype.getInlineQueryResults = async function (...args) {
+      const page = await getPage.apply(this, args);
+      if (args[2] === "old" && args[3]) {
+        await new Promise<void>(resolve => { Object.assign(window, { releasePage: resolve }); });
+      }
+      return page;
+    };
+  });
+  const inline = page.getByRole("region", { name: "Inline 查询结果" });
+  const next = inline.getByRole("button", { name: "加载更多结果" });
+  await composer.fill("@notgram_bot old");
+  await next.click();
+  await page.waitForFunction(() => "releasePage" in window);
+  await composer.fill("@second_bot new");
+  await expect(inline.getByText("由 @second_bot 生成的摘要", { exact: true })).toBeVisible();
+  await page.evaluate(() => (window as typeof window & { releasePage: () => void }).releasePage());
+  await next.click();
+  await inline.getByRole("button").filter({ hasText: "文件结果" }).click();
+  await expect(page.locator(".message-list").getByText("文件：new", { exact: true })).toBeVisible();
+});
+
+test("a late inline send leaves a newer draft intact", async ({ page }) => {
+  await page.goto("/");
+  const composer = page.getByLabel("消息内容");
+  await expect(composer).toBeVisible();
+  await page.evaluate(async () => {
+    const { MockTelegramTransport } = await import("/src/telegram/mockTransport.ts" as string) as typeof import("../../src/telegram/mockTransport");
+    MockTelegramTransport.prototype.sendInlineQueryResultMessage = () =>
+      new Promise<void>(resolve => { Object.assign(window, { finishInlineSend: resolve }); });
+  });
+  await composer.fill("@notgram_bot release");
+  await page.locator(".inline-query-result").first().click();
+  await expect(composer).toHaveAttribute("aria-busy", "true");
+  await composer.fill("keep writing");
+  await expect.poll(() => page.evaluate(async () => {
+    const { telegramStore } = await import("/src/store/telegramStore.ts" as string) as typeof import("../../src/store/telegramStore");
+    return telegramStore.getState().drafts.get("chat-product")?.text;
+  })).toBe("keep writing");
+  await page.evaluate(() => (window as typeof window & { finishInlineSend: () => void }).finishInlineSend());
+  await expect(composer).toHaveAttribute("aria-busy", "false");
+  await expect(composer).toHaveJSProperty("value", "keep writing");
+});
+
+test("releases a pending bot start when logout fails before disconnect", async ({ page }) => {
+  await page.goto("/");
+  const composer = page.getByLabel("消息内容");
+  await expect(composer).toBeVisible();
+  await page.evaluate(async () => {
+    const { MockTelegramTransport } = await import("/src/telegram/mockTransport.ts" as string) as typeof import("../../src/telegram/mockTransport");
+    MockTelegramTransport.prototype.sendBotStartMessage = () =>
+      new Promise<void>(resolve => { Object.assign(window, { releaseStart: resolve }); });
+    MockTelegramTransport.prototype.logOut = async () => { throw new Error("logout failed"); };
+  });
+  await composer.fill("/st");
+  await page.getByRole("listbox", { name: "机器人命令建议" }).getByRole("option").click();
+  await composer.press("Enter");
+  await expect(composer).toHaveAttribute("aria-busy", "true");
+  expect(await page.evaluate(async () => {
+    const { telegramStore } = await import("/src/store/telegramStore.ts" as string) as typeof import("../../src/store/telegramStore");
+    return telegramStore.getState().logOutCurrentAccount();
+  })).toBe(false);
+  await expect(composer).toHaveAttribute("aria-busy", "false");
+  await composer.fill("new draft");
+  await page.evaluate(() => (window as typeof window & { releaseStart: () => void }).releaseStart());
+  await expect(composer).toHaveJSProperty("value", "new draft");
+});
+
+test("a retired bot link cannot block a new start or restore its confirmation", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator(".message-list")).toHaveAttribute("aria-busy", "false");
+  const open = (payload: string) => page.evaluate(async parameter => {
+    const { openTelegramLinkInApp } = await import("/src/utils/externalLinks.ts" as string) as typeof import("../../src/utils/externalLinks");
+    return openTelegramLinkInApp(`https://t.me/notgram_bot?start=${parameter}`);
+  }, payload);
+  await open("first");
+  const confirm = page.getByRole("button", { name: "启动机器人" });
+  await confirm.click();
+  await expect(page.locator(".message-list").getByText("/start first", { exact: true })).toBeVisible();
+  await page.evaluate(async () => {
+    const { MockTelegramTransport } = await import("/src/telegram/mockTransport.ts" as string) as typeof import("../../src/telegram/mockTransport");
+    const send = MockTelegramTransport.prototype.sendBotStartMessage;
+    MockTelegramTransport.prototype.sendBotStartMessage = function (...args) {
+      if (args[2] !== "old") return send.apply(this, args);
+      return new Promise<void>(resolve => { Object.assign(window, { releaseStart: resolve }); });
+    };
+    MockTelegramTransport.prototype.logOut = async () => { throw new Error("logout failed"); };
+  });
+  await open("old");
+  await page.waitForFunction(() => "releaseStart" in window);
+  expect(await page.evaluate(async () => {
+    const { telegramStore } = await import("/src/store/telegramStore.ts" as string) as typeof import("../../src/store/telegramStore");
+    return telegramStore.getState().logOutCurrentAccount();
+  })).toBe(false);
+  await open("current");
+  await expect(page.locator(".message-list").getByText("/start current", { exact: true })).toBeVisible();
+  await page.evaluate(() => (window as typeof window & { releaseStart: () => void }).releaseStart());
+  await expect(confirm).toHaveCount(0);
+  await expect(page.getByLabel("消息内容")).toBeVisible();
 });
 
 test("renders and activates TDLib inline bot keyboards", async ({ page }) => {

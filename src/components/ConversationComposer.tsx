@@ -18,6 +18,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -212,12 +213,12 @@ export const ConversationComposer = memo(function ConversationComposer({
   const chatDraft = useTelegramStore((state) => state.drafts.get(draftKey));
   const getChatMentionSuggestions = useTelegramStore((state) => state.getChatMentionSuggestions);
   const activeAccountId = useTelegramStore((state) => state.activeAccountId);
+  const accountPending = useTelegramStore((state) => state.accountPending);
   const messageActionSignal = useTelegramStore((state) => state.messageActionSignal);
-  const sendScope = useMemo(() => ({ active: true }), [activeAccountId, draftKey, messageActionSignal]);
-  useLayoutEffect(() => {
-    sendScope.active = true;
-    return () => { sendScope.active = false; };
-  }, [sendScope]);
+  const sendScope = useMemo(() => ({
+    active: true,
+    isCurrent() { return this.active && !messageActionSignal.aborted; },
+  }), [activeAccountId, chatId, draftKey, messageActionSignal]);
   const mentionHistory = useTelegramStore((state) => state.messages.get(chatId));
   const mentionSearchMessages = useTelegramStore((state) =>
     state.chatMessageSearch.input?.chatId === chatId ? state.chatMessageSearch.messages : undefined);
@@ -256,17 +257,21 @@ export const ConversationComposer = memo(function ConversationComposer({
   const mentionSuggestions = useMemo(() => mergeMentionSuggestions(localMentionSuggestions, remoteMentionSuggestions),
     [localMentionSuggestions, remoteMentionSuggestions]);
   const [activeMentionSuggestionIndex, setActiveMentionSuggestionIndex] = useState(0);
-  const [inlineResults, setInlineResults] = useState<InlineQueryResultPage>();
+  const [inlinePages, setInlinePages] = useState<InlineQueryResultPage[]>([]);
+  const lastInlinePage = inlinePages.at(-1);
   const [inlineLoading, setInlineLoading] = useState(false);
   const botSuggestionPanelRef = useRef<HTMLElement | null>(null);
   const showSending = useStableVisibility(sending, { minimumVisible: 220 });
   const showAttachmentPending = useStableVisibility(attachmentPending, { minimumVisible: 220 });
   const showInlineLoading = useStableVisibility(inlineLoading);
   const selectedBotRef = useRef<BotCommandSuggestion | undefined>(undefined);
-  const botCommandQueryTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const botCommandGenerationRef = useRef(0);
-  const inlineQueryTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const inlineQueryGenerationRef = useRef(0);
+  useLayoutEffect(() => {
+    sendScope.active = true;
+    selectedBotRef.current = undefined;
+    setSending(false);
+    return () => { sendScope.active = false; };
+  }, [sendScope]);
   const mentionSearchCacheRef = useRef<{ context: string; results: Map<string, User[]> }>({
     context: "",
     results: new Map(),
@@ -409,10 +414,10 @@ export const ConversationComposer = memo(function ConversationComposer({
   attachmentSpoilerRef.current = attachmentSpoiler;
   muteVideosRef.current = muteVideos;
 
+  // Discussion callbacks can change on every parent render without changing the query.
+  const lookupCommands = useEffectEvent(onGetBotCommands);
   useEffect(() => {
-    const generation = ++botCommandGenerationRef.current;
-    if (botCommandQueryTimerRef.current) globalThis.clearTimeout(botCommandQueryTimerRef.current);
-    const slash = !editingMessage ? draft.match(/^\/([A-Za-z0-9_]*)(?:@([A-Za-z0-9_]{5,32}))?$/) : null;
+    const slash = !accountPending && !editingMessage ? draft.match(/^\/([A-Za-z0-9_]*)(?:@([A-Za-z0-9_]{5,32}))?$/) : null;
     const commandPrefix = !editingMessage
       ? draft.match(/^\/([A-Za-z0-9_]+)(?:@([A-Za-z0-9_]{5,32}))?(?:\s|$)/)
       : null;
@@ -422,31 +427,21 @@ export const ConversationComposer = memo(function ConversationComposer({
       selectedBot.command.toLocaleLowerCase() === commandPrefix[1].toLocaleLowerCase() &&
       (!commandPrefix[2] || selectedBot.botUsername.toLocaleLowerCase() === commandPrefix[2].toLocaleLowerCase()),
     );
-    if (!slash) {
-      setBotSuggestions([]);
-      setActiveBotSuggestionIndex(0);
-      if (!selectedBotMatchesDraft) selectedBotRef.current = undefined;
-      return;
-    }
-    const username = slash[2] || defaultBotUsername;
     setBotSuggestions([]);
     setActiveBotSuggestionIndex(0);
     if (!selectedBotMatchesDraft) selectedBotRef.current = undefined;
-    botCommandQueryTimerRef.current = globalThis.setTimeout(() => {
-      void onGetBotCommands(slash[1], username)
-        .then((suggestions) => {
-          if (botCommandGenerationRef.current !== generation) return;
-          setBotSuggestions(suggestions);
-          setActiveBotSuggestionIndex(0);
-        })
-        .catch(() => {
-          if (botCommandGenerationRef.current === generation) setBotSuggestions([]);
-        });
+    if (!slash) return;
+    let cancelled = false;
+    const timer = globalThis.setTimeout(async () => {
+      if (!sendScope.isCurrent()) return;
+      const suggestions = await lookupCommands(slash[1], slash[2] || defaultBotUsername).catch(() => []);
+      if (!cancelled && sendScope.isCurrent()) setBotSuggestions(suggestions);
     }, 80);
     return () => {
-      if (botCommandQueryTimerRef.current) globalThis.clearTimeout(botCommandQueryTimerRef.current);
+      cancelled = true;
+      globalThis.clearTimeout(timer);
     };
-  }, [defaultBotUsername, draft, editingMessage, onGetBotCommands]);
+  }, [accountPending, defaultBotUsername, draft, editingMessage, sendScope]);
 
   const recentMentionKey = JSON.stringify(recentMentionUserIds);
   useLayoutEffect(() => {
@@ -505,33 +500,35 @@ export const ConversationComposer = memo(function ConversationComposer({
     };
   }, [activeAccountId, chatId, draft, editingMessage, getChatMentionSuggestions, inputRef, mentionsEnabled]);
 
-  useEffect(() => {
+  const inline = !accountPending && !editingMessage ? composerInlineQueryForDraft(draft, knownNonBotUsernames) : undefined;
+  const inlineUsername = inline?.username;
+  const inlineText = inline?.query;
+  const lookupInline = useEffectEvent(onGetInlineResults);
+  useLayoutEffect(() => {
     const generation = ++inlineQueryGenerationRef.current;
-    if (inlineQueryTimerRef.current) globalThis.clearTimeout(inlineQueryTimerRef.current);
-    const inline = !editingMessage ? composerInlineQueryForDraft(draft, knownNonBotUsernames) : undefined;
-    if (!inline) {
-      setInlineResults(undefined);
+    setInlinePages(current => current.length ? [] : current);
+    setInlineLoading(Boolean(inlineUsername));
+    if (!inlineUsername || inlineText === undefined) return;
+    const timer = globalThis.setTimeout(async () => {
+      if (!sendScope.isCurrent()) return;
+      const page = await lookupInline(inlineUsername, inlineText).catch(() => undefined);
+      if (!sendScope.isCurrent() || inlineQueryGenerationRef.current !== generation) return;
+      if (page) setInlinePages([page]);
       setInlineLoading(false);
-      return;
-    }
-    setInlineLoading(true);
-    inlineQueryTimerRef.current = globalThis.setTimeout(() => {
-      void onGetInlineResults(inline.username, inline.query)
-        .then((page) => {
-          if (inlineQueryGenerationRef.current !== generation) return;
-          setInlineResults(page);
-          setInlineLoading(false);
-        })
-        .catch(() => {
-          if (inlineQueryGenerationRef.current !== generation) return;
-          setInlineResults(undefined);
-          setInlineLoading(false);
-        });
     }, 180);
-    return () => {
-      if (inlineQueryTimerRef.current) globalThis.clearTimeout(inlineQueryTimerRef.current);
-    };
-  }, [draft, editingMessage, knownNonBotUsernames, onGetInlineResults]);
+    return () => globalThis.clearTimeout(timer);
+  }, [inlineUsername, inlineText, sendScope]);
+
+  const loadMoreInlineResults = async () => {
+    const offset = lastInlinePage?.nextOffset;
+    if (!inline || !offset || inlineLoading || !sendScope.isCurrent() || draftRef.current !== draft) return;
+    const generation = inlineQueryGenerationRef.current;
+    setInlineLoading(true);
+    const page = await onGetInlineResults(inline.username, inline.query, offset).catch(() => undefined);
+    if (!sendScope.isCurrent() || generation !== inlineQueryGenerationRef.current) return;
+    if (page) setInlinePages(current => [...current, page]);
+    setInlineLoading(false);
+  };
 
   useComposerAutoResize(inputRef, draft, !composing, chatId, onGeometryChange);
 
@@ -627,6 +624,7 @@ export const ConversationComposer = memo(function ConversationComposer({
   }, [flushDraft]);
 
   const applyBotSuggestion = useCallback((suggestion: BotCommandSuggestion) => {
+    if (!sendScope.isCurrent()) return;
     selectedBotRef.current = suggestion;
     const includeUsername = Boolean(
       suggestion.botUsername &&
@@ -638,7 +636,7 @@ export const ConversationComposer = memo(function ConversationComposer({
     setDraft(next);
     scheduleDraft(next, replyingTo?.id ?? chatDraft?.replyToMessageId, activeReplyQuote);
     focusComposer();
-  }, [activeReplyQuote, chatDraft?.replyToMessageId, defaultBotUsername, focusComposer, replyingTo?.id, scheduleDraft]);
+  }, [activeReplyQuote, chatDraft?.replyToMessageId, defaultBotUsername, focusComposer, replyingTo?.id, scheduleDraft, sendScope]);
 
   const stopTyping = useCallback(() => {
     if (typingRefreshRef.current) globalThis.clearInterval(typingRefreshRef.current);
@@ -1023,6 +1021,17 @@ export const ConversationComposer = memo(function ConversationComposer({
     focusComposer();
   }, [closeAttachmentPreviewSession, focusComposer, persistPendingAttachments, updateAttachmentOptions]);
 
+  const clearSubmittedDraft = () => {
+    if (draftTimerRef.current) globalThis.clearTimeout(draftTimerRef.current);
+    draftTimerRef.current = undefined;
+    pendingDraftRef.current = undefined;
+    localDraftDirtyRef.current = false;
+    draftRef.current = "";
+    mentionEntitiesRef.current = [];
+    setDraft("");
+    onDraftChange(chatId, "", undefined, undefined, undefined, { topicId: draftKey.split(":topic:")[1] });
+  };
+
   const sendPendingAttachments = async () => {
     if (editingMessage || sending || attachmentPending || pendingAttachments.length === 0) return;
     const restoreFocus = focus.capture();
@@ -1061,21 +1070,14 @@ export const ConversationComposer = memo(function ConversationComposer({
     setAttachmentMode("media");
     setAttachmentSpoiler(false);
     setMuteVideos(false);
-    if (draftTimerRef.current) globalThis.clearTimeout(draftTimerRef.current);
-    draftTimerRef.current = undefined;
-    pendingDraftRef.current = undefined;
-    localDraftDirtyRef.current = false;
-    draftRef.current = "";
-    mentionEntitiesRef.current = [];
-    setDraft("");
-    onDraftChange(chatId, "", undefined, undefined, undefined, { topicId: draftKey.split(":topic:")[1] });
+    clearSubmittedDraft();
     onCancelReply();
     stopTyping();
     restoreFocus();
 
     const sent = await pendingSend;
     inFlightAttachmentSendsRef.current--;
-    if (!sendScope.active || messageActionSignal.aborted) {
+    if (!sendScope.isCurrent()) {
       for (const attachment of submittedAttachments) if (attachment.previewUrl) URL.revokeObjectURL(attachment.previewUrl);
       return;
     }
@@ -1128,6 +1130,7 @@ export const ConversationComposer = memo(function ConversationComposer({
       }
       setSending(true);
       const edited = await onEditMessage(editingMessage.id, submitted.text, submitted.entities);
+      if (!sendScope.isCurrent()) return;
       setSending(false);
       if (edited) onCancelEditing();
       restoreFocus();
@@ -1141,18 +1144,13 @@ export const ConversationComposer = memo(function ConversationComposer({
       Boolean(requestedBotUsername) &&
       startBot.botUsername.toLocaleLowerCase() === requestedBotUsername?.toLocaleLowerCase();
     if (startCommand && startBot && canUseBotStartApi) {
-      if (draftTimerRef.current) globalThis.clearTimeout(draftTimerRef.current);
-      draftTimerRef.current = undefined;
-      pendingDraftRef.current = undefined;
-      localDraftDirtyRef.current = false;
-      draftRef.current = "";
-      mentionEntitiesRef.current = [];
-      setDraft("");
-      onDraftChange(chatId, "", undefined, undefined, undefined, { topicId: draftKey.split(":topic:")[1] });
+      clearSubmittedDraft();
       stopTyping();
       setSending(true);
       const sent = await onSendBotStart(startBot.botUserId, startCommand[2]);
+      if (!sendScope.isCurrent()) return;
       setSending(false);
+      if (draftRef.current) return;
       if (!sent) {
         draftRef.current = submitted.text;
         mentionEntitiesRef.current = submitted.entities;
@@ -1164,14 +1162,7 @@ export const ConversationComposer = memo(function ConversationComposer({
       return;
     }
 
-    if (draftTimerRef.current) globalThis.clearTimeout(draftTimerRef.current);
-    draftTimerRef.current = undefined;
-    pendingDraftRef.current = undefined;
-    localDraftDirtyRef.current = false;
-    draftRef.current = "";
-    mentionEntitiesRef.current = [];
-    setDraft("");
-    onDraftChange(chatId, "", undefined, undefined, undefined, { topicId: draftKey.split(":topic:")[1] });
+    clearSubmittedDraft();
     stopTyping();
     focusComposer();
     const submittedReplyId = replyingTo?.id ?? chatDraft?.replyToMessageId;
@@ -1184,7 +1175,7 @@ export const ConversationComposer = memo(function ConversationComposer({
       submitted.entities,
       disableNotification,
     );
-    if (!sendScope.active || messageActionSignal.aborted) return;
+    if (!sendScope.isCurrent()) return;
     if (!sent) {
       const restored = prependComposerFormattedText(
         submitted,
@@ -1199,21 +1190,18 @@ export const ConversationComposer = memo(function ConversationComposer({
     restoreFocus();
   };
 
-  const submitInlineResult = async (result: InlineQueryResultPage["results"][number]) => {
-    const inline = composerInlineQueryForDraft(draftRef.current, knownNonBotUsernames);
-    if (!inline || !inlineResults || sending) return;
+  const submitInlineResult = async (page: InlineQueryResultPage, resultId: string) => {
+    if (!inline || sending || !sendScope.isCurrent() || draftRef.current !== draft) return;
+    const generation = inlineQueryGenerationRef.current;
     const restoreFocus = focus.capture();
-    const bot = await onGetBotCommands("", inline.username);
-    const botUserId = bot[0]?.botUserId ?? `bot:${inline.username}`;
     setSending(true);
-    const sent = await onSendInlineResult(botUserId, inlineResults.queryId, result.id, replyingTo?.id ?? chatDraft?.replyToMessageId);
+    const sent = await onSendInlineResult(page.botUserId, page.queryId, resultId, replyingTo?.id ?? chatDraft?.replyToMessageId);
+    if (!sendScope.isCurrent()) return;
     setSending(false);
+    if (generation !== inlineQueryGenerationRef.current || draftRef.current !== draft) return;
     if (sent) {
-      draftRef.current = "";
-      mentionEntitiesRef.current = [];
-      setDraft("");
-      onDraftChange(chatId, "", undefined, undefined, undefined, { topicId: draftKey.split(":topic:")[1] });
-      setInlineResults(undefined);
+      clearSubmittedDraft();
+      stopTyping();
       onCancelReply();
     }
     restoreFocus();
@@ -1292,7 +1280,7 @@ export const ConversationComposer = memo(function ConversationComposer({
   }, [activeBotSuggestionIndex, botSuggestions.length]);
 
   // Only the foreground chooser may consume selection keys.
-  const showInlinePanel = !emojiPickerOpen && !draggingFiles && !editingMessage && Boolean(showInlineLoading || inlineResults);
+  const showInlinePanel = !emojiPickerOpen && !draggingFiles && !editingMessage && Boolean(showInlineLoading || lastInlinePage);
   const showMentionPanel = !emojiPickerOpen && !draggingFiles && !editingMessage && !showInlinePanel && mentionSuggestions.length > 0;
   const showBotPanel = !emojiPickerOpen && !draggingFiles && !editingMessage && !showInlinePanel && !showMentionPanel && botSuggestions.length > 0;
   let botSuggestionIndex = 0;
@@ -1612,8 +1600,25 @@ export const ConversationComposer = memo(function ConversationComposer({
       <MotionPresence present={showInlinePanel} variant="popover" placement="above">
         {showInlinePanel ? (
           <section className="inline-query-panel" aria-label={translate("Inline 查询结果")}>
-            {inlineResults ? inlineResults.results.map((result) => <button key={result.id} type="button" className="inline-query-result" onClick={() => void submitInlineResult(result)}><span className="inline-query-result-kind">{result.kind === "photo" ? translate("图片") : result.kind === "file" ? translate("文件") : translate("结果")}</span><span><strong>{result.title}</strong><small>{result.description || result.messageText}</small></span></button>) : <div className="inline-query-loading"><LoaderCircle className="spin" size={18} />{translate("正在查询机器人")}</div>}
-            {inlineResults?.hasMore && <button type="button" className="inline-query-more" disabled={inlineLoading} onClick={() => { const inline = composerInlineQueryForDraft(draftRef.current, knownNonBotUsernames); if (inline && inlineResults.nextOffset) { setInlineLoading(true); void onGetInlineResults(inline.username, inline.query, inlineResults.nextOffset).then((page) => { if (page) setInlineResults((current) => current ? { ...page, results: [...current.results, ...page.results] } : page); setInlineLoading(false); }).catch(() => setInlineLoading(false)); } }}>{showInlineLoading && <LoaderCircle className="spin" size={15} />}{translate("加载更多结果")}</button>}
+            {lastInlinePage ? inlinePages.flatMap(page => page.results.map(result => (
+              <button
+                key={`${page.queryId}:${result.id}`}
+                type="button"
+                className="inline-query-result"
+                disabled={sending}
+                onClick={() => void submitInlineResult(page, result.id)}
+              >
+                <span className="inline-query-result-kind">
+                  {result.kind === "photo" ? translate("图片") : result.kind === "file" ? translate("文件") : translate("结果")}
+                </span>
+                <span><strong>{result.title}</strong><small>{result.description || result.messageText}</small></span>
+              </button>
+            ))) : <div className="inline-query-loading"><LoaderCircle className="spin" size={18} />{translate("正在查询机器人")}</div>}
+            {lastInlinePage?.hasMore && (
+              <button type="button" className="inline-query-more" disabled={inlineLoading || sending} onClick={() => void loadMoreInlineResults()}>
+                {showInlineLoading && <LoaderCircle className="spin" size={15} />}{translate("加载更多结果")}
+              </button>
+            )}
           </section>
         ) : null}
       </MotionPresence>

@@ -165,6 +165,7 @@ const confirmationText = (action: PendingConfirmation) => {
 type PendingBotStart = Extract<TelegramLinkTarget, { kind: "botStart" }> & {
   accountId: string;
   requestId: number;
+  signal: AbortSignal;
 };
 
 const readSidebarWidth = () => {
@@ -377,7 +378,7 @@ export function App() {
   const [chatInvite, setChatInvite] = useState<Extract<TelegramLinkTarget, { kind: "chatInvite" }> & { accountId: string }>();
   const [botStartSending, setBotStartSending] = useState(false);
   const botStartRequestIdRef = useRef(0);
-  const botStartSendingRef = useRef(false);
+  const botStartSendingRef = useRef<PendingBotStart | undefined>(undefined);
   const previousMobileChatOpenRef = useRef(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [downloadManagerOpen, setDownloadManagerOpen] = useState(false);
@@ -818,8 +819,6 @@ export function App() {
   useEffect(() => {
     if (!accountSwitching) return;
     setMobileChatOpen(false);
-    setPendingBotStart(undefined);
-    setBotStartSending(false);
     setSettingsOpen(false);
     setDownloadManagerOpen(false);
     setStickerSetPreview(undefined);
@@ -1095,8 +1094,9 @@ export function App() {
     request: PendingBotStart,
     showProgress = true,
   ) => {
-    if (botStartSendingRef.current) return false;
-    botStartSendingRef.current = true;
+    if (botStartSendingRef.current || request.signal.aborted ||
+        request.accountId !== telegramStore.getState().activeAccountId) return false;
+    botStartSendingRef.current = request;
     if (showProgress) setBotStartSending(true);
     try {
       const sent = await sendBotStartMessage(
@@ -1111,8 +1111,10 @@ export function App() {
       }
       return sent;
     } finally {
-      botStartSendingRef.current = false;
-      if (showProgress) setBotStartSending(false);
+      if (botStartSendingRef.current === request) {
+        botStartSendingRef.current = undefined;
+        if (showProgress) setBotStartSending(false);
+      }
     }
   }, [sendBotStartMessage]);
 
@@ -1120,12 +1122,12 @@ export function App() {
     ? executeBotStart(pendingBotStart)
     : Promise.resolve(false), [executeBotStart, pendingBotStart]);
 
-  const botStartAccountRef = useRef(activeAccountId);
-  useEffect(() => {
-    if (botStartAccountRef.current === activeAccountId) return;
-    botStartAccountRef.current = activeAccountId;
+  useEffect(() => telegramStore.subscribe((state, previous) => {
+    if (state.messageActionSignal === previous.messageActionSignal && state.activeAccountId === previous.activeAccountId) return;
+    botStartSendingRef.current = undefined;
+    setBotStartSending(false);
     setPendingBotStart(undefined);
-  }, [activeAccountId]);
+  }), []);
 
   const openGlobalSearchMessage = useCallback(async (
     chatId: string,
@@ -1262,19 +1264,21 @@ export function App() {
         return;
       }
       if (detail && isTelegramBotStartLink(detail)) {
+        const state = telegramStore.getState();
+        if (state.accountPending) return;
         const request = {
           ...detail,
-          accountId: telegramStore.getState().activeAccountId,
+          accountId: state.activeAccountId,
+          signal: state.messageActionSignal,
           requestId: ++botStartRequestIdRef.current,
         };
         setPendingBotStart(detail.autostart ? undefined : request);
         openGlobalSearchChat(detail.chatId, true);
         if (detail.autostart) {
           void executeBotStart(request, false).then((sent) => {
-            if (sent || telegramStore.getState().activeAccountId !== request.accountId) return;
-            setPendingBotStart((current) => !current || current.requestId <= request.requestId
-              ? request
-              : current);
+            if (sent || request.signal.aborted || request.requestId !== botStartRequestIdRef.current ||
+                telegramStore.getState().activeAccountId !== request.accountId) return;
+            setPendingBotStart(request);
           });
         }
         return;

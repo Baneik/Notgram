@@ -896,6 +896,19 @@ describe("account switch recovery", () => {
       expect(store.getState().operationError).toBe("current");
     });
 
+    it("drops a bot link resolved after a failed logout even on the same account", async () => {
+      const { store, transport } = await setup();
+      const result = deferred<Awaited<ReturnType<typeof transport.resolveTelegramLink>>>();
+      vi.spyOn(transport, "resolveTelegramLink").mockReturnValueOnce(result.promise);
+      vi.spyOn(transport, "logOut").mockRejectedValueOnce(new Error("logout failed"));
+      const pending = store.getState().resolveTelegramLink("https://t.me/notgram_bot?start=old");
+      expect(await store.getState().logOutCurrentAccount()).toBe(false);
+      store.setState({ operationError: "current" });
+      result.resolve({ kind: "botStart", chatId, botUserId: "42", autostart: true, parameter: "old" });
+      await expect(pending).resolves.toBeUndefined();
+      expect(store.getState().operationError).toBe("current");
+    });
+
     it.each(["raw", "callback"])("rechecks a %s result if clearing the error starts a switch", async action => {
       const { store, transport } = await setup();
       vi.spyOn(transport, "getRawMessage").mockResolvedValue("old");

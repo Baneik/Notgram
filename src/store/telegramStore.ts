@@ -3685,10 +3685,11 @@ export const createTelegramStore = (
         }
       },
       resolveTelegramLink: async (url, signal) => {
+        // Unsupported links can be classified before authorization is ready.
+        const workspace = messageActions.signal;
         const accountId = get().activeAccountId;
-        const generation = accountGeneration;
-        const isCurrent = () => !signal?.aborted && !accountTransition &&
-          get().activeAccountId === accountId && generation === accountGeneration;
+        const isCurrent = () => !signal?.aborted && !workspace.aborted && !accountTransition &&
+          !workspaceDetached && get().activeAccountId === accountId;
         if (!isCurrent()) return undefined;
         try {
           const target = await transport.resolveTelegramLink(url);
@@ -3706,7 +3707,7 @@ export const createTelegramStore = (
           } else {
             set({ operationError: undefined });
           }
-          return target;
+          return isCurrent() ? target : undefined;
         } catch (error) {
           if (!isCurrent()) return undefined;
           set({ operationError: chatJoinError(error) });
