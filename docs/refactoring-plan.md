@@ -4,7 +4,7 @@
 
 优先降低一次业务变更需要理解和修改的模块数量。保留 React、Zustand、Tauri、TDLib 和现有多窗口架构，逐个划清业务规则、状态写入和资源释放的责任。以行为回归、依赖范围和真实交互成本衡量收益。
 
-**C1 已完成历史分页、本地已读计数和主 Store 已读请求的清理交接。** 切换账号或退出时立即结束旧请求的等待并取消定时器。断开前保存失败时，原工作区保留已确认的阅读进度，新请求可以直接执行。同账号网络恢复保留已发出的回执请求。下一步核对媒体恢复、下载与播放资源的释放，再继续发送清理交接。
+**C1 已完成历史分页、已读与提醒、媒体恢复、下载和播放的清理交接。** 切换或退出开始时关闭查看器和音频，迟到的播放请求只释放自己的租约。断开前保存失败会恢复原工作区的媒体查找。下一步核对文本、附件和表情发送时的待发占位、预览资源、重试计时与旧确认，再检查其余业务动作。
 
 ## 1. 起点与成果指标
 
@@ -117,7 +117,8 @@ A2 登记的 7 条例外已在 B3 全部移除，包括发送者名称 1 条、�
   - [x] 历史分页在聊天淘汰、账号清空和连接重建时收束首屏等待与聊天级重试。已失效的请求仍可自然返回，但不再阻塞调用方或占用新的历史作用域。
   - [x] 将本地已读计数的排队、并发和取消交给[计数队列](../src/telegram/localReadRecountQueue.ts)。覆盖连接替换、启动失败、切换账号、重连、唤醒、群组迁移和旧分页迟到。
   - [x] 将主 Store 的已读请求链、延迟已读和提醒确认交给[已读请求管理器](../src/store/telegramStore.readRequests.ts)。覆盖切换与退出失败、同账号恢复、群组迁移、提醒分页和新回应到达。原生整聊已读的每一步复核发起时的连接。
-  - [ ] 核对媒体恢复、下载和播放资源在切换账号与重连时的归属，继续交接发送及其余业务动作的清理职责。保留 C3 的快照调度和 C5 的发送确认专项验收。
+  - [x] 将[文件操作](../src/store/telegramStore.media.ts)绑定到工作区，原生消息服务负责释放文件查找、下载等待和播放租约。验证断开前失败、关停失败、同账号重连、迟到的注册和重复保存。
+  - [ ] 继续交接发送及其余业务动作的清理职责。保留 C3 的快照调度和 C5 的发送确认专项验收。
 - [ ] **C2　统一身份构造。** 对普通聊天、话题、讨论线程分别定义目标及键转换。复用已验证的键格式，覆盖跨聊天同消息 ID、跨账号同聊天 ID、话题草稿和讨论组回复。持久化键需与旧数据往返兼容。
 - [ ] **C3　先提取独立规则。** 分别迁移聊天列表排序与确认、消息权限缓存、快照写入调度。每次只转移一个写入或清理责任。根 Store 保留动作入口、跨域编排和状态提交。
 - [ ] **C4　统一消息变更路径。** 复用 [消息归并](../src/store/telegramStore.messages.ts)、[历史窗口](../src/store/conversationHistory.ts) 和 [文件索引](../src/store/messageFileIndex.ts)。仅向订阅者发布已提交的结果。区分替换、淘汰、删除、恢复和本地保留，验证消息、文件索引、共享媒体同步一致。
@@ -157,7 +158,9 @@ A2 登记的 7 条例外已在 B3 全部移除，包括发送者名称 1 条、�
 | Store 的搜索、资料、表情、管理页和权限缓存 | 各控制器 `reset` 清除请求和缓存。Store 使管理页修订失效，清理管理员标签与权限缓存。查询或管理页替换只淘汰对应请求 | 保留当前查询、资料和管理请求。表情目录失效并预热 |
 | Store 的消息订阅、索引、相册、过期检查、输入和退场计时 | 调用方退订消息变化。Store 对保留的订阅者发布 `reset`，重建文件索引，清理共享媒体、相册与定时器 | 保留消息、引用和订阅，按已提交变化更新 |
 | Store 的草稿、发件箱、待发投影及延迟写入 | 草稿控制器清除同步链和回显定时器。发件箱重置排空代际与退避计时。Store 取消快照及本地保存调度，按账号重新加载耐久记录 | 恢复待同步草稿与队列，保留重试期限 |
-| [媒体恢复器](../src/store/mediaFileRestorer.ts)、传输水合队列和[下载队列](../src/telegram/fileDownloadQueue.ts) | Store 重置恢复任务和文件更新。原生传输清除文件缓存、水合重试、消息引用及下载等待，聊天焦点由 `ChatViewSession` 重置 | 重试失败引用，保留在途恢复。下载暂停停滞计时，恢复后按原优先级继续 |
+| [媒体恢复器](../src/store/mediaFileRestorer.ts)、[文件操作](../src/store/telegramStore.media.ts)和[可见文件预取](../src/hooks/useVisibleFile.ts) | 切换或退出时废弃查找及补读，停止新操作。断开前失败按原工作区的已访问聊天和归档重新发现缺失引用。开始断开时清理文件更新，关停失败等待重载。旧打开请求不得触发新账号的恢复，旧预取不得取消新账号的同号文件 | 保留在途查找和已完成的部分绑定，重新查找失败引用。预取退避只在同一工作区和文件内复用 |
+| [原生消息服务](../src/telegram/tauriMessageMediaService.ts)、传输水合队列和[下载队列](../src/telegram/fileDownloadQueue.ts) | 连接重置清除文件缓存、水合重试、消息引用和远端查找，聊天焦点由 `ChatViewSession` 重置。显式下载直到原生复制结束才释放等待。重复完成只保存一次，取消或重置不撤回已交给系统的复制。迟到结果不覆盖同号重试 | 同步重置保留下载和保存等待。下载队列暂停停滞计时，恢复后按原优先级继续。播放结束只解除播放期间的预取限制，用户主动取消仍有效 |
+| [查看器](../src/media/mediaViewerWindowBridge.ts)、[音频宿主](../src/components/AudioPlaybackHost.tsx)和[视频控制器](../src/media/videoPlayback.ts) | 工作区失效时主窗同步关闭查看器和音频，清除曲目与续播位置。按注册时的文件号、会话和租约上报与释放。只要提供了来源，就不能在解析失败时退回无归属操作。迟到的注册自行释放 | 保留当前播放和用户下载，视频离线等待不消耗重试次数。Range 与完整下载继续由原生按文件协调 |
 
 ### D · 调整界面与视口（P1）
 
@@ -224,6 +227,7 @@ npm test -- src/telegram/historyWindows.transport.test.ts src/telegram/tauriForu
 | C1 消息编辑与删除 | `npm test -- telegramStore.test.ts telegramStore.recovery.test.ts telegramStore.sendRecovery.test.ts tauriTransport.test.ts tauriTransport.session.test.ts mockTransport.contract.test.ts channelDiscussion.test.ts messageActionPermissions.test.ts telegramStore.retained.test.ts telegramStore.integrity.test.ts tauriTransport.integrity.test.ts telegramStore.batchDelete.test.ts messagePermissions.test.ts tauriTransport.mentions.test.ts sharedMediaIndex.test.ts telegramStore.outboxController.test.ts`，`npm run test:e2e -- accounts.e2e.ts recovery.e2e.ts message-actions.e2e.ts:6 message-actions.e2e.ts:408 channel-discussion.e2e.ts:451 message-multiselect.e2e.ts composer-context.e2e.ts media-files.e2e.ts:204 search-profile.e2e.ts:361 message-removal.e2e.ts` | 检查切换、退出及失败、重连、错目标回包、批量权限变化和本地移除。55 项基线使用同一浏览器命令去掉最后两个文件参数 |
 | C1 本地已读计数清理 | `npm test -- localReadTransport.test.ts localReadBridge.test.ts localReadHistory.test.ts telegramStore.forumRead.test.ts telegramStore.recovery.test.ts tauriTransport.session.test.ts localReadRecountQueue.test.ts`，`npm run test:e2e -- local-read-state.e2e.ts accounts.e2e.ts recovery.e2e.ts forum-topics.e2e.ts:346` | 核对旧连接数据、分页和定时器释放，重连后按原游标重新计数，群组迁移只查询目标聊天。验证论坛计数收敛、账号切换和唤醒 |
 | C1 主 Store 已读与提醒 | `npm test -- telegramStore.test.ts telegramStore.forumRead.test.ts telegramStore.mentions.test.ts telegramStore.recovery.test.ts localReadTransport.test.ts localReadBridge.test.ts localReadHistory.test.ts forumUnreadState.test.ts channelDiscussion.test.ts`，`npm test -- tauriTransport.session.test.ts localReadHistory.test.ts localReadBridge.test.ts`，`npm run test:e2e -- local-read-state.e2e.ts accounts.e2e.ts recovery.e2e.ts forum-topics.e2e.ts:140 forum-topics.e2e.ts:346 message-actions.e2e.ts:784 message-actions.e2e.ts:862 message-actions.e2e.ts:900` | 检查旧请求迟到、话题切换、文件夹等待标志、群组迁移、提醒确认与新回应交错。模拟 IPC 在每个已读步骤返回后断开连接 |
+| C1 媒体恢复、下载与播放 | `npm test -- telegramStore.cachedMedia.test.ts telegramStore.retained.test.ts telegramStore.recovery.test.ts mediaFileRestorer.test.ts mediaState.transport.test.ts tauriTransport.test.ts tauriTransport.session.test.ts tauriTransport.recovery.test.ts fileDownloadQueue.test.ts mediaStream.test.ts videoPlayback.test.ts audioPlayback.test.ts mediaPlayback.test.ts mediaViewerWindowBridge.test.ts downloadManager.test.ts`，`npm run test:e2e -- accounts.e2e.ts recovery.e2e.ts media-restoration.e2e.ts media-cache-restart.e2e.ts media-files.e2e.ts media-playback.e2e.ts media-windows.e2e.ts audio-message.e2e.ts media-prefetch.e2e.ts focus.e2e.ts:348 profile-refresh.e2e.ts` | 检查切换和退出失败后重新查找、关停失败阻止新请求、重连保留在途结果、旧音频与视频释放、同文件重复完成与取消后重试。浏览器基线去掉最后两个参数 |
 | D 消息与样式 | `npm run test:e2e -- message-actions.e2e.ts channel-discussion.e2e.ts focus.e2e.ts`，`npm run theme:check`，`npm run motion:check`，`npm run test:e2e:visual` | 检查不同主题、窗口尺寸、讨论组目标和焦点 |
 | D4 视口 | `npm run test:e2e -- history-reading-stability.e2e.ts history-scroll.e2e.ts conversation-navigation.e2e.ts`，`npm run test:e2e:performance`，`npm run test:performance:switch` | 比较锚点偏移、输入延迟和切换耗时。生产构建的[冷会话测试](../tests/e2e/session-switch-performance.e2e.ts)需额外设置 `NOTGRAM_SWITCH_COLD_TEST=1` |
 | 跨层或原生变更 | `npm run check`，按影响执行[原生冒烟](native-smoke.md)中的 Clean 与 Existing 场景 | `check` 仅检查 E2E 类型。真实 TDLib、WebView2、文件与窗口行为需原生证据 |
@@ -255,6 +259,9 @@ npm test -- src/telegram/historyWindows.transport.test.ts src/telegram/tauriForu
 | C1 历史分页清理 | `158eaae` | `ConversationHistory` 在 `clear`、`discard` 和 `invalidate` 时收束未完成的空首屏等待，并按聊天清理同步重试。新增 2 项历史生命周期测试和 1 项重试队列测试。定向回归 52 项通过，相关 Store/Transport 回归 355 项通过，`npm run build` 通过。 | 未跑全量 E2E、真实账号、WebView2 和升级验收。下一步继续核对 C1 读取、媒体与发送清理交接 |
 | C1 本地已读计数清理 | `b15165e` → `1b06c18` | 新增 12 项测试。定向单测由 237 项增至 249 项，全部通过。Mock E2E 改动前后均为 30/30。`npm run check` 通过，脚本 6 项、前端 2,221 项、Rust 195 项通过 | 原生恢复测试仍按配置忽略 1 项，保留大分块及链接器提示。未跑全量 E2E、真实账号、WebView2 和升级验收。下一步核对主 Store 的已读请求与提醒确认 |
 | C1 主 Store 已读与提醒 | `1fffe21` → `03a0a23`、`d17c21e`，测试修正 `a0e6e58` | 新增 16 项 Store 和 3 项原生传输模拟测试。9 个文件从 368 项增至 384 项，桥接与会话组 85 项通过。Mock E2E 基线 36/37，修正后两轮均为 37/37。最终 `npm run check` 通过，脚本 6 项、前端 2,240 项、Rust 195 项通过 | 原生恢复仍按配置忽略 1 项，保留大分块与链接器提示。未跑全量 E2E、真实账号、WebView2 和升级验收。下一步核对 C1 媒体清理 |
+| C1 媒体恢复、下载与播放 | `c0ca9de` → `5cf84f2`、`82d88d8`，测试修正 `3082a1b` | 15 个文件的定向测试从 429 项增至 449 项，全部通过。新增音频迟到注册与工作区清理用例。Mock E2E 基线 86/92，修正并扩大范围后 101/101。最终 `npm run check` 通过，脚本 6 项、前端 2,260 项、Rust 195 项通过 | 1 项原生恢复测试需要指定版本的 TDLib 与本机 API 配置，按配置忽略。保留大分块与链接器提示。未跑全量 E2E、真实账号、WebView2 和升级验收。下一步核对发送清理 |
+
+C1 媒体基线的 6 项失败中，5 项更新了用例。照片恢复核对实际显示的预览与恢复后的源文件，遮罩测试显式滚入和滚出视口。大图文档先检查打开预览没有触发手动保存，再点击下载并核对主窗与查看器进度。独立查看器按[无入场动画的约定](media-playback.md)检查原图就绪。语音已改用波形，760 px 窗口检查波形宽度和音乐音量控件边界，音乐音量条的 68 px 下限在 1366 px 窗口验证。剩余的相册说明用例在 Escape 关闭弹窗时遇到页面已关闭，未改该用例，单组与扩大回归均复跑通过。
 
 C1 已读回归在基线复现了 `message-actions.e2e.ts:784` 的提醒跳转失败。原用例只向 Store 注入消息，Mock 缺少定位和确认所需的记录。`a0e6e58` 改由模拟传输发布实时消息和提及计数，保留最新目标高亮和提醒清除断言，单跑连续 3 次通过。完整检查中 `localReadHistory.test.ts:260` 的话题搜索用例有一次超时。该文件在 `1fffe21` 和当前实现各连续 3 次通过，完整检查复跑通过，未改超时或断言。
 
