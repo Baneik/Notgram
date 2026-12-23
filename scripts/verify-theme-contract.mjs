@@ -1,12 +1,7 @@
 import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { readStyles } from "./source-styles.mjs";
 
-const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const readText = (relativePath) => readFileSync(resolve(repositoryRoot, relativePath), "utf8");
-const themeSource = readText("src/theme/theme.ts");
-const paletteSource = readText("src/styles/themes.css");
-const componentSource = readText("src/styles/global.css");
+const themeSource = readFileSync(new URL("../src/theme/theme.ts", import.meta.url), "utf8");
 
 const contractBody = themeSource.match(/THEME_COLOR_TOKENS\s*=\s*\[([\s\S]*?)\]\s*as const/)?.[1];
 if (!contractBody) throw new Error("Unable to read THEME_COLOR_TOKENS from src/theme/theme.ts.");
@@ -14,23 +9,6 @@ if (!contractBody) throw new Error("Unable to read THEME_COLOR_TOKENS from src/t
 const contractTokens = [...contractBody.matchAll(/"(--color-[a-z0-9-]+)"/g)].map((match) => match[1]);
 if (contractTokens.length === 0 || new Set(contractTokens).size !== contractTokens.length) {
   throw new Error("The theme token contract is empty or contains duplicate entries.");
-}
-
-function extractFirstBlock(source, marker) {
-  const markerIndex = source.indexOf(marker);
-  const openIndex = source.indexOf("{", markerIndex);
-  if (markerIndex < 0 || openIndex < 0) throw new Error(`Missing theme block for ${marker}.`);
-  let depth = 0;
-  for (let index = openIndex; index < source.length; index += 1) {
-    if (source[index] === "{") depth += 1;
-    if (source[index] === "}") depth -= 1;
-    if (depth === 0) return source.slice(openIndex + 1, index);
-  }
-  throw new Error(`Unclosed theme block for ${marker}.`);
-}
-
-function tokensDeclaredIn(block) {
-  return [...block.matchAll(/(--color-[a-z0-9-]+)\s*:/g)].map((match) => match[1]);
 }
 
 function assertSameContract(themeId, declarations) {
@@ -48,39 +26,51 @@ function assertSameContract(themeId, declarations) {
   }
 }
 
-assertSameContract(
-  "notgram-light",
-  tokensDeclaredIn(extractFirstBlock(paletteSource, '[data-theme="notgram-light"]')),
-);
-assertSameContract(
-  "notgram-dark",
-  tokensDeclaredIn(extractFirstBlock(paletteSource, '[data-theme="notgram-dark"]')),
-);
-
 const knownTokens = new Set(contractTokens);
-const usedTokens = [...componentSource.matchAll(/var\((--color-[a-z0-9-]+)/g)].map((match) => match[1]);
-const unknownTokens = [...new Set(usedTokens.filter((token) => !knownTokens.has(token)))];
-if (unknownTokens.length) {
-  throw new Error(`Component CSS uses undeclared theme tokens: ${unknownTokens.join(", ")}`);
+const palettePath = "src/styles/themes.css";
+
+export function themeProblems(styles) {
+  const failures = [];
+  for (const { path, root } of styles) {
+    root.walkRules(rule => {
+      if (rule.selector.includes("theme-dark")) {
+        failures.push(`${path}:${rule.source.start.line} reintroduces the retired .theme-dark rendering path`);
+      }
+    });
+    if (path === palettePath) continue;
+
+    root.walkDecls(decl => {
+      const location = `${path}:${decl.source.start.line}`;
+      for (const [, token] of decl.value.matchAll(/var\(\s*(--color-[\w-]+)/g)) {
+        if (!knownTokens.has(token)) failures.push(`${location} undeclared theme token ${token}`);
+      }
+      if (/#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?)\(/i.test(decl.value)) {
+        failures.push(`${location} hard-coded color in ${decl.prop}, use a semantic token instead`);
+      }
+    });
+  }
+  return failures;
 }
 
-const rawComponentColors = componentSource
-  .split(/\r?\n/)
-  .map((line, index) => ({ line: index + 1, text: line.trim() }))
-  .filter(({ text }) => /#[0-9a-f]{3,8}\b|rgba?\(/i.test(text));
-if (rawComponentColors.length) {
-  const locations = rawComponentColors.map(({ line, text }) => `${line}: ${text}`).join("\n");
-  throw new Error(`Component CSS contains hard-coded colors; use a semantic token instead.\n${locations}`);
-}
+if (import.meta.main) {
+  const styles = readStyles();
+  const palette = styles.find(style => style.path === palettePath)?.root;
+  for (const themeId of ["notgram-light", "notgram-dark"]) {
+    const selector = `[data-theme="${themeId}"]`;
+    const block = palette?.nodes.find(node => node.type === "rule" && node.selectors.includes(selector));
+    if (!block) throw new Error(`Missing theme block for ${selector} in ${palettePath}.`);
+    const declarations = block.nodes.filter(node => node.type === "decl" && node.prop.startsWith("--color-"));
+    assertSameContract(themeId, declarations.map(decl => decl.prop));
+  }
 
-for (const [path, source] of [
-  ["src/theme/theme.ts", themeSource],
-  ["src/styles/themes.css", paletteSource],
-  ["src/styles/global.css", componentSource],
-]) {
-  if (source.includes("theme-dark")) {
-    throw new Error(`${path} reintroduces the retired .theme-dark rendering path.`);
+  const failures = themeProblems(styles);
+  if (themeSource.includes("theme-dark")) {
+    failures.push("src/theme/theme.ts reintroduces the retired .theme-dark rendering path.");
+  }
+  if (failures.length) {
+    console.error(failures.join("\n"));
+    process.exitCode = 1;
+  } else {
+    console.log(`Theme contract is valid (${contractTokens.length} semantic color tokens, ${styles.length} stylesheets).`);
   }
 }
-
-console.log(`Theme contract is valid (${contractTokens.length} semantic color tokens).`);
