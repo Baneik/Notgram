@@ -1,10 +1,10 @@
 # Notgram 重构与优化计划
 
-**状态**　阶段 A 至 D 已验收 · 下一项 E1 · **审查基线**　`main@d4ff186`（`0.5.0-rc.5`）· **适用范围**　Windows 桌面客户端
+**状态**　阶段 A 至 D、E1 已验收 · 下一项 E2 · **审查基线**　`main@d4ff186`（`0.5.0-rc.5`）· **适用范围**　Windows 桌面客户端
 
 优先降低一次业务变更需要理解和修改的模块数量。保留 React、Zustand、Tauri、TDLib 和现有多窗口架构，逐个划清业务规则、状态写入和资源释放的责任。以行为回归、依赖范围和真实交互成本衡量收益。
 
-**下一步**　按[第 5 节](#5-验证与交接)建立 E1 原生请求校验和更新流基线，核对允许、拒绝样例及诊断读写。只整理消息目标与消息 ID 校验、分离性能诊断实现，保持原生命令契约和上传流程。
+**下一步**　按[第 5 节](#5-验证与交接)建立 E2 Windows 长时间运行基线。固定设备、刷新率、数据集和构建，先核对切换耗时、更新积压、内存与文件租约的采样方式，再按相同步骤执行两轮各 60 分钟的验证。
 
 ## 1. 起点与成果指标
 
@@ -193,8 +193,8 @@ A2 登记的 7 条例外已在 B3 全部移除，包括发送者名称 1 条、�
 
 ### E · 原生模块与交付验证（P2，验证工作从 A1 开始）
 
-- [ ] **E1　按变更需要整理 Rust。** 本项只将[消息目标与消息 ID 校验](../src-tauri/src/telegram/security.rs)归组，并从 [telegram.rs](../src-tauri/src/telegram.rs) 分离性能诊断实现。保留统一校验入口，上传流程不随本项迁移。
-  - **通过条件**　同一组允许、拒绝样例在迁移前后结果一致。命令名、参数和返回值、允许范围、存储路径不变。更新流仍按序交付、整批确认，部分失败不重复投递。Rust 格式、Clippy 与相关测试通过。
+- [x] **E1　按变更需要整理 Rust。** [统一请求入口](../src-tauri/src/telegram/security.rs)保留白名单、通用检查与分派，[消息校验](../src-tauri/src/telegram/security/message.rs)区分普通目标、机器人回调和举报证据。普通目标要求非零聊天 ID 和正消息 ID，回调只要求两者非零。举报必须提供 `message_ids` 数组，可为空或包含最多 100 个正整数。[性能诊断](../src-tauri/src/telegram/performance.rs)负责事件和字段校验、分级及批量读写，[telegram.rs](../src-tauri/src/telegram.rs)保留命令入口和上传流程。
+  - **通过条件已满足。** 同一组允许、拒绝样例在迁移前后结果一致。命令名、参数和返回值、允许范围、存储路径不变。更新流按序交付、整批确认，前端部分应用失败后停止消费，避免重复投递。Rust 格式、Clippy 与相关测试通过。
 - [ ] **E2　建立 Windows 长时间运行基线。** 固定设备、刷新率、数据集和构建。按相同步骤做两轮，每轮 60 分钟，每 10 分钟依序执行会话切换、最小化与唤醒、网络恢复、媒体播放和多窗口开关。
   - **通过条件**　两轮均能按记录复跑，逐轮保留切换耗时 P50/P95、更新积压峰值与结束值、内存采样、文件租约和各场景的恢复结果。缺数据或中途退出标为待验收。异常附复现条件，新增性能预算和调优另行决策。
 - [ ] **E3　关联发布证据。** 按[版本与发布流程](release-versioning.md)选定一个 Windows 候选，关联版本、提交、制品哈希、变更记录、实际检查范围与跳过项。
@@ -281,7 +281,8 @@ npm test -- src/telegram/historyWindows.transport.test.ts src/telegram/tauriForu
 | D4 决策与删除 | `npm test -- conversationScrollState.test.ts conversationBottomState.test.ts conversationReadingAnchor.test.ts conversationJumpHistory.test.ts telegramStore.test.ts telegramStore.batchDelete.test.ts telegramStore.recovery.test.ts mediaAlbums.test.ts`，`node node_modules/playwright/cli.js test message-removal.e2e.ts --grep "smoothly drops upper messages .album" --repeat-each=3` | 重放定位、补偿和返回决策。连续与间隔 80 ms 删除各三次，核对每轮的 `album-frames.json`，下方消息每帧距初始位置不超过 1 px，上方回落不反弹 |
 | D4 视口 | `npm run test:e2e -- history-reading-stability.e2e.ts history-scroll.e2e.ts conversation-navigation.e2e.ts message-removal.e2e.ts`，`npm run test:e2e -- conversation-entry.e2e.ts conversation-stability.e2e.ts:163 conversation-stability.e2e.ts:577 conversation-stability.e2e.ts:604` | 复核连续上滚、媒体增高、底部新消息、删除、引用跳转与返回。连续切换 24 次后核对最终会话、末条消息和连续 8 帧距底值 |
 | D4 性能 | `npm run test:e2e:performance`，PowerShell 下 `$env:NOTGRAM_SWITCH_COLD_TEST='1'` 后运行 `npm run test:performance:switch` | 串行执行，保留生产构建的 `COLD_SWITCH_METRICS` 与 `SESSION_SWITCH_METRICS`。核实 8 个冷会话、空闲 60 秒返回和 30 次热切换全部执行 |
-| E1 原生边界 | `npm run check`，对照迁移前后的请求样例与[原生命令注册](../src-tauri/src/lib.rs) | 核对允许及拒绝结果、诊断读写和更新批次顺序 |
+| E1 原生边界 | `cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --lib -- telegram::security:: telegram::update_delivery:: telegram::runtime_log:: telegram::tests:: telegram::performance:: diagnostics::`，`npm test -- src/telegram/tdUpdateStream.test.ts src/telegram/tdRequestBroker.test.ts src/telegram/tdlibRequests.test.ts src/utils/performanceMonitor.test.ts src/utils/performanceMonitor.lifecycle.test.ts src/release/diagnostics.test.ts`，`npm run check` | 对照[命令注册](../src-tauri/src/lib.rs)、签名与允许范围。核对消息目标、举报条数、性能日志整批拒绝与清空、更新积压顺序及部分失败停流 |
+| E1 隔离恢复补测 | `npm run verify:tdlib -- -RequirePinnedHashes`，`cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --lib -- --ignored --exact telegram::tdlib_runtime::tests::native_recovery_requests_reach_tdlib` | 需要固定版本运行库及本机 API 配置。在隔离目录和回环代理下核对 TDLib 接收恢复请求，真实账号联网恢复另验 |
 | E2 Windows 长时间运行 | 按[原生冒烟](native-smoke.md)记录环境并核验运行目录，另附两轮采样和场景执行记录 | 固定采样间隔、计量单位和恢复判据，逐轮报告缺失及异常 |
 | E3 候选追溯 | [签名核验](../scripts/verify-windows-signatures.ps1)、[安装与升级验证](../scripts/test-release-lifecycle.ps1)及下列候选检查 | 按制品哈希关联实测记录。仅检查归档不算完成安装和升级 |
 | 跨层或原生变更 | `npm run check`，按影响执行[原生冒烟](native-smoke.md)中的 Clean 与 Existing 场景 | `check` 仅检查 E2E 类型。真实 TDLib、WebView2、文件与窗口行为需原生证据 |
@@ -327,6 +328,7 @@ npm test -- src/telegram/historyWindows.transport.test.ts src/telegram/tauriForu
 | D2 消息操作 | `dac054f` → `62d237f`、`8b609c3`、`870c2fa` | 原 4 个文件的 Mock 浏览器基线为 59/61。修正拖选定位，按实际解码的预览地址核对讨论区照片来源，相关 3 项各连跑 3 次通过。新增用例复现跨聊天同号误引、附言复制被拦截和撤权后仍显示确认框。最终定向单测 42/42，含相册和本地副本删除的浏览器回归 81/81。`npm run check` 复跑通过，脚本 6 项、前端 2,346 项、Rust 196 项通过 | 首次检查中 `localReadHistory.test.ts` 收藏夹用例等待更新确认超时，单跑原文件 15/15，未修改该用例。原生恢复测试 1 项按配置忽略，保留构建分块和 Windows 链接器提示。未跑全量 E2E、真实账号、WebView2 或升级验收。下一项为 D3 |
 | D3 组件样式 | `89903df` → `886bf93`、`c9ff6ab` | 临时组件中分别植入旧主题选择器、未知色标和颜色字面量，或固定时长、宽度过渡和定位关键帧。两组均只有对应检查退出 1，移除后两项退出 0。上表定向回归 8/8。390 和 1280 px、浅色正常动效与深色减弱动效、开发与生产各 12 组，24 组面板截图均为 0 像素差异 | 常规视觉 0/6，扩大回归 48/50，均为基线已有失败。未更新快照。生产宽窗浅色内联查询的整窗图仅在面板外视频区域有 9 个像素单通道相差 1。`npm run check` 首轮 `localReadHistory.test.ts` 等待更新确认超时，原文件单跑 15/15，整套复跑通过，前端 2,346 项、Rust 196 项通过，1 项忽略。未跑全量 E2E、真实账号、WebView2 或升级验收 |
 | D4 视口与性能 | `1db305f` → `211f4ad`、`c20eb41`、`f03d56d`、`76d636e`、`aad434a` | 上表定向单测 8 个文件 332 项通过。四个视口文件 62/62，补充回归 12/12，性能套件 8/8，生产切换 2/2。相册两种时序各连跑 3 次，752 个样本中下方消息最大位移 0 px。`npm run check` 通过，脚本 9 项、前端 2,355 项、Rust 196 项通过 | 需固定版 TDLib 及本机 API 配置的原生恢复测试仍忽略 1 项。保留构建分块和 Windows 链接器提示。未跑全量 E2E、真实账号、WebView2 或升级验收。下一项为 E1 |
+| E1 原生边界 | `ecb43a1` → 测试 `2f1a2b9` → 校验 `a7b1b40`、诊断 `c633b9f` | Rust 定向基线 44 项，补测后在原实现及两次迁移后均为 48/48。前端定向 64/64，含 12,800 条更新按序消费、整批确认及部分失败停流。性能日志每批最多 50 条，任一项无效时整批拒绝，读取最近 240 条，清空不影响运行日志。153 项请求白名单、`telegram.rs` 的 18 个命令及注册、上传和日志路径与基线一致。两次 `npm run check` 均通过，脚本 9 项、前端 2,355 项，Rust 由 196 项增至 200 项 | 默认忽略的 1 项原生恢复测试经固定库哈希核验后单独通过。保留构建分块和 Windows 链接器提示。未跑全量 E2E、Clean 与 Existing 真实账号及 WebView2 冒烟、安装升级和长时间验证。下一项为 E2 |
 
 #### D4 视口与性能复核
 
