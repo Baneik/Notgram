@@ -252,7 +252,10 @@ impl Drop for Stream {
 }
 
 #[derive(Default)]
-pub struct UpdateDelivery(Mutex<HashMap<String, Stream>>);
+pub struct UpdateDelivery(
+    Mutex<HashMap<String, Stream>>,
+    #[cfg(all(windows, feature = "native-soak"))] std::sync::atomic::AtomicUsize,
+);
 
 pub(crate) fn close_window(app: &AppHandle, label: &str) {
     if let Ok(mut streams) = app.state::<UpdateDelivery>().0.lock() {
@@ -260,22 +263,45 @@ pub(crate) fn close_window(app: &AppHandle, label: &str) {
     }
 }
 
+fn totals(streams: &HashMap<String, Stream>) -> (usize, usize, u64) {
+    streams
+        .values()
+        .fold((0, 0, 0), |(pending, leased, acknowledged), stream| {
+            (
+                pending + stream.pending_count,
+                leased + stream.lease.as_ref().map_or(0, |batch| batch.updates.len()),
+                acknowledged + stream.acknowledged,
+            )
+        })
+}
+
 pub(crate) fn stats(app: &AppHandle) -> (usize, usize, u64) {
     app.state::<UpdateDelivery>()
         .0
         .lock()
-        .map(|streams| {
-            streams
-                .values()
-                .fold((0, 0, 0), |(pending, leased, acknowledged), stream| {
-                    (
-                        pending + stream.pending_count,
-                        leased + stream.lease.as_ref().map_or(0, |batch| batch.updates.len()),
-                        acknowledged + stream.acknowledged,
-                    )
-                })
-        })
+        .map(|streams| totals(&streams))
         .unwrap_or_default()
+}
+
+#[cfg(all(windows, feature = "native-soak"))]
+impl UpdateDelivery {
+    fn observe(&self, streams: &HashMap<String, Stream>) {
+        // Only publishing increases pending + unacknowledged deliveries.
+        let (pending, leased, _) = totals(streams);
+        self.1.fetch_max(pending + leased, Ordering::Relaxed);
+    }
+
+    pub(super) fn sample(&self, reset: bool) -> Result<(usize, usize, usize), String> {
+        let streams = self.0.lock().map_err(|error| error.to_string())?;
+        if !streams.contains_key("main") {
+            return Err("Main stream missing".into());
+        }
+        let (pending, leased, _) = totals(&streams);
+        if reset {
+            self.1.store(pending + leased, Ordering::Relaxed);
+        }
+        Ok((pending, leased, self.1.load(Ordering::Relaxed)))
+    }
 }
 
 pub(crate) fn publish(app: &AppHandle, updates: &[Value]) -> Result<(), String> {
@@ -302,6 +328,8 @@ pub(crate) fn publish(app: &AppHandle, updates: &[Value]) -> Result<(), String> 
             stream.signalled = false;
         }
     }
+    #[cfg(all(windows, feature = "native-soak"))]
+    state.observe(&streams);
     Ok(())
 }
 
@@ -362,6 +390,30 @@ pub fn telegram_close_update_stream(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    #[cfg(all(windows, feature = "native-soak"))]
+    fn peak_counts_each_window_and_survives_ack_until_the_next_round() {
+        let delivery = UpdateDelivery::default();
+        {
+            let mut streams = delivery.0.lock().unwrap();
+            for label in ["main", "settings"] {
+                let mut stream = Stream::new();
+                stream.append(&[json!(1), json!(2)]).unwrap();
+                streams.insert(label.into(), stream);
+            }
+            delivery.observe(&streams);
+            streams.get_mut("main").unwrap().take(0).unwrap();
+        }
+        assert_eq!(delivery.sample(false).unwrap(), (2, 2, 4));
+        {
+            let mut streams = delivery.0.lock().unwrap();
+            streams.remove("settings");
+            streams.get_mut("main").unwrap().take(1).unwrap();
+        }
+        assert_eq!(delivery.sample(false).unwrap(), (0, 0, 4));
+        assert_eq!(delivery.sample(true).unwrap(), (0, 0, 0));
+    }
 
     #[test]
     fn replays_unacknowledged_batches_and_rejects_wrong_acknowledgements() {

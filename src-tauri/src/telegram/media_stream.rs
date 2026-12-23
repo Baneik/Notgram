@@ -116,6 +116,13 @@ struct MediaChunk {
 struct RangeReadError(StatusCode, String);
 
 impl MediaStreamRegistry {
+    #[cfg(any(test, all(windows, feature = "native-soak")))]
+    pub(super) fn active_leases(&self) -> Result<usize, String> {
+        // Released files stay registered to retain progress and download intent.
+        let inner = self.inner.lock().map_err(|error| error.to_string())?;
+        Ok(inner.files.values().filter(|m| m.playback.active).count())
+    }
+
     pub fn annotate_download_intent(&self, value: &mut Value) {
         fn annotate(value: &mut Value, inner: &RegistryInner) {
             match value {
@@ -1368,6 +1375,21 @@ mod tests {
             1024
         );
         assert_eq!(permitted_response_bytes(media, media.size, 100), 0);
+    }
+
+    #[test]
+    fn counts_only_live_playback_leases_across_replacement_and_release() {
+        let registry = MediaStreamRegistry::default();
+        let runtime = TelegramRuntime::new();
+        let first = registry.register(7, 1000, "video/mp4", false).unwrap();
+        let second = registry.register(7, 1000, "video/mp4", false).unwrap();
+        registry.register(8, 1000, "video/mp4", false).unwrap();
+        registry.release(7, Some((first.session, first.lease)), &runtime);
+        assert_eq!(registry.active_leases().unwrap(), 2);
+        registry.release(7, Some((second.session, second.lease)), &runtime);
+        assert_eq!(registry.active_leases().unwrap(), 1);
+        registry.clear();
+        assert_eq!(registry.active_leases().unwrap(), 0);
     }
 
     #[test]

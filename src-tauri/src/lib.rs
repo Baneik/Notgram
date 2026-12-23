@@ -95,6 +95,8 @@ pub fn run() {
             },
         )
         .invoke_handler(tauri::generate_handler![
+            #[cfg(all(windows, feature = "native-soak"))]
+            telegram::soak::native_soak,
             settings_backup::notgram_webdav_settings,
             settings_backup::notgram_webdav_edit_settings,
             settings_backup::notgram_webdav_save_settings,

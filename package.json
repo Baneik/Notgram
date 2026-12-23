@@ -28,6 +28,7 @@
     "test:performance:switch": "node scripts/test-session-switch-performance.mjs",
     "test:e2e:types": "tsc -p tsconfig.e2e.json",
     "test:native-smoke": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/native-smoke.ps1",
+    "test:native-soak": "node scripts/test-native-soak.mjs",
     "tdlib:build": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-tdlib.ps1",
     "tdlib:fetch": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/fetch-tdlib.ps1",
     "tdlib:package": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/publish-tdlib-runtime.ps1",

@@ -1,5 +1,5 @@
 param(
-    [ValidateSet("Prepare", "Verify")]
+    [ValidateSet("Prepare", "Verify", "VerifySoak")]
     [string]$Mode = "Prepare",
     [ValidateSet("Clean", "Existing")]
     [string]$Profile = "Existing",
@@ -214,17 +214,25 @@ function Invoke-Verify {
     }
 
     $metadata = Get-Content -LiteralPath $metadataPath -Raw | ConvertFrom-Json
-    $unchecked = @(Get-Content -LiteralPath $checklistPath | Where-Object {
-        $_ -match '^- \[ \] REQUIRED:'
-    })
-    if ($unchecked.Count -gt 0) {
-        throw "Native smoke checklist still has $($unchecked.Count) unchecked required item(s)."
+    if ($Mode -eq "Verify") {
+        $unchecked = @(Get-Content -LiteralPath $checklistPath | Where-Object {
+            $_ -match '^- \[ \] REQUIRED:'
+        })
+        if ($unchecked.Count -gt 0) {
+            throw "Native smoke checklist still has $($unchecked.Count) unchecked required item(s)."
+        }
+    } else {
+        & node (Join-Path $PSScriptRoot "verify-native-soak.mjs") $runPath
+        if ($LASTEXITCODE -ne 0) { throw "Incomplete E2 evidence." }
     }
     if ($null -eq $metadata.processExitCode -or [int]$metadata.processExitCode -ne 0) {
         throw "The run metadata does not contain a successful native process exit."
     }
 
     $logPath = Join-Path $repositoryRoot $metadata.runtimeLogRelativePath
+    if ($Mode -eq "VerifySoak") {
+        $logPath = Join-Path $runPath "logs\notgram.log"
+    }
     if (-not (Test-Path -LiteralPath $logPath -PathType Leaf)) {
         throw "The native runtime log was not produced."
     }
@@ -239,11 +247,11 @@ function Invoke-Verify {
         throw "The run log segment contains a potentially unredacted sensitive field."
     }
 
-    Write-Host "Native smoke evidence verified: $runPath"
+    Write-Host "Native evidence verified ($Mode): $runPath"
     Write-Host "Profile: $($metadata.profile); commit: $($metadata.commit)"
 }
 
-if ($Mode -eq "Verify") {
+if ($Mode -ne "Prepare") {
     if (-not $RunDirectory) {
         throw "-RunDirectory is required with -Mode Verify."
     }

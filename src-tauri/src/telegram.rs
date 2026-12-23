@@ -3,6 +3,8 @@ pub(crate) mod media_stream;
 mod performance;
 mod runtime_log;
 mod security;
+#[cfg(all(windows, feature = "native-soak"))]
+pub(crate) mod soak;
 mod stream_scheduler;
 mod tdlib_runtime;
 pub(crate) mod update_delivery;

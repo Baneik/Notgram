@@ -1,0 +1,56 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { analyze } from "./verify-native-soak.mjs";
+
+function evidence() {
+  const rows = [];
+  for (const round of [0, 1, 2]) {
+    const start = round * 3700000;
+    const append = (event, cycle, offset, value = 0) => rows.push({
+      round, cycle, elapsedMs: start + offset, timestampMs: 1800000000000 + start + offset,
+      display: { native: true, refreshRateHz: 120 }, workingSetBytes: 50000000, privateBytes: 40000000,
+      pending: 1, inFlight: 2, peak: 7, value, event, minimized: event === "minimized",
+      viewer: event === "playing", leases: Number(event === "playing"),
+      settings: event === "settingsOpened", settingsVisible: event === "settingsOpened",
+    });
+    for (let index = 0; index <= (round ? 120 : 0); index++) append("sample", index, index * 30000);
+    for (let cycle = 1; cycle <= (round ? 6 : 1); cycle++) {
+      let time = (cycle - 1) * 600000 + 1000;
+      for (let i = 1; i <= 10; i++) append("switch", cycle, time += 100, i);
+      for (const event of ["minimized", "restored", "offline", "online", "playing", "released",
+        "settingsOpened", "settingsClosed"]) {
+        append(event, cycle, time += 3000, event === "playing" ? 2200 : 0);
+      }
+    }
+  }
+  return rows.sort((a, b) => a.elapsedMs - b.elapsedMs);
+}
+
+test("excludes preflight and reports nearest-rank timings, high water and final backlog", () => {
+  const result = analyze(evidence());
+  assert.equal(result.complete, true);
+  for (const r of result.rounds.slice(1)) {
+    assert.deepEqual([r.samples, r.groups, r.switches, r.p50Ms, r.p95Ms, r.backlogPeak, r.backlogEnd],
+      [121, 6, 60, 5, 10, 7, 3]);
+  }
+});
+
+test("incomplete hours, stale display, missing or out-of-order observations cannot pass", () => {
+  for (const mutate of [
+    rows => rows.pop(),
+    rows => rows.splice(34, 1),
+    rows => { rows[31].display.native = false; },
+    rows => { rows[40].display.refreshRateHz = 60; },
+    rows => { rows.at(-1).elapsedMs--; },
+    rows => { rows[100].privateBytes = undefined; },
+    rows => { rows[36].event = "online"; },
+    rows => { rows.find(r => r.event === "playing").leases = 0; },
+    rows => { rows.find(r => r.event === "released").viewer = true; },
+    rows => { rows.find(r => r.event === "restored").minimized = true; },
+    rows => { rows.at(-1).peak = 2; },
+  ]) {
+    const rows = evidence();
+    mutate(rows);
+    assert.equal(analyze(rows).complete, false);
+  }
+});

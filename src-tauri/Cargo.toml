@@ -6,6 +6,9 @@ authors = ["Notgram contributors"]
 license = "MIT"
 edition = "2024"
 
+[features]
+native-soak = ["windows-sys/Win32_System_ProcessStatus", "windows-sys/Win32_System_Threading"]
+
 [lib]
 name = "notgram_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
