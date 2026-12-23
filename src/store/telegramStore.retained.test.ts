@@ -5,6 +5,7 @@ import type { CachedTelegramSnapshot, Message, MessageFileState, TelegramEvent, 
 import { createTelegramStore, type MessageChangeEvent } from "./telegramStore";
 import { preferencesStore } from "./preferencesStore";
 import { cachedSnapshotFrom } from "./telegramStore.cache";
+import { projectHistoryWindow } from "./conversationHistory";
 import { ManagedDownloadIndex } from "../utils/downloadManager";
 import { localMediaSource } from "../media/localMediaSource";
 import { messageCanBeSaved } from "../telegram/messageLifecycle";
@@ -93,6 +94,67 @@ it.each(["persisted archives", "loaded history"])("caches %s without filling the
     queue.reset();
     await Promise.all(downloads);
   }
+});
+
+it("commits a detached replacement with its window, file and shared media before notifying readers", async () => {
+  const { store, transport, photo } = await fixture();
+  const { chatId } = photo;
+  const input = { chatId, category: "media" as const };
+  vi.spyOn(transport, "getMessageContext").mockResolvedValue([photo]);
+  vi.spyOn(transport, "searchSharedMedia").mockResolvedValue({
+    messages: [photo], totalCount: 1, nextFromMessageId: undefined, hasMore: false,
+  });
+  store.getState().focusHistoryWindow(chatId, photo.id);
+  await store.getState().loadMessage(chatId, photo.id);
+  await store.getState().loadSharedMedia(input);
+  const visible = () => projectHistoryWindow(store.getState().messages.get(chatId)!, store.getState().histories.get(chatId)?.view);
+  expect(visible()).toEqual([photo]);
+  const replacement: Message = { ...photo, id: "confirmed", content: {
+    ...photo.content as Extract<Message["content"], { kind: "media" }>, fileId: 779,
+  } };
+  const projections: string[][] = [];
+  const unsubscribe = store.subscribe(() => projections.push(visible().map(message => message.id)));
+  const changes: MessageChangeEvent[] = [];
+  store.getState().subscribeMessageChanges(event => changes.push(event));
+  transport.dispatch({ type: "message.replace", oldMessageId: photo.id, message: replacement });
+  unsubscribe();
+  expect(projections).toEqual([[replacement.id]]);
+  expect(visible()[0]).toMatchObject({ id: replacement.id, renderKey: photo.id });
+  expect(changes[0]?.type === "replace" && changes[0].message).toBe(visible()[0]);
+  expect((await store.getState().loadSharedMedia(input))?.messages).toEqual(visible());
+  for (const fileId of [777, 779]) transport.dispatch({ type: "file.updated",
+    file: { fileId, localPath: `/cache/${fileId}`, isDownloaded: true, sizeLabel: "4 KB" } });
+  expect(visible()[0].content).toMatchObject({ localPath: "/cache/779" });
+  expect((await store.getState().loadSharedMedia(input))?.messages).toEqual(visible());
+  transport.dispatch({ type: "message.remove", chatId, messageId: replacement.id, source: "local", permanent: true });
+  expect(visible()).toEqual([]);
+  expect(store.getState().histories.get(chatId)?.view?.excludedIds.has(replacement.id)).toBe(false);
+  expect((await store.getState().loadSharedMedia(input))?.messages).toEqual([]);
+});
+
+it("keeps a retained copy out of server media and rejects late replacement and context results", async () => {
+  const { store, transport, photo, archive } = await fixture();
+  const { chatId, id } = photo;
+  const input = { chatId, category: "media" as const };
+  vi.spyOn(transport, "searchSharedMedia").mockResolvedValue({
+    messages: [photo], totalCount: 1, nextFromMessageId: undefined, hasMore: false,
+  });
+  await store.getState().loadSharedMedia(input);
+  const late = store.getState().loadSharedMedia(input, true);
+  archive(photo);
+  const current = () => store.getState().messages.get(chatId)?.find(message => message.id === id);
+  const retained = current();
+  expect(retained?.isLocallyDeleted).toBe(true);
+  expect(await late).toMatchObject({ messages: [], totalCount: 0 });
+  expect((await store.getState().loadSharedMedia(input))?.messages).toEqual([]);
+  transport.dispatch({ type: "message.replace", oldMessageId: id, message: photo });
+  expect(current()).toBe(retained);
+  vi.spyOn(transport, "getMessageContext").mockResolvedValue([photo]);
+  const context = store.getState().loadMessage(chatId, id, { forceContext: true });
+  await store.getState().deleteMessage(id, false, chatId);
+  expect(await context).toBe(false);
+  expect(current()).toBeUndefined();
+  expect(store.getState().histories.get(chatId)?.view?.excludedIds.has(id)).not.toBe(true);
 });
 
 it("retains a visible message after the transport has evicted its raw copy", async () => {

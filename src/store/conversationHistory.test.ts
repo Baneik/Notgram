@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConversationHistory, HISTORY_REFRESH_PAGE_BUDGET, HISTORY_READER_PAGE_BUDGET, projectHistoryWindow, type ConversationHistoryState } from "./conversationHistory";
-import type { ChatHistoryPage, HistoryPageRequest, Message } from "../telegram/types";
+import type { CachedHistoryContext, ChatHistoryPage, HistoryPageRequest, Message } from "../telegram/types";
 import { upsertMessages } from "./telegramStore.messages";
 import { MockTelegramTransport } from "../telegram/mockTransport";
 import { createTelegramStore } from "./telegramStore";
@@ -23,6 +23,9 @@ const harness = (initial: Message[], active = () => true) => {
     publish: (_chat, _topic, next, incoming) => { state = next; messages = upsertMessages(messages, incoming?.messages ?? []); },
   });
   return { history, request, diagnostic, state: () => state!, messages: () => messages,
+    restore: (contexts: CachedHistoryContext[]) => {
+      for (const patch of history.restoreContexts(contexts, new Map([["7", messages]]))) state = patch.state;
+    },
     merge: (incoming: Message[]) => { messages = upsertMessages(messages, incoming); },
     visible: () => projectHistoryWindow(messages, state?.view),
   };
@@ -262,7 +265,7 @@ describe("conversation history ownership", () => {
     expect(h.visible().map(m => m.id)).toEqual(["1", "2"]);
     const contexts = h.history.cachedContexts(h.messages());
     const restored = harness(h.messages());
-    restored.history.restoreContexts(contexts);
+    restored.restore(contexts);
     expect(restored.visible().map(m => m.id)).toEqual(["99", "100"]);
     restored.history.focus("7", undefined, "1");
     expect(restored.visible().map(m => m.id)).toEqual(["1", "2"]);
@@ -404,7 +407,7 @@ describe("conversation history ownership", () => {
 
   it("does not let an old restored context expand archive coverage in latest", () => {
     const h = harness([message(10), { ...message(20), isLocallyDeleted: true }, message(100)]);
-    h.history.restoreContexts([{ chatId: "7", targetId: "10", messageIds: ["10"] }]);
+    h.restore([{ chatId: "7", targetId: "10", messageIds: ["10"] }]);
     expect(h.visible().map(m => m.id)).toEqual(["100"]);
     h.history.focus("7", undefined, "10");
     expect(h.visible().map(m => m.id)).toEqual(["10"]);
@@ -465,7 +468,7 @@ describe("conversation history ownership", () => {
       const scoped = (ids: number[]) => ids.map(id => ({ ...message(id), topicId }));
       const context = scoped([10, 11, 12]);
       const h = harness(restored ? [...context, ...scoped([19, 20])] : scoped([19, 20]));
-      if (restored) h.history.restoreContexts([{ chatId: "7", topicId, targetId: "11", messageIds: ["10", "11", "12"] }]);
+      if (restored) h.restore([{ chatId: "7", topicId, targetId: "11", messageIds: ["10", "11", "12"] }]);
       else h.history.context("7", topicId, "11", context);
       h.history.focus("7", topicId, "11");
       expect(h.visible().map(m => m.id)).toEqual(["10", "11", "12"]);
@@ -665,13 +668,15 @@ describe("conversation history ownership", () => {
     h.merge([message(10), message(11)]);
     const contexts = h.history.cachedContexts(h.messages());
     const restored = harness(h.messages());
-    restored.history.restoreContexts(contexts);
+    restored.restore(contexts);
     expect(restored.visible().map(m => m.id)).toEqual(["100"]);
     restored.history.focus("7", undefined, "11");
     expect(restored.visible().map(m => m.id)).toEqual(["10", "11"]);
-    restored.history.replace("7", "11", "12");
+    const [patch] = restored.history.changeIdentity("7", "11", "12");
+    expect(restored.visible().map(m => m.id)).toEqual(["10", "11"]);
     restored.merge([message(12)]);
-    expect(restored.visible().map(m => m.id)).toEqual(["10", "12"]);
+    expect(projectHistoryWindow(restored.messages(), patch.state.view).map(m => m.id)).toEqual(["10", "12"]);
+    expect(restored.history.cachedContexts(restored.messages())[0].messageIds).toEqual(["10", "12"]);
   });
 
   it("captures the recovery boundary before a new live message can advance it", async () => {

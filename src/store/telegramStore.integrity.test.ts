@@ -12,6 +12,65 @@ import { projectHistoryWindow } from "./conversationHistory";
 
 afterEach(() => preferencesStore.setState({ deletedMessageArchiveEnabled: false }));
 
+it("restores a detached window atomically and excludes a live deletion from a late page", async () => {
+  const chatId = "chat-product";
+  const row = (id: string): Message => ({
+    id, chatId, senderId: "u-mia", outgoing: false, sentAt: new Date(1_700_000_000_000 + Number(id) * 1000).toISOString(),
+    delivery: "sent", content: { kind: "text", text: id },
+  });
+  const snapshot: CachedTelegramSnapshot = {
+    version: 4, savedAt: new Date().toISOString(), currentUserId: mockSnapshot.currentUserId,
+    users: mockSnapshot.users, folders: mockSnapshot.folders, chats: mockSnapshot.chats,
+    messages: [row("10"), row("11"), row("100")], activeChatId: chatId, chatFilter: "main",
+    historyContexts: [{ chatId, targetId: "10", messageIds: ["10", "11"] }],
+  };
+  let dispatch!: TelegramEventListener;
+  class ReplayTransport extends MockTelegramTransport {
+    override async connect(listener: TelegramEventListener) {
+      dispatch = listener;
+      return super.connect(listener);
+    }
+  }
+  const transport = new ReplayTransport({ connectionStatus: "offline", cachedSnapshot: snapshot });
+  const store = createTelegramStore(transport);
+  const visible = () => projectHistoryWindow(store.getState().messages.get(chatId) ?? [], store.getState().histories.get(chatId)?.view);
+  const snapshots: string[][] = [];
+  const unsubscribe = store.subscribe(() => snapshots.push(visible().map(message => message.id)));
+  await store.getState().initialize();
+  unsubscribe();
+  expect(snapshots.flat()).not.toContain("10");
+  store.setState({ connectionStatus: "online" });
+  store.getState().focusHistoryWindow(chatId, "10");
+  expect(visible().map(message => message.id)).toEqual(["10", "11"]);
+  const changes: string[][] = [];
+  store.getState().subscribeMessageChanges(event => {
+    if (event.type === "upsert") {
+      changes.push(event.messages.map(message => message.id));
+      for (const message of event.messages) expect(visible()).toContain(message);
+    }
+    if (event.type === "remove") expect(visible().some(message => event.messageIds.includes(message.id))).toBe(false);
+  });
+  const load = vi.spyOn(transport, "loadChatHistory").mockResolvedValue({
+    messages: [row("10"), row("11"), row("12")], messageIds: ["10", "11", "12"],
+    loadedCount: 3, hasMore: true, nextFromMessageId: "12",
+  });
+  const pending = store.getState().loadNewerHistory(chatId);
+  expect(load).toHaveBeenCalledOnce();
+  const edit: Message = { ...row("10"), editedAt: new Date().toISOString(), content: { kind: "text", text: "edited" } };
+  dispatch({ type: "message.upsert", message: edit });
+  dispatch({ type: "message.remove", chatId, messageId: "11", permanent: true, source: "remote" });
+  await pending;
+  expect(visible().map(message => message.id)).toEqual(["10", "12"]);
+  expect(visible()[0].content).toEqual(edit.content);
+  expect(changes).toEqual([["10"], ["10", "12"]]);
+  const view = store.getState().histories.get(chatId)?.view;
+  expect(view?.messageIds?.has("11")).toBe(false);
+  expect(view?.excludedIds.has("11")).toBe(false);
+  dispatch({ type: "chat.historyDeleted", chatId, lastMessageId: "100" });
+  expect(store.getState().histories.has(chatId)).toBe(false);
+  await transport.disconnect();
+});
+
 it("repairs an overnight gap through the native pager after a partial refresh is saved and restarted", async () => {
   const source: Message[] = Array.from({ length: 200 }, (_, i) => ({
     id: String((i + 1) * 1_048_576), chatId: "7", senderId: "11", outgoing: false,

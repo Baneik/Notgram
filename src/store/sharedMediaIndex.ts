@@ -49,14 +49,18 @@ export class SharedMediaIndex {
     this.messageCount -= entry.messages.length;
   }
 
-  private prune(now: number, idleBefore = -Infinity) {
-    for (const [key, entry] of this.entries) {
-      if (now - entry.cachedAt > this.ttlMs || entry.cachedAt <= idleBefore) this.forget(key);
-    }
+  private enforceBudget() {
     while (this.entries.size > this.maxEntries || this.messageCount > MAX_MESSAGES_PER_ENTRY ||
       this.bytes > memoryCacheBudget("sharedMedia")) {
       this.forget(this.entries.keys().next().value!);
     }
+  }
+
+  private prune(now: number, idleBefore = -Infinity) {
+    for (const [key, entry] of this.entries) {
+      if (now - entry.cachedAt > this.ttlMs || entry.cachedAt <= idleBefore) this.forget(key);
+    }
+    this.enforceBudget();
   }
 
   read(input: Pick<SharedMediaSearchInput, "chatId" | "category" | "query">, now = Date.now()) {
@@ -107,24 +111,62 @@ export class SharedMediaIndex {
     }
   }
 
-  remove(chatId: string, messageIds: string[]) {
-    const removed = new Set(messageIds);
+  /** Keep only existing search hits. A local archive is no longer a server result. */
+  update(messages: readonly Message[], oldMessageId?: string) {
+    if (!this.entries.size) return;
+    const byChat = new Map<string, Map<string, Message>>();
+    for (const message of messages) {
+      const updates = byChat.get(message.chatId) ?? new Map<string, Message>();
+      if (oldMessageId) updates.set(oldMessageId, message);
+      updates.set(message.id, message);
+      byChat.set(message.chatId, updates);
+    }
+    for (const [chatId, updates] of byChat) this.reconcile(chatId, updates);
+  }
+
+  remove(chatId: string, messageIds: readonly string[]) {
+    this.reconcile(chatId, new Map(messageIds.map(id => [id, undefined])));
+  }
+
+  private reconcile(chatId: string, changes: ReadonlyMap<string, Message | undefined>) {
     for (const [key, entry] of this.entries) {
       if (!key.startsWith(`${chatId}\u0000`)) continue;
-      const messages = entry.messages.filter((message) => !removed.has(message.id));
-      this.bytes -= entry.bytes;
-      this.messageCount -= entry.messages.length - messages.length;
-      const bytes = JSON.stringify(messages).length * 2;
-      this.bytes += bytes;
+      let rows: Message[] | undefined;
+      let bytes = entry.bytes;
+      let reorder = false;
+      for (let index = 0; index < entry.messages.length; index++) {
+        const row = entry.messages[index];
+        const next = changes.has(row.id) ? changes.get(row.id) : row;
+        if (row === next) {
+          rows?.push(row);
+          continue;
+        }
+        rows ??= entry.messages.slice(0, index);
+        if (!next || next.isLocallyDeleted) {
+          reorder = true;
+        } else {
+          rows.push(next);
+          reorder ||= next.id !== row.id || next.sentAt !== row.sentAt;
+          // File progress normally changes just one row in a large page.
+          if (!reorder) bytes += 2 * (JSON.stringify(next).length - JSON.stringify(row).length);
+        }
+      }
+      if (!rows) continue;
+      const messages = reorder ? mergeSharedMediaMessages([], rows) : rows;
+      if (reorder) bytes = JSON.stringify(messages).length * 2;
+      const removed = entry.messages.length - messages.length;
+      this.messageCount -= removed;
+      this.bytes += bytes - entry.bytes;
       this.entries.set(key, {
         ...entry,
         messages,
         bytes,
         totalCount: entry.totalCount === undefined
           ? undefined
-          : Math.max(0, entry.totalCount - (entry.messages.length - messages.length)),
+          : Math.max(0, entry.totalCount - removed),
       });
     }
+    this.enforceBudget();
   }
 
   clearChat(chatId: string) {

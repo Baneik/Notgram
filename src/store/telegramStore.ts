@@ -26,7 +26,7 @@ import { MediaFileRestorer } from "./mediaFileRestorer";
 import { createMediaActions } from "./telegramStore.media";
 import { SyncRetryQueue } from "../telegram/syncRetryQueue";
 import { ChatListOrder } from "./chatListOrder";
-import { ConversationHistory } from "./conversationHistory";
+import { ConversationHistory, type HistoryPatch } from "./conversationHistory";
 import { draftKeyFor, historyScopeKey, isTopicKeyForChat, migrateChatKey, parseConversationKey } from "../telegram/conversationTarget";
 import { yieldToBackground } from "../utils/yieldToBackground";
 import { useStore } from "zustand";
@@ -377,43 +377,70 @@ export const createTelegramStore = (
     const removedMessageIds = new Set<string>();
     const deletedHistory = new Map<string, string>();
     const historyDeletionVersions = new Map<string, number>();
-    const acceptsMessage = (message: Message) => !removedMessageIds.has(`${message.chatId}:${message.id}`) &&
-      !isInDeletedHistory(message.id, deletedHistory.get(message.chatId));
+    const acceptsId = (chatId: string, id: string) => !removedMessageIds.has(`${chatId}:${id}`) &&
+      !isInDeletedHistory(id, deletedHistory.get(chatId));
+    const acceptsMessage = (message: Message) => acceptsId(message.chatId, message.id);
+    const acceptsServerId = (chatId: string, id: string) =>
+      acceptsId(chatId, id) && !retainedMessages.get(chatId, id);
     const upsertMessages = (current: Message[], incoming: Message[]) =>
       mergeMessages(current, incoming.filter(acceptsMessage).map(message => {
         const permissions = message.permissions ?? permissionCache.cached(message);
         return permissions && !message.permissions ? { ...message, permissions } : message;
       }));
     const upsertMessage = (current: Message[], incoming: Message) => upsertMessages(current, [incoming]);
-    const publishMessageChange = (event: MessageChangeEvent, discoverMedia = true) => {
+    const historyPatch = (changes: HistoryPatch[]) => {
+      const patch: Partial<Pick<TelegramState, "histories" | "topicHistories">> = {};
+      for (const { chatId, topicId, state } of changes) {
+        const key = topicId ? "topicHistories" : "histories";
+        (patch[key] ??= new Map(get()[key])).set(historyScopeKey(chatId, topicId), state);
+      }
+      return patch;
+    };
+    type Eviction = { chatId: string; ids: string[] };
+    type MessageCommit = Exclude<MessageChangeEvent, { type: "evict" }> | { type: "evict"; batches: Eviction[] };
+    const commitMessageChange = (event: MessageCommit, patch: Partial<TelegramState>, discoverMedia = true) => {
       if (event.type === "evict") {
-        messageFiles.remove(event.chatId, event.messageIds);
-        for (const listener of messageChangeListeners) listener(event);
+        // One pass can evict several chats. Drop all file references before
+        // exposing the new maps, without touching server search results.
+        for (const { chatId, ids } of event.batches) messageFiles.remove(chatId, ids);
+        set(patch);
+        for (const { chatId, ids } of event.batches) {
+          transport.evictChatMessages?.(chatId, ids);
+          for (const listener of messageChangeListeners) listener({ type: "evict", chatId, messageIds: ids });
+        }
         return;
       }
-      if (event.type === "reset") retainedMessages.reset(event.messages);
-      else if (event.type === "remove") retainedMessages.remove(event.chatId, event.messageIds);
-      else if (event.type === "replace") {
-        retainedMessages.remove(event.message.chatId, [event.oldMessageId]);
-        retainedMessages.upsert([event.message]);
+      const rows = patch.messages ?? get().messages;
+      const committed = (message: Message) => findIndexedMessage(rows.get(message.chatId) ?? [], message.id);
+      if (event.type === "reset") {
+        retainedMessages.reset(rows);
+        messageFiles.reset(rows);
+      } else if (event.type === "remove") {
+        retainedMessages.remove(event.chatId, event.messageIds);
+        messageFiles.remove(event.chatId, event.messageIds);
+        sharedMediaIndex.remove(event.chatId, event.messageIds);
       } else {
-        // Publish the committed values to downstream indexes as well. History
-        // may have lost a race to a deletion or a newer content revision.
-        event = {
-          ...event,
-          messages: event.messages.filter(acceptsMessage).map(message =>
-            findIndexedMessage(get().messages.get(message.chatId) ?? [], message.id) ?? message),
-          liveMessages: event.liveMessages.filter(message => acceptsMessage(message) && !message.isLocallyDeleted &&
-            !retainedMessages.get(message.chatId, message.id)),
-        };
-        retainedMessages.upsert(event.messages);
+        // Resolve identities against the merged rows, including render keys,
+        // retained copies and edits that won a race with a history response.
+        if (event.type === "replace") {
+          const message = committed(event.message);
+          if (!message) throw new Error("Missing replacement message");
+          event = { ...event, message };
+          retainedMessages.remove(message.chatId, [event.oldMessageId]);
+          messageFiles.remove(message.chatId, [event.oldMessageId]);
+        } else {
+          const messages = event.messages.map(committed).filter((item): item is Message => Boolean(item));
+          const liveMessages = event.liveMessages.map(committed).filter((item): item is Message => Boolean(item && !item.isLocallyDeleted));
+          event = { type: "upsert", messages, liveMessages };
+        }
+        const updates = event.type === "replace" ? [event.message] : event.messages;
+        retainedMessages.upsert(updates);
+        messageFiles.upsert(updates);
+        sharedMediaIndex.update(updates, event.type === "replace" ? event.oldMessageId : undefined);
       }
-      if (event.type === "reset") messageFiles.reset(event.messages);
-      else if (event.type === "remove") messageFiles.remove(event.chatId, event.messageIds);
-      else if (event.type === "replace") {
-        messageFiles.remove(event.message.chatId, [event.oldMessageId]);
-        messageFiles.upsert([event.message]);
-      } else messageFiles.upsert(event.messages);
+      // Zustand listeners run synchronously inside set().
+      set(patch);
+      if (event.type === "upsert" && !event.messages.length) return;
       if (event.type === "reset") {
         void mediaFileRestorer.enqueue(messageFiles.values());
       } else if (discoverMedia && (event.type === "upsert" || event.type === "replace")) {
@@ -776,11 +803,10 @@ export const createTelegramStore = (
           if (recovered.length === 0) return;
           const messages = new Map(get().messages);
           messages.set(chatId, upsertMessages(messages.get(chatId) ?? [], recovered));
-          set({ messages, operationError: undefined });
+          commitMessageChange({ type: "upsert", messages: recovered, liveMessages: [] }, { messages, operationError: undefined });
           if (pending.retired) return;
           queueBlockedReactionReads(recovered);
           addUnreadServerAttention(recovered);
-          publishMessageChange({ type: "upsert", messages: recovered, liveMessages: [] });
         } catch (error) {
           if (!pending.retired) {
             set({ operationError: errorMessage(error, kind === "mention"
@@ -840,7 +866,10 @@ export const createTelegramStore = (
       }, Math.min(60_000, Math.max(0, earliest - Date.now())));
     };
 
-    const markMessageRemoving = (chatId: string, messageId: string) => {
+    const commitRemoval = (chatId: string, messageId: string, patch: Partial<TelegramState>) =>
+      commitMessageChange({ type: "remove", chatId, messageIds: [messageId] },
+        { ...patch, ...historyPatch(history.changeIdentity(chatId, messageId)) });
+    const markMessageRemoving = (chatId: string, messageId: string, unreadAttentionMessageIds = get().unreadAttentionMessageIds) => {
       const key = `${chatId}:${messageId}`;
       const previous = removalTimers.get(key);
       const messages = new Map(get().messages);
@@ -848,8 +877,7 @@ export const createTelegramStore = (
       const removed = current.find((message) => message.id === messageId);
       if (!removed) {
         // A composer can still hold a snapshot after cache eviction.
-        sharedMediaIndex.remove(chatId, [messageId]);
-        publishMessageChange({ type: "remove", chatId, messageIds: [messageId] });
+        commitRemoval(chatId, messageId, { unreadAttentionMessageIds });
         return;
       }
       if (previous) globalThis.clearTimeout(previous);
@@ -861,18 +889,15 @@ export const createTelegramStore = (
       recordConversationMessage(chatId, messageId, conversationTraceKind.ghostStart, ghost);
       removalDeadlines.set(ghost, performance.now() + motionLifecycleTiming.messageRemoval);
       removingMessages.set(chatId, [...ghosts.filter((message) => message.id !== messageId), ghost]);
-      set({ messages, removingMessages });
-      publishMessageChange({ type: "remove", chatId, messageIds: [messageId] });
+      commitRemoval(chatId, messageId, { messages, removingMessages, unreadAttentionMessageIds });
       removalTimers.set(key, globalThis.setTimeout(() => {
         removalTimers.delete(key);
         const nextRemoving = new Map(get().removingMessages);
         // Drain exits that have already finished together. Separate timers for
         // the same batch must not briefly expand a two-photo album to one photo.
         const now = performance.now();
-        const finishedIds: string[] = [];
         const remaining = (nextRemoving.get(chatId) ?? []).filter(message => {
           if (message.id !== messageId && (removalDeadlines.get(message) ?? Infinity) > now) return true;
-          finishedIds.push(message.id);
           recordConversationMessage(chatId, message.id, conversationTraceKind.ghostEnd, message, {
             deadlineLagMs: now - (removalDeadlines.get(message) ?? now),
           });
@@ -883,12 +908,11 @@ export const createTelegramStore = (
         });
         if (remaining.length > 0) nextRemoving.set(chatId, remaining);
         else nextRemoving.delete(chatId);
-        sharedMediaIndex.remove(chatId, finishedIds);
         set({ removingMessages: nextRemoving });
         scheduleCacheWrite();
       }, motionLifecycleTiming.messageRemoval + motionLifecycleTiming.exitFallbackBuffer));
     };
-    const removeMessageImmediately = (chatId: string, messageId: string) => {
+    const removeMessageImmediately = (chatId: string, messageId: string, unreadAttentionMessageIds = get().unreadAttentionMessageIds) => {
       recordConversationMessage(chatId, messageId, conversationTraceKind.immediateRemove);
       const key = `${chatId}:${messageId}`;
       removedMessageIds.add(key);
@@ -902,9 +926,7 @@ export const createTelegramStore = (
       const ghosts = (removingMessages.get(chatId) ?? []).filter((message) => message.id !== messageId);
       if (ghosts.length > 0) removingMessages.set(chatId, ghosts);
       else removingMessages.delete(chatId);
-      sharedMediaIndex.remove(chatId, [messageId]);
-      set({ messages, removingMessages });
-      publishMessageChange({ type: "remove", chatId, messageIds: [messageId] });
+      commitRemoval(chatId, messageId, { messages, removingMessages, unreadAttentionMessageIds });
     };
 
     const setTypingUser = (chatId: string, senderId: string, typing: boolean) => {
@@ -969,7 +991,7 @@ export const createTelegramStore = (
       const messages = new Map(current.messages);
       const histories = new Map(current.histories);
       const topicHistories = new Map(current.topicHistories);
-      const evictions: Array<{ chatId: string; ids: string[] }> = [];
+      const evictions: Eviction[] = [];
       for (const [chatId, items] of oversized) {
         const providers = [...retentionViewports.get(chatId) ?? []];
         const viewports = providers.map(provider => provider());
@@ -1023,12 +1045,7 @@ export const createTelegramStore = (
       if (evictions.length) {
         boundedMessages = messages;
         boundedMessageCount = total;
-        set({ messages, histories, topicHistories });
-        for (const { chatId, ids } of evictions) {
-          transport.evictChatMessages?.(chatId, ids);
-          // Ordinary eviction has no tombstone and never removes deletion archives.
-          publishMessageChange({ type: "evict", chatId, messageIds: ids });
-        }
+        commitMessageChange({ type: "evict", batches: evictions }, { messages, histories, topicHistories });
       }
     };
     const snapshotScheduler = createSnapshotScheduler({
@@ -1137,7 +1154,8 @@ export const createTelegramStore = (
       searchController.reset();
       profileController.reset();
       emojiPickerController.reset();
-      set({
+      const messages = new Map<string, Message[]>();
+      commitMessageChange({ type: "reset", messages }, {
         currentUserId: undefined,
         users: new Map(),
         userIdsByUsername: new Map(),
@@ -1147,7 +1165,7 @@ export const createTelegramStore = (
         chatListReady: false,
         chatLists: new Map(),
         messageActionSignal: messageActions.signal,
-        messages: new Map(),
+        messages,
         sponsoredMessages: new Map(),
         removingMessages: new Map(),
         unreadAttentionMessageIds: new Map(),
@@ -1181,7 +1199,6 @@ export const createTelegramStore = (
         chatFilter: "main",
         cacheHealth: clearSnapshot ? "empty" : get().cacheHealth,
       });
-      publishMessageChange({ type: "reset", messages: get().messages });
     };
 
     const applyAccountState = (accountState: TelegramAccountState) => {
@@ -1296,8 +1313,9 @@ export const createTelegramStore = (
       const cachedActiveTopicId = nextActiveChatId && chats.get(nextActiveChatId)?.isForum
         ? (lastForumTopicIds.get(nextActiveChatId) === FORUM_ALL_TOPIC_ID ? undefined : lastForumTopicIds.get(nextActiveChatId))
         : undefined;
-      set({
+      commitMessageChange({ type: "reset", messages }, {
         currentUserId: current.currentUserId ?? snapshot.currentUserId,
+        ...historyPatch(history.restoreContexts(snapshot.historyContexts ?? [], messages)),
         users,
         userIdsByUsername: usernameIndexForUsers(users.values()),
         folders,
@@ -1315,8 +1333,6 @@ export const createTelegramStore = (
         chatFilter: current.chatFilter !== "main" ? current.chatFilter : chatFilter,
         cacheHealth: migration.health,
       });
-      history.restoreContexts(snapshot.historyContexts ?? []);
-      publishMessageChange({ type: "reset", messages });
     };
 
     const mergeHistoryPage = (incomingMessages: readonly Message[]) => {
@@ -1348,6 +1364,7 @@ export const createTelegramStore = (
     };
 
     const history = new ConversationHistory({
+      acceptsServerId,
       online: () => get().authorization.kind === "ready" && get().connectionStatus === "online",
       active: (chatId, topicId) => get().activeChatId === chatId && get().activeTopicId === topicId,
       messages: (chatId, topicId) => (get().messages.get(chatId) ?? []).filter(message => !topicId || message.topicId === topicId),
@@ -1372,14 +1389,14 @@ export const createTelegramStore = (
         const histories = new Map(topicId ? get().topicHistories : get().histories);
         histories.set(historyScopeKey(chatId, topicId), state);
         const merged = mergeHistoryPage(page?.messages ?? []);
-        set({ ...(topicId ? { topicHistories: histories } : { histories }),
+        const patch = { ...(topicId ? { topicHistories: histories } : { histories }),
           messages: merged.messages, removingMessages: merged.removingMessages,
           ...(page ? { operationError: undefined } : {}),
-        });
+        };
         if (merged.committedMessages.length) {
-          publishMessageChange({ type: "upsert", messages: merged.committedMessages, liveMessages: [] });
+          commitMessageChange({ type: "upsert", messages: merged.committedMessages, liveMessages: [] }, patch);
           scheduleCacheWrite();
-        }
+        } else set(patch);
       },
       error: (error, topicId) => set({ operationError: errorMessage(error,
         topicId ? translate("无法加载话题消息") : translate("无法加载历史消息")) }),
@@ -1758,7 +1775,7 @@ export const createTelegramStore = (
       const groupManagement = current.groupManagement?.chatId === fromChatId
         ? undefined
         : current.groupManagement;
-      set({
+      commitMessageChange({ type: "reset", messages }, {
         chats,
         messages,
         removingMessages,
@@ -1780,7 +1797,6 @@ export const createTelegramStore = (
         groupManagementError: groupManagement ? current.groupManagementError : undefined,
       });
       draftSync.migrateChat(fromChatId, toChatId);
-      publishMessageChange({ type: "reset", messages });
       if ((chats.get(toChatId)?.unreadReactionCount ?? 0) > 0) {
         void refreshUnreadReactionAttention(toChatId);
       }
@@ -1835,8 +1851,7 @@ export const createTelegramStore = (
       // File state cannot change membership, order, or expiration deadlines.
       if (boundedMessages === previous) boundedMessages = messages;
       if (expiryMessages === previous) expiryMessages = messages;
-      set({ messages });
-      publishMessageChange({ type: "upsert", messages: updated, liveMessages: [] }, false);
+      commitMessageChange({ type: "upsert", messages: updated, liveMessages: [] }, { messages }, false);
       if (cacheChanged) scheduleCacheWrite();
     };
 
@@ -1875,8 +1890,7 @@ export const createTelegramStore = (
         if (next === current) return;
         const messages = new Map(get().messages);
         messages.set(fresh.chatId, next);
-        set({ messages });
-        publishMessageChange({ type: "upsert", messages: [fresh], liveMessages: [] });
+        commitMessageChange({ type: "upsert", messages: [fresh], liveMessages: [] }, { messages });
         scheduleCacheWrite();
       },
       applyFiles: async (files, isCurrent) => {
@@ -2299,8 +2313,12 @@ export const createTelegramStore = (
         messages.set(event.chatId, (messages.get(event.chatId) ?? []).filter(message => !ids.has(message.id)));
         removingMessages.set(event.chatId, (removingMessages.get(event.chatId) ?? []).filter(message => !ids.has(message.id)));
         sharedMediaIndex.clearChat(event.chatId);
-        set({ messages, removingMessages });
-        publishMessageChange({ type: "remove", chatId: event.chatId, messageIds: [...ids] });
+        const histories = new Map(get().histories);
+        histories.delete(event.chatId);
+        const topicHistories = new Map(get().topicHistories);
+        for (const key of topicHistories.keys()) if (isTopicKeyForChat(key, event.chatId)) topicHistories.delete(key);
+        commitMessageChange({ type: "remove", chatId: event.chatId, messageIds: [...ids] },
+          { messages, removingMessages, histories, topicHistories });
         get().clearGlobalSearch();
         if (get().chatMessageSearch.input?.chatId === event.chatId) get().clearChatMessageSearch();
         scheduleCacheWrite();
@@ -2347,31 +2365,28 @@ export const createTelegramStore = (
           const messages = new Map(get().messages);
           messages.set(event.chatId, upsertMessage(messages.get(event.chatId) ?? [], archived));
           recordConversationMessage(event.chatId, event.messageId, conversationTraceKind.archived, archived);
-          set({ messages, unreadAttentionMessageIds });
-          publishMessageChange({ type: "upsert", messages: [archived], liveMessages: [] });
+          commitMessageChange({ type: "upsert", messages: [archived], liveMessages: [] }, { messages, unreadAttentionMessageIds });
           maybeAutoCacheArchiveMedia(archived);
           void flushCachedSnapshot().catch(() => set({ cacheHealth: "invalid" }));
           return;
         }
         if (event.immediate) {
-          set({ unreadAttentionMessageIds });
-          removeMessageImmediately(event.chatId, event.messageId);
+          removeMessageImmediately(event.chatId, event.messageId, unreadAttentionMessageIds);
           return;
         }
         if (event.permanent === true || event.source === "local") {
           removedMessageIds.add(`${event.chatId}:${event.messageId}`);
         }
-        set({ unreadAttentionMessageIds });
-        markMessageRemoving(event.chatId, event.messageId);
+        markMessageRemoving(event.chatId, event.messageId, unreadAttentionMessageIds);
         scheduleCacheWrite();
         return;
       }
 
       if (event.type === "message.replace") {
-        history.replace(event.message.chatId, event.oldMessageId, event.message.id);
         const chatId = event.message.chatId;
+        if (retainedMessages.get(chatId, event.oldMessageId)) return;
         if (event.oldMessageId !== event.message.id) removedMessageIds.add(`${chatId}:${event.oldMessageId}`);
-        if (!acceptsMessage(event.message)) {
+        if (!acceptsServerId(chatId, event.message.id)) {
           removeMessageImmediately(chatId, event.oldMessageId);
           return;
         }
@@ -2396,12 +2411,11 @@ export const createTelegramStore = (
         );
         if (ghosts.length > 0) removingMessages.set(chatId, ghosts);
         else removingMessages.delete(chatId);
-        set({ messages, removingMessages });
-        publishMessageChange({
+        commitMessageChange({
           type: "replace",
           oldMessageId: event.oldMessageId,
           message: event.message,
-        });
+        }, { messages, removingMessages, ...historyPatch(history.changeIdentity(chatId, event.oldMessageId, event.message.id)) });
         scheduleCacheWrite();
         return;
       }
@@ -2447,8 +2461,7 @@ export const createTelegramStore = (
           const ghosts = (removingMessages.get(chatId) ?? []).filter((message) => !incomingIds.has(message.id));
           if (ghosts.length > 0) removingMessages.set(chatId, ghosts); else removingMessages.delete(chatId);
         }
-        set({ messages, removingMessages });
-        publishMessageChange({ type: "upsert", messages: event.messages, liveMessages: newLiveMessages });
+        commitMessageChange({ type: "upsert", messages: event.messages, liveMessages: newLiveMessages }, { messages, removingMessages });
         if (mergeStartedAt !== undefined && isPerformanceMonitoringEnabled()) logPerformance("ui_history_merge", {
           durationMs: performance.now() - mergeStartedAt,
           batchCount: event.messages.length,
@@ -2508,12 +2521,11 @@ export const createTelegramStore = (
         event.message.chatId,
         upsertMessage(existingMessages, event.message),
       );
-      set({ messages });
-      publishMessageChange({
+      commitMessageChange({
         type: "upsert",
         messages: [event.message],
         liveMessages: isNewLiveMessage ? [event.message] : [],
-      });
+      }, { messages });
       if (
         !event.message.outgoing &&
         event.message.chatId === get().activeChatId &&
@@ -3104,7 +3116,7 @@ export const createTelegramStore = (
             });
             return;
           }
-          set({
+          commitMessageChange({ type: "reset", messages }, {
             phase: current.phase === "error" ? "error" : "ready",
             currentUserId:
               current.currentUserId && current.currentUserId !== "self"
@@ -3142,7 +3154,6 @@ export const createTelegramStore = (
               if ((chat.unreadReactionCount ?? 0) > 0) void refreshUnreadReactionAttention(chat.id);
             }
           }
-          publishMessageChange({ type: "reset", messages });
           void restoreMediaFiles();
           void registerCurrentAccount();
           if (settingsOnly) return;
@@ -3829,8 +3840,9 @@ export const createTelegramStore = (
         transport.clickChatSponsoredMessage(chatId, messageId, isMediaClick),
       loadMessage: async (chatId, messageId, options) => {
         const generation = accountGeneration;
+        const version = historyDeletionVersions.get(chatId);
         const navigationGeneration = conversationGeneration;
-        const isCurrent = () => generation === accountGeneration &&
+        const isCurrent = () => generation === accountGeneration && version === historyDeletionVersions.get(chatId) &&
           options?.isCurrent?.() !== false && (!options?.onlyIfActive || (
             get().activeChatId === chatId && navigationGeneration === conversationGeneration
           ));
@@ -3856,10 +3868,10 @@ export const createTelegramStore = (
           );
           if (!message) message = await transport.getMessage(chatId, messageId);
           if (!isCurrent()) return false;
-          if (!message || message.chatId !== chatId || message.id !== messageId) return false;
+          if (!message || message.chatId !== chatId || message.id !== messageId || !acceptsServerId(chatId, messageId)) return false;
           // Publish the window and its rows together. A window-only update
           // exposes an empty projection and repeats layout before rows arrive.
-          const incoming = [...new Map([...context, message].filter(item => item.chatId === chatId)
+          const incoming = [...new Map([...context, message].filter(item => item.chatId === chatId && acceptsServerId(chatId, item.id))
             .map(item => [item.id, item])).values()];
           history.context(chatId, get().chats.get(chatId)?.isForum ? message.topicId : undefined, messageId, incoming);
           return true;
@@ -3913,8 +3925,7 @@ export const createTelegramStore = (
           for (const [messageChatId, nextMessages] of messagesByChat) {
             messages.set(messageChatId, nextMessages);
           }
-          set({ messages, operationError: undefined });
-          publishMessageChange({ type: "upsert", messages: cacheMessages, liveMessages: [] });
+          commitMessageChange({ type: "upsert", messages: cacheMessages, liveMessages: [] }, { messages, operationError: undefined });
           scheduleCacheWrite();
           return { ...page, chatId: thread.chatId, messageId: thread.messageId, messages: uniqueThreadMessages, error: historyError };
         } catch (error) {
@@ -4660,6 +4671,9 @@ export const createTelegramStore = (
       loadSharedMedia: async (input, force = false) => {
         if (accountTransition || !get().chats.has(input.chatId)) return undefined;
         const generation = accountGeneration;
+        const version = historyDeletionVersions.get(input.chatId);
+        const isCurrent = () => generation === accountGeneration && !accountTransition &&
+          version === historyDeletionVersions.get(input.chatId);
         const reset = !input.fromMessageId;
         if (reset && !force) {
           const cached = sharedMediaIndex.read(input);
@@ -4667,12 +4681,18 @@ export const createTelegramStore = (
         }
         try {
           const page = await transport.searchSharedMedia(input);
-          if (generation !== accountGeneration || accountTransition) return undefined;
-          const merged = sharedMediaIndex.merge(input, page, reset);
+          if (!isCurrent()) return undefined;
+          const messages = page.messages.filter(item => item.chatId === input.chatId && acceptsServerId(input.chatId, item.id))
+            .map(item => storedMessage(input.chatId, item.id) ?? item);
+          const removed = page.messages.length - messages.length;
+          const merged = sharedMediaIndex.merge(input, {
+            ...page, messages,
+            totalCount: page.totalCount === undefined ? undefined : Math.max(0, page.totalCount - removed),
+          }, reset);
           set({ operationError: undefined });
           return merged;
         } catch (error) {
-          if (generation !== accountGeneration || accountTransition) return undefined;
+          if (!isCurrent()) return undefined;
           set({ operationError: errorMessage(error, translate("无法读取共享媒体")) });
           return undefined;
         }
@@ -4745,7 +4765,6 @@ export const createTelegramStore = (
           // A synchronous transport event may already have started this exit.
           if (!get().removingMessages.get(chatId)?.some(message => message.id === id)) markMessageRemoving(chatId, id);
           if (!isCurrent()) return false;
-          sharedMediaIndex.remove(chatId, [id]);
           scheduleCacheWrite();
         }
         for (const id of archived) {

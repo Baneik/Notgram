@@ -33,6 +33,12 @@ export interface ConversationHistoryState {
   recovery?: "refreshing" | "complete" | "paused" | "failed";
 }
 
+export interface HistoryPatch {
+  chatId: string;
+  topicId?: string;
+  state: ConversationHistoryState;
+}
+
 export { historyScopeKey };
 
 export const projectHistoryWindow = (messages: Message[], view?: HistoryWindowView) => {
@@ -97,6 +103,7 @@ interface Scope {
 }
 
 interface HistoryHost {
+  acceptsServerId?: (chatId: string, messageId: string) => boolean;
   online: () => boolean;
   active: (chatId: string, topicId?: string) => boolean;
   messages: (chatId: string, topicId?: string) => Message[];
@@ -119,17 +126,17 @@ export class ConversationHistory {
     this.retries = new SyncRetryQueue(host.online);
   }
 
-  private scope(chatId: string, topicId?: string) {
+  private scope(chatId: string, topicId?: string, rows = this.host.messages(chatId, topicId)) {
     const key = historyScopeKey(chatId, topicId);
     let scope = this.scopes.get(key);
     if (!scope) {
-      const messages = this.host.messages(chatId, topicId).filter(serverMessage);
+      const messages = rows.filter(serverMessage);
       const latest: Window = { id: "latest", ids: new Set(messages.map(message => message.id)), hasMore: true };
       extendRange(latest, messages);
       scope = { chatId, topicId, latest, selected: latest, contexts: new Map(), excluded: new Set(), needsRefresh: true };
       this.scopes.set(key, scope);
     } else {
-      extendRange(scope.latest, this.host.messages(chatId, topicId)
+      extendRange(scope.latest, rows
         .filter(message => !scope!.excluded.has(message.id) && serverMessage(message)));
     }
     return scope;
@@ -155,27 +162,48 @@ export class ConversationHistory {
     }
     return [...this.scopes.values()].flatMap(scope => [...scope.contexts.values()].flatMap(window => {
       const messageIds = [...window.ids].filter(id => scope.excluded.has(id) && cached.get(scope.chatId)?.has(id));
-      const targetId = window.id.startsWith("context:") ? window.id.slice("context:".length) : messageIds[0];
+      const target = window.id.startsWith("context:") ? window.id.slice("context:".length) : undefined;
+      const targetId = target && messageIds.includes(target) ? target : messageIds[0];
       return messageIds.length ? [{ chatId: scope.chatId, topicId: scope.topicId, targetId, messageIds }] : [];
     }));
   }
 
-  restoreContexts(contexts: CachedHistoryContext[]) {
+  restoreContexts(contexts: CachedHistoryContext[], rows: ReadonlyMap<string, Message[]>) {
+    const restored = new Set<Scope>();
     for (const context of contexts) {
-      const scope = this.scope(context.chatId, context.topicId);
+      const items = (rows.get(context.chatId) ?? []).filter(message => !context.topicId || message.topicId === context.topicId);
       const ids = new Set(context.messageIds);
-      const messages = this.host.messages(context.chatId, context.topicId).filter(message => ids.has(message.id));
+      const messages = items.filter(message => ids.has(message.id));
       if (!messages.length) continue;
+      const scope = this.scope(context.chatId, context.topicId, items);
       const window: Window = { id: `context:${context.targetId}`, ids: new Set(messages.map(message => message.id)),
         cursor: messages[0]?.id, hasMore: true, hasNewer: true };
       extendRange(window, messages);
       scope.contexts.set(window.id, window);
       scope.excluded = new Set([...scope.excluded, ...window.ids]);
       scope.latest.oldest = scope.latest.newest = undefined;
-      extendRange(scope.latest, this.host.messages(scope.chatId, scope.topicId)
+      extendRange(scope.latest, items
         .filter(message => !scope.excluded.has(message.id) && serverMessage(message)));
-      this.publish(scope);
+      restored.add(scope);
     }
+    return [...restored].map(scope => this.patch(scope));
+  }
+
+  private patch(scope: Scope): HistoryPatch {
+    return { chatId: scope.chatId, topicId: scope.topicId, state: this.stateFor(scope) };
+  }
+
+  private acceptedPage(chatId: string, page: ChatHistoryPage): ChatHistoryPage {
+    const accepts = this.host.acceptsServerId;
+    if (!accepts) return page;
+    // A deleted row may still be the transport's pagination cursor. It must
+    // not establish overlap or become a member of a detached window again.
+    return {
+      ...page,
+      messageIds: page.messageIds.filter(id => accepts(chatId, id)),
+      messages: page.messages?.filter(message => message.chatId === chatId && accepts(chatId, message.id)),
+      nextFromMessageId: page.nextFromMessageId ?? page.messageIds.at(-1),
+    };
   }
 
   private view(scope: Scope): HistoryWindowView {
@@ -252,7 +280,7 @@ export class ConversationHistory {
   /** Cache eviction is not deletion. Keep each surviving contiguous interval
    * independently pageable, and drop membership IDs along with message objects. */
   retain(chatId: string, previous: Message[], kept: Message[], anchorId?: string) {
-    const patches: Array<{ topicId?: string; state: ConversationHistoryState }> = [];
+    const patches: HistoryPatch[] = [];
     const keptIds = new Set(kept.map(message => message.id));
     for (const scope of this.scopes.values()) {
       if (scope.chatId !== chatId) continue;
@@ -310,7 +338,7 @@ export class ConversationHistory {
       scope.excluded = new Set([...scope.contexts.values()].flatMap(window => [...window.ids]));
       if (scope.refresh?.detachedIds) scope.refresh.detachedIds = new Set([...scope.refresh.detachedIds].filter(id => keptIds.has(id)));
       scope.view = undefined;
-      patches.push({ topicId: scope.topicId, state: this.stateFor(scope) });
+      patches.push(this.patch(scope));
     }
     return patches;
   }
@@ -326,9 +354,11 @@ export class ConversationHistory {
       try {
         // Native transports can publish the fetched records before resolving
         // the page. Those new records are not evidence of overlap with latest.
-        const latestIds = new Set(this.host.messages(chatId, topicId).filter(message => !scope.excluded.has(message.id)).map(message => message.id));
-        const page = await this.host.request(chatId, topicId, { purpose: "newer", fromMessageId: window.newest!.id });
+        const latestIds = new Set(this.host.messages(chatId, topicId)
+          .filter(message => !scope.excluded.has(message.id) && serverMessage(message)).map(message => message.id));
+        const result = await this.host.request(chatId, topicId, { purpose: "newer", fromMessageId: window.newest!.id });
         if (!this.current(scope, generation)) return;
+        const page = this.acceptedPage(chatId, result);
         window.ids = new Set([...window.ids, ...page.messageIds]);
         extendRange(window, page.messages ?? this.host.messages(chatId, topicId).filter(message => page.messageIds.includes(message.id)));
         window.hasNewer = page.hasMore;
@@ -412,23 +442,35 @@ export class ConversationHistory {
     this.publish(scope, {}, { messages: incoming });
   }
 
-  replace(chatId: string, oldId: string, newId: string) {
+  /** Return patches like retain() so the host can commit membership and rows together. */
+  changeIdentity(chatId: string, oldId: string, newId?: string) {
+    const patches: HistoryPatch[] = [];
+    const change = (ids: Set<string>) => {
+      const next = new Set(ids);
+      next.delete(oldId);
+      if (newId) next.add(newId);
+      return next;
+    };
     for (const scope of this.scopes.values()) {
       if (scope.chatId !== chatId) continue;
+      if (scope.targetId === oldId) scope.targetId = newId;
+      if (scope.refresh?.detachedIds?.has(oldId)) scope.refresh.detachedIds = change(scope.refresh.detachedIds);
+      if (newId && scope.refresh?.boundary.has(oldId)) scope.refresh.boundary = change(scope.refresh.boundary);
       for (const window of [scope.latest, ...scope.contexts.values()]) {
         if (!window.ids.has(oldId)) continue;
-        window.ids = new Set([...window.ids].filter(id => id !== oldId));
-        window.ids.add(newId);
+        window.ids = change(window.ids);
+        // Deleted endpoints still delimit the server interval for the next page.
+        if (!newId) continue;
         if (window.cursor === oldId) window.cursor = newId;
         if (window.oldest?.id === oldId) window.oldest = { ...window.oldest, id: newId };
         if (window.newest?.id === oldId) window.newest = { ...window.newest, id: newId };
       }
-      if (scope.excluded.has(oldId)) {
-        scope.excluded = new Set([...scope.excluded].filter(id => id !== oldId));
-        scope.excluded.add(newId);
+      if (scope.excluded.has(oldId)) scope.excluded = change(scope.excluded);
+      if (this.view(scope) !== this.host.state(chatId, scope.topicId)?.view) {
+        patches.push(this.patch(scope));
       }
-      this.publish(scope);
     }
+    return patches;
   }
 
   ensure(chatId: string, topicId?: string) {
@@ -560,8 +602,9 @@ export class ConversationHistory {
       let stopReason = 0;
       try {
         while (refresh.pages < refresh.pageBudget) {
-          const page = await this.host.request(scope.chatId, scope.topicId, { purpose: "refresh", fromMessageId: refresh.cursor });
+          const result = await this.host.request(scope.chatId, scope.topicId, { purpose: "refresh", fromMessageId: refresh.cursor });
           if (!this.current(scope, generation)) return;
+          const page = this.acceptedPage(scope.chatId, result);
           const previousCursor = refresh.cursor;
           refresh.cursor = page.nextFromMessageId ?? page.messageIds.at(-1) ?? refresh.cursor;
           refresh.pages++;
@@ -642,8 +685,9 @@ export class ConversationHistory {
           const cursor = window.cursor;
           const latestIds = window !== scope.latest ? new Set(this.host.messages(scope.chatId, scope.topicId)
             .filter(message => !scope.excluded.has(message.id) && serverMessage(message)).map(message => message.id)) : undefined;
-          const page = await this.host.request(scope.chatId, scope.topicId, { purpose: "older", fromMessageId: cursor });
+          const result = await this.host.request(scope.chatId, scope.topicId, { purpose: "older", fromMessageId: cursor });
           if (!this.current(scope, generation)) return;
+          const page = this.acceptedPage(scope.chatId, result);
           pageCount++;
           this.accept(scope, window, page);
           if (window !== scope.latest) {

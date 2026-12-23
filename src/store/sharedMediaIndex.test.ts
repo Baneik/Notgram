@@ -14,6 +14,28 @@ const message = (id: string, sentAt: string): Message => ({
 });
 
 describe("SharedMediaIndex", () => {
+  it("reconciles matching hits without resetting the page age, cursor or other chats", () => {
+    const index = new SharedMediaIndex(100);
+    const input = { chatId: "7", category: "media" as const };
+    const other = { ...input, chatId: "8" };
+    const first = message("1", "2026-01-01");
+    const second = message("2", "2026-01-02");
+    const page = { messages: [first, second], totalCount: 5, hasMore: true, nextFromMessageId: "cursor" };
+    index.merge(input, page, true, 10);
+    index.merge(other, { ...page, messages: [{ ...first, chatId: "8" }] }, true, 20);
+    const edited = { ...second, content: { kind: "text" as const, text: "longer caption" } };
+    index.update([edited, message("3", "2026-01-03")]);
+    const otherRow = { ...first, chatId: "8" };
+    expect(index.memoryCache.read()).toEqual({ entries: 3, bytes: 2 * (
+      JSON.stringify([edited, first]).length + JSON.stringify([otherRow]).length
+    ) });
+    index.update([edited], first.id);
+    expect(index.read(input, 90)).toMatchObject({ messages: [edited], totalCount: 4, nextFromMessageId: "cursor" });
+    expect(index.read(other, 90)?.messages).toEqual([otherRow]);
+    expect(index.read(input, 111)).toBeUndefined();
+    expect(index.memoryCache.read().entries).toBe(1);
+  });
+
   it("does not publish a continuation after eviction as a cached first page", () => {
     const index = new SharedMediaIndex();
     const input = { chatId: "7", category: "media" as const };

@@ -126,6 +126,20 @@ it("protects mounted readers and loading forum topics during aggregate eviction"
 
 it("bounds repeated live updates and evicts file and transport indexes without tombstoning messages", async () => {
   const { transport, store } = await fixture();
+  const input = { chatId: "chat-product", category: "media" as const };
+  const first = transport.source[0];
+  first.content = { kind: "media", mediaType: "photo", fileId: 777, fileName: "test.jpg", sizeLabel: "4 KB" };
+  vi.spyOn(transport, "searchSharedMedia").mockResolvedValue({
+    messages: [first], totalCount: 1, nextFromMessageId: undefined, hasMore: false,
+  });
+  await store.getState().loadSharedMedia(input);
+  const events: string[] = [];
+  store.getState().subscribeMessageChanges(event => {
+    if ((event.type === "evict" || event.type === "remove") && event.chatId === first.chatId && event.messageIds.includes(first.id)) {
+      events.push(event.type);
+      expect(store.getState().messages.get(first.chatId)?.some(item => item.id === first.id)).toBe(false);
+    }
+  });
   const captured = new Set<MessageFileIndex>();
   const upsert = MessageFileIndex.prototype.upsert;
   vi.spyOn(MessageFileIndex.prototype, "upsert").mockImplementation(function (this: MessageFileIndex, items) {
@@ -140,8 +154,12 @@ it("bounds repeated live updates and evicts file and transport indexes without t
   expect(stored.some(item => item.id === "1")).toBe(false);
   expect(Math.max(...[...captured].map(index => index.all().length))).toBe(stored.length);
   expect(transport.evictChatMessages).toHaveBeenCalled();
+  expect(events).toEqual(["evict"]);
+  expect(await store.getState().loadSharedMedia(input)).toMatchObject({ cached: true, messages: [first] });
+  expect([...captured].flatMap(index => index.forFile(777))).toEqual([]);
   expect(await store.getState().loadMessage("chat-product", "1", { forceContext: true })).toBe(true);
   expect(store.getState().messages.get("chat-product")!.some(item => item.id === "1")).toBe(true);
+  expect([...captured].flatMap(index => index.forFile(777))).toEqual([first]);
 });
 
 it("bounds 400 older pages, keeps the reader separate from latest and pages newer without skipping the gap", async () => {
