@@ -26,8 +26,20 @@ function evidence() {
   return rows.sort((a, b) => a.elapsedMs - b.elapsedMs);
 }
 
+function runtime(rows) {
+  return [
+    { event: "runtime_started", timestampMs: rows[0].timestampMs - 2000 },
+    { event: "authorization_state", timestampMs: rows[0].timestampMs - 1000, details: { state: "authorizationStateReady" } },
+    ...rows.filter(r => ["offline", "online"].includes(r.event)).map(r => ({
+      event: "proxy_connection_state", timestampMs: r.timestampMs,
+      details: { state: r.event === "offline" ? "connectionStateWaitingForNetwork" : "connectionStateReady", phase: "idle" },
+    })),
+  ];
+}
+
 test("excludes preflight and reports nearest-rank timings, high water and final backlog", () => {
-  const result = analyze(evidence());
+  const rows = evidence();
+  const result = analyze(rows, runtime(rows));
   assert.equal(result.complete, true);
   for (const r of result.rounds.slice(1)) {
     assert.deepEqual([r.samples, r.groups, r.switches, r.p50Ms, r.p95Ms, r.backlogPeak, r.backlogEnd],
@@ -51,6 +63,18 @@ test("incomplete hours, stale display, missing or out-of-order observations cann
   ]) {
     const rows = evidence();
     mutate(rows);
-    assert.equal(analyze(rows).complete, false);
+    assert.equal(analyze(rows, runtime(rows)).complete, false);
   }
+});
+
+test("requires an actual new ready state and reports unrelated request errors separately", () => {
+  const rows = evidence();
+  const log = runtime(rows);
+  log.push({ event: "tdlib_request_failed", timestampMs: rows.at(-2).timestampMs,
+    details: { requestType: "getChatAdministrators", code: 400 } });
+  const report = analyze(rows, log);
+  assert.equal(report.complete, true);
+  assert.deepEqual(report.rounds[2].requests, { "getChatAdministrators/400": 1 });
+  log.splice(-2, 1);
+  assert.equal(analyze(rows, log).complete, false);
 });

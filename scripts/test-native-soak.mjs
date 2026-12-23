@@ -13,6 +13,7 @@ if (process.platform !== "win32") throw new Error("Windows is required.");
 const command = (exe, args, options = {}) => execFileSync(exe, args,
   { windowsHide: true, encoding: "utf8", ...options });
 const git = (...args) => command("git.exe", args).trim();
+if (git("status", "--porcelain")) throw new Error("Commit or isolate changes before measuring E2.");
 const smoke = (...args) => command("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass",
   "-File", "scripts/native-smoke.ps1", ...args], { stdio: "inherit" });
 const sha = path => createHash("sha256").update(readFileSync(path)).digest("hex");
@@ -69,7 +70,9 @@ copyFileSync(join(target, "release/notgram.exe"), exe);
 const entry = readFileSync(join(out, "index.html"), "utf8").match(/src="\/(assets\/main-[^"]+\.js)"/)?.[1];
 if (!entry || !readFileSync(join(out, entry), "utf8").includes("native_soak") ||
     !readFileSync(exe).includes(entry)) throw new Error("Missing embedded soak entry.");
-if (git("rev-parse", "HEAD") !== run.commit) throw new Error("Commit changed during build.");
+if (git("rev-parse", "HEAD") !== run.commit || git("status", "--porcelain")) {
+  throw new Error("Source changed during build.");
+}
 Object.assign(run, {
   scenario: "E2", dataset: "test-pair-video-v1", tdlib: manifest.commit, exeSha256: sha(exe),
   system: { windows: release(), arch: process.arch, cpu: cpus()[0].model,

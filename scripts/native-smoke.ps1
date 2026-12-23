@@ -221,17 +221,15 @@ function Invoke-Verify {
         if ($unchecked.Count -gt 0) {
             throw "Native smoke checklist still has $($unchecked.Count) unchecked required item(s)."
         }
-    } else {
-        & node (Join-Path $PSScriptRoot "verify-native-soak.mjs") $runPath
-        if ($LASTEXITCODE -ne 0) { throw "Incomplete E2 evidence." }
     }
     if ($null -eq $metadata.processExitCode -or [int]$metadata.processExitCode -ne 0) {
         throw "The run metadata does not contain a successful native process exit."
     }
 
-    $logPath = Join-Path $repositoryRoot $metadata.runtimeLogRelativePath
     if ($Mode -eq "VerifySoak") {
         $logPath = Join-Path $runPath "logs\notgram.log"
+    } else {
+        $logPath = Join-Path $repositoryRoot $metadata.runtimeLogRelativePath
     }
     if (-not (Test-Path -LiteralPath $logPath -PathType Leaf)) {
         throw "The native runtime log was not produced."
@@ -239,6 +237,10 @@ function Invoke-Verify {
     $bytes = [System.IO.File]::ReadAllBytes($logPath)
     $offset = [Math]::Min([int64]$metadata.runtimeLogStartOffset, [int64]$bytes.Length)
     $segment = [System.Text.Encoding]::UTF8.GetString($bytes, [int]$offset, $bytes.Length - [int]$offset)
+    if ($Mode -eq "VerifySoak" -and (Test-Path -LiteralPath "$logPath.1" -PathType Leaf)) {
+        # Each soak has its own log directory. Startup may be in the rotated file.
+        $segment = [System.IO.File]::ReadAllText("$logPath.1") + $segment
+    }
     if ($segment -notmatch '"event"\s*:\s*"runtime_started"') {
         throw "The run log segment does not contain runtime_started."
     }
@@ -247,13 +249,19 @@ function Invoke-Verify {
         throw "The run log segment contains a potentially unredacted sensitive field."
     }
 
-    Write-Host "Native evidence verified ($Mode): $runPath"
+    if ($Mode -eq "VerifySoak") {
+        & node (Join-Path $PSScriptRoot "verify-native-soak.mjs") $runPath
+        if ($LASTEXITCODE -ne 0) { throw "Incomplete E2 evidence." }
+        Write-Host "Native E2 evidence verified: $runPath"
+    } else {
+        Write-Host "Native smoke evidence verified: $runPath"
+    }
     Write-Host "Profile: $($metadata.profile); commit: $($metadata.commit)"
 }
 
 if ($Mode -ne "Prepare") {
     if (-not $RunDirectory) {
-        throw "-RunDirectory is required with -Mode Verify."
+        throw "-RunDirectory is required with -Mode $Mode."
     }
     Invoke-Verify
 } else {
