@@ -553,6 +553,32 @@ it("continues pinned pagination through a sync reset without publishing detached
   expect(listener).not.toHaveBeenCalled();
 });
 
+const readSteps = ["getChat", "viewMessages", "toggleChatIsMarkedAsUnread"];
+it.each(readSteps)("stops a chat read when the session changes after %s", async step => {
+  const { transport, broker } = setup();
+  await transport.connect(vi.fn());
+  let release!: () => void;
+  let signal!: () => void;
+  const reached = new Promise<void>(resolve => { signal = resolve; });
+  const request = vi.spyOn(broker, "request").mockImplementation(value => {
+    const result = value["@type"] === "getChat" ? {
+      "@type": "chat", id: 7, title: "Chat", positions: [], type: { "@type": "chatTypePrivate", user_id: 7 },
+      unread_count: 1, last_message: { id: 9 }, is_marked_as_unread: true,
+    } : { "@type": "ok" };
+    if (value["@type"] !== step) return Promise.resolve(result);
+    signal();
+    return new Promise(resolve => { release = () => resolve(result); });
+  });
+  const reading = transport.markChatRead("7");
+  await reached;
+  release();
+  // Let the broker response pass the individual request's session check.
+  await Promise.resolve();
+  const [result] = await Promise.all([reading.catch(error => error), transport.disconnect()]);
+  expect(request.mock.calls.map(([value]) => value["@type"])).toEqual(readSteps.slice(0, readSteps.indexOf(step) + 1));
+  expect(result).toBeInstanceOf(TdSessionSupersededError);
+});
+
 it.each(["read", "block", "unblock"])("retires a block list %s between the broker reply and its use", async action => {
   const { transport, broker } = setup();
   await transport.connect(vi.fn());

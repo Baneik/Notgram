@@ -2420,8 +2420,10 @@ export class TauriTelegramTransport implements TelegramTransport {
 
 
   async markChatRead(chatId: string) {
+    const generation = this.sessionGeneration;
     chatId = this.canonicalChatId(chatId);
     const rawChat = this.rawChats.get(chatId) ?? await this.refreshChat(chatId);
+    this.assertSessionGeneration(generation);
     const unreadCount = tdNumber(rawChat.unread_count) ?? 0;
     const isMarkedAsUnread = rawChat.is_marked_as_unread === true;
     if (unreadCount === 0 && !isMarkedAsUnread) return;
@@ -2434,6 +2436,7 @@ export class TauriTelegramTransport implements TelegramTransport {
         source: { "@type": "messageSourceChatHistory" },
         force_read: true,
       });
+      this.assertSessionGeneration(generation);
     }
     if (isMarkedAsUnread) {
       await this.request({
@@ -2441,6 +2444,7 @@ export class TauriTelegramTransport implements TelegramTransport {
         chat_id: numericId(chatId),
         is_marked_as_unread: false,
       });
+      this.assertSessionGeneration(generation);
     }
     // A TDLib update received during either request owns the newer chat snapshot.
     if (this.rawChats.get(chatId) === rawChat) {
