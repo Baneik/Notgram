@@ -1,10 +1,10 @@
 # Notgram 重构与优化计划
 
-**状态**　阶段 A、B 已完成，C1 进行中 · **审查基线**　`main@d4ff186`（`0.5.0-rc.5`）· **适用范围**　Windows 桌面客户端
+**状态**　阶段 A、B 和 C1 已验收 · 当前 C2，已建立基线 · **审查基线**　`main@d4ff186`（`0.5.0-rc.5`）· **适用范围**　Windows 桌面客户端
 
 优先降低一次业务变更需要理解和修改的模块数量。保留 React、Zustand、Tauri、TDLib 和现有多窗口架构，逐个划清业务规则、状态写入和资源释放的责任。以行为回归、依赖范围和真实交互成本衡量收益。
 
-**C1 已完成历史分页、已读与提醒、媒体恢复、下载、播放、发送和机器人操作的交接。** 切换或退出开始时关闭查看器和音频，迟到的播放请求只释放自己的租约。断开前保存失败会恢复原工作区的媒体查找。发送请求携带工作区信号，旧会话不会发布消息或继续准备附件，离线文件固定发起时的聊天，发件箱只恢复可证明尚未提交的条目。内联结果按所选页发送，旧查询和启动确认不会覆盖新输入或阻塞下次启动。下一步核对消息转发。
+**下一步**　从普通聊天和论坛话题的历史键、草稿键开始，核对讨论线程的回复目标。C2 沿用现有存储格式。各项以[第 3 节](#3-分阶段执行)的范围和通过条件为准，[第 5 节](#5-验证与交接)保留复跑命令和历史结果。
 
 ## 1. 起点与成果指标
 
@@ -69,6 +69,12 @@ if ($LASTEXITCODE -or (Compare-Object $first $second -SyncWindow 0 -CaseSensitiv
 
 P0 优先建立约束并缩小依赖面。P1 调整状态所有权和交互。P2 按实际变更频率整理原生模块。测试与性能记录贯穿各阶段，任务编号用于跟踪依赖和验收。
 
+### 范围与收尾规则
+
+1. **开始前固定范围。** 每个编号只交付列出的对象与场景。记录基线提交、适用的验证命令和既有失败。拆成多次提交时仍共用同一组通过条件。A、B 按已验收的清单封存，兼容路径的移除另按第 4 节处理。
+2. **发现问题时判断是否阻塞。** 只有缺少本项必需证据、未满足本项通过条件，或本次改动破坏第 2 节约束时才阻塞。写明对应条件、复现步骤或缺失的证据。其他问题单列为[独立待办](#独立待办)，不追加到当前清单。改变范围时先明确替换哪些目标及验收条件，并记录原因。
+3. **达到条件即结束。** 在第 5 节登记提交、实际结果、跳过项与遗留问题，勾选本项并转入下一项。阶段验收只核对列出的跨项场景，可复用代码和环境一致的证据。必需检查未执行时标为待验收，不用其他套件的通过数代替。
+
 ### A · 固定基线与架构边界（P0）
 
 - [x] **A1　建立可比较的起点。** 记录工作提交、工具版本、受影响测试、已有失败和跳过项。用[项目已有的 Babel 解析器](../package.json)统计静态运行时导入，单列类型导入与动态加载。保留复现命令和[模块级摘要](#a1-工作基线)。
@@ -102,7 +108,8 @@ A2 登记的 7 条例外已在 B3 全部移除，包括发送者名称 1 条、�
 
 ### C · 收敛 Store 与 Transport 的状态所有权（P0–P1，依赖 A、B1）
 
-- [ ] **C1　先划清生命周期。** 对照 [Store 账号切换](../src/store/telegramStore.ts) 和 [Transport 会话重置](../src/telegram/tauriTransport.ts)，列出每类请求、定时器、订阅和缓存的创建者、释放者、失效条件及重连保留策略。先覆盖账号切换失败、重连与旧请求迟到，再逐域下放清理职责。保留不同代际的独立语义。
+- [x] **C1　先划清生命周期。** 对照 [Store 账号切换](../src/store/telegramStore.ts) 和 [Transport 会话重置](../src/telegram/tauriTransport.ts)，列出每类请求、定时器、订阅和缓存的创建者、释放者、失效条件及重连保留策略。先覆盖账号切换失败、重连与旧请求迟到，再逐域下放清理职责。保留不同代际的独立语义。
+  - **通过条件已满足。** 下列 17 项的清理职责已交接，[责任表](#c1-生命周期与释放责任)登记 32 条。断开前保存失败能恢复原工作区，一旦开始断开，即使关停失败也不复用旧连接。同账号同步恢复保留有效操作，替换连接释放订阅与等待，旧账号的迟到结果不能写入新工作区。
   - [x] 明确账号切换的失败边界，验证切换期间的状态发布、跨账号同聊天的历史迟到、重连与唤醒。
   - [x] 将原生更新流、桥接事件订阅和恢复监听交给[单次连接](../src/telegram/tauriSessionBridge.ts)释放，覆盖部分启动失败、连接替换、关闭等待和设置窗口。
   - [x] 群管理只复用当前页请求。清空账号时取消消息退场计时，释放过期检查持有的集合和文件夹重排引用。
@@ -120,11 +127,15 @@ A2 登记的 7 条例外已在 B3 全部移除，包括发送者名称 1 条、�
   - [x] 将[文件操作](../src/store/telegramStore.media.ts)绑定到工作区，原生消息服务负责释放文件查找、下载等待和播放租约。验证断开前失败、关停失败、同账号重连、迟到的注册和重复保存。
   - [x] 文本、附件和表情发送绑定发起时的工作区。核对离线文件的聊天归属、附件分组进度、预览释放及发件箱恢复条件。
   - [x] 机器人命令、内联查询和启动链接跟随工作区失效。按所选页的机器人与查询标识发送，旧请求不改当前草稿、错误或发送计数。覆盖退出失败后在同一账号重新启动机器人。
-  - [ ] 检查普通消息和本地保留副本的转发，覆盖附加说明和逐个发送到多个目标时的取消。随后核对其余业务动作。保留 C3 的快照调度和 C5 的发送确认专项验收。
-- [ ] **C2　统一身份构造。** 对普通聊天、话题、讨论线程分别定义目标及键转换。复用已验证的键格式，覆盖跨聊天同消息 ID、跨账号同聊天 ID、话题草稿和讨论组回复。持久化键需与旧数据往返兼容。
-- [ ] **C3　先提取独立规则。** 分别迁移聊天列表排序与确认、消息权限缓存、快照写入调度。每次只转移一个写入或清理责任。根 Store 保留动作入口、跨域编排和状态提交。
-- [ ] **C4　统一消息变更路径。** 复用 [消息归并](../src/store/telegramStore.messages.ts)、[历史窗口](../src/store/conversationHistory.ts) 和 [文件索引](../src/store/messageFileIndex.ts)。仅向订阅者发布已提交的结果。区分替换、淘汰、删除、恢复和本地保留，验证消息、文件索引、共享媒体同步一致。
-- [ ] **C5　隔离读取与发送副作用。** 本地已读投影不得反复触发远端话题刷新。验证草稿回显、离线队列、待发消息与 TDLib 确认之间的交接。原生暂存、结果未知和用户重试分开测试。
+
+- [ ] **C2　统一身份构造。** 限普通聊天、论坛话题、频道讨论三类目标的历史、草稿和回复路由。复用 [历史键](../src/store/conversationHistory.ts)，统一 [Store](../src/store/telegramStore.ts)、[会话](../src/components/Conversation.tsx)和[讨论区](../src/components/ChannelDiscussionPanel.tsx)用到的构造与解析。
+  - **通过条件**　旧键 `chatId`、`chatId:topic:topicId`、`channelId:discussion:postId` 读写往返不变。跨聊天同消息 ID、跨账号同聊天 ID 均不串用。两个话题或同讨论组的两篇帖子各自恢复草稿，回复发往关联讨论聊天和正确线程。不改快照版本或其他缓存键。
+- [ ] **C3　提取三类独立规则。** 分别迁移聊天列表排序与确认、消息权限缓存、快照写入调度。根 Store 保留动作入口、跨域编排和状态提交。
+  - **通过条件**　三类规则各自管理在途状态和清理，可脱离根 Store 测试。列表乱序确认不覆盖新顺序，权限变更使旧缓存失效，同一账号的连续快照写入可合并且切号前写回原账号。沿用现有存储格式和迁移逻辑。
+- [ ] **C4　统一消息变更路径。** 复用 [消息归并](../src/store/telegramStore.messages.ts)、[历史窗口](../src/store/conversationHistory.ts) 和 [文件索引](../src/store/messageFileIndex.ts)，覆盖替换、淘汰、删除、恢复和本地保留。
+  - **通过条件**　逐类断言消息、历史窗口、文件引用和共享媒体的预期结果。订阅回调只看到已提交状态。淘汰不触发永久删除，旧页不复活已删除消息或覆盖保留副本。视口定位留给 D4。
+- [ ] **C5　隔离读取与发送副作用。** 限本地已读投影、草稿回显、离线队列、待发消息和 TDLib 确认之间的交接。
+  - **通过条件**　重复投影不引起循环话题刷新，旧回显不覆盖新草稿。模拟确认先到和后到，待发消息都只替换一次。分别验证暂存失败、部分附件已接受、结果未知与用户重试，已接受组不重发，结果未知须人工核对。沿用 C1 的取消机制。
 
 **阶段验收**　用可控顺序重放“快照恢复 → 实时更新 → 删除 → 旧历史返回”和“发送 → 切换账号 → 旧确认返回”。核对最终消息、未读数、文件引用、发件箱和磁盘写入归属。重连保留阅读进度，切换账号释放旧资源。
 
@@ -169,20 +180,35 @@ A2 登记的 7 条例外已在 B3 全部移除，包括发送者名称 1 条、�
 
 ### D · 调整界面与视口（P1）
 
-- [ ] **D1　减少入口中转。** B1 后逐项移出 [App](../src/app/App.tsx) 中的通知路由、下载订阅与搜索导航编排。由功能容器选择所需状态。检查卸载、重挂载及设置子窗口的 `settingsOnly` 行为。
-- [ ] **D2　共享消息操作。** C2 后从 [普通会话](../src/components/Conversation.tsx) 与 [频道讨论区](../src/components/ChannelDiscussionPanel.tsx) 的复制、选择、转发和权限处理开始。复用现有菜单和 Hook。保留独立分页、草稿、导航及讨论组目标解析。
-- [ ] **D3　按功能拆分 CSS。** A1 后先扩展[主题检查](../scripts/verify-theme-contract.mjs)和[动效检查](../scripts/verify-motion-contract.mjs)，覆盖独立组件样式。用临时违规样例证明检查生效后，再按功能迁移样式，保持入口加载顺序、选择器优先级和视觉基线。
-- [ ] **D4　最后拆分滚动决策。** C4、D2 和相关布局变更稳定后，依次提取进入与跟随状态、阅读锚点补偿、跳转与返回决策。复用[滚动状态模型](../src/hooks/conversationScrollState.ts)和[阅读锚点](../src/utils/conversationReadingAnchor.ts)。[原协调器](../src/hooks/useConversationScroll.ts)继续负责 DOM 测量和最终执行，每次仅迁移一种决策。
+- [ ] **D1　减少入口中转。** B1 后将[主窗](../src/app/App.tsx)中的通知路由、下载订阅与搜索导航编排分别交给对应功能模块。只迁移这三处。
+  - **通过条件**　各模块直接选择所需状态。卸载再挂载后一次事件只处理一次，通知和搜索命中原聊天与消息，主动下载只登记一次。`settingsOnly` 不启动主窗订阅。
+- [ ] **D2　共享消息操作。** C2 后让[普通会话](../src/components/Conversation.tsx)与[频道讨论区](../src/components/ChannelDiscussionPanel.tsx)复用复制、选择、转发和权限判定。保留各自的分页、草稿、导航和目标解析。
+  - **通过条件**　两处共用同一组行为用例，分别验证复制内容、选择范围、转发目标和无权限时拒绝。跨聊天同 ID 的讨论消息仍使用所属聊天。验证止于提交给发送接口的参数，转发中断专项单列。
+- [ ] **D3　按功能拆分 CSS。** A1 后扩展[主题检查](../scripts/verify-theme-contract.mjs)和[动效检查](../scripts/verify-motion-contract.mjs)，覆盖独立组件样式。以编辑器的命令、提及和内联查询三个建议面板为本项迁移范围，保留跨组件共享规则。
+  - **通过条件**　临时植入主题、动效违规样例时两项检查分别失败，移除样例后通过。迁移前后核对三个面板的加载顺序、选择器优先级、现有焦点与高亮表现及宽窄窗口截图，视觉基线无非预期变化。其余样式按后续功能需要迁移。
+- [ ] **D4　最后拆分滚动决策。** C4、D2 和相关布局变更稳定后，依次提取进入与跟随、阅读锚点补偿、跳转与返回三类决策。复用[滚动状态模型](../src/hooks/conversationScrollState.ts)和[阅读锚点](../src/utils/conversationReadingAnchor.ts)。[原协调器](../src/hooks/useConversationScroll.ts)保留 DOM 测量和最终滚动执行权。
+  - **通过条件**　三类决策均可脱离 DOM 重放。下列六个场景通过几何断言，含相册删除时下方消息位移不超过 1 px。生产构建的冷会话、空闲返回和连续 30 次热切换均通过[现有性能预算](../tests/e2e/session-switch-performance.e2e.ts)，不得放宽阈值。
 
 **阶段验收**　覆盖连续上滚补页、异步媒体增高、底部新消息、删除、引用跳转返回及快速切换。对照同一环境的几何采样和生产构建性能预算。发现阅读位置漂移、重复定位或焦点丢失时，暂停下一项视口迁移。
 
 ### E · 原生模块与交付验证（P2，验证工作从 A1 开始）
 
-- [ ] **E1　按变更需要整理 Rust。** 优先将 [请求校验](../src-tauri/src/telegram/security.rs) 按业务类别分组，再从 [telegram.rs](../src-tauri/src/telegram.rs) 分离上传或诊断实现。保留统一校验入口、原生命令名、允许范围和有序投递机制。每组迁移均验证现有接受与拒绝样例。
-- [ ] **E2　建立 Windows 长时间运行基线。** 固定设备、刷新率、数据集和构建类型。重复切换会话、最小化与唤醒、网络恢复、媒体播放和多窗口开关。记录切换耗时分位数、更新积压、内存趋势、文件租约和恢复结果。先建立可复现数据，再确定新增预算。
-- [ ] **E3　关联发布证据。** 区分本地快速构建与正式候选。按[版本与发布流程](release-versioning.md)关联版本、提交、制品哈希、实际检查范围和跳过项，更新变更记录。浏览器结果与真实 Windows 验收分开记录。
+- [ ] **E1　按变更需要整理 Rust。** 本项只将[消息目标与消息 ID 校验](../src-tauri/src/telegram/security.rs)归组，并从 [telegram.rs](../src-tauri/src/telegram.rs) 分离性能诊断实现。保留统一校验入口，上传流程不随本项迁移。
+  - **通过条件**　同一组允许、拒绝样例在迁移前后结果一致。命令名、参数和返回值、允许范围、存储路径不变。更新流仍按序交付、整批确认，部分失败不重复投递。Rust 格式、Clippy 与相关测试通过。
+- [ ] **E2　建立 Windows 长时间运行基线。** 固定设备、刷新率、数据集和构建。按相同步骤做两轮，每轮 60 分钟，每 10 分钟依序执行会话切换、最小化与唤醒、网络恢复、媒体播放和多窗口开关。
+  - **通过条件**　两轮均能按记录复跑，逐轮保留切换耗时 P50/P95、更新积压峰值与结束值、内存采样、文件租约和各场景的恢复结果。缺数据或中途退出标为待验收。异常附复现条件，新增性能预算和调优另行决策。
+- [ ] **E3　关联发布证据。** 按[版本与发布流程](release-versioning.md)选定一个 Windows 候选，关联版本、提交、制品哈希、变更记录、实际检查范围与跳过项。
+  - **通过条件**　从候选制品可追溯到同一提交的构建、签名校验、原生冒烟、安装、升级、卸载及数据保留结果。必需检查缺失或失败时保持待验收。本地快速构建与浏览器记录单列。后续版本复用该流程，发布操作独立执行。
 
 **阶段验收**　原生命令契约和存储路径保持兼容。可按制品追溯测试与升级结果。未执行的真实环境检查明确标注待验收。
+
+### 独立待办
+
+以下事项不阻塞当前编号，也不自动排入下一项。需要处理时单独安排，记录触发条件、影响和验收结果。没有复现的风险保留为待核查项。
+
+| 事项 | 状态与范围 | 结束条件 |
+| --- | --- | --- |
+| 转发中断 | 待核查。普通消息、本地保留副本和附加说明，覆盖准备期间及两个目标之间切号或退出失败 | 控制返回顺序，验证旧操作不再向下一目标发送、不改新工作区状态、已提交部分不重复发送。通过即结束，失败则按复现用例独立修复 |
 
 ## 4. 兼容代码的退出条件
 
@@ -207,7 +233,7 @@ npm test -- src/telegram/historyWindows.transport.test.ts src/telegram/tauriForu
 
 ## 5. 验证与交接
 
-按改动选择验证范围。完整命令与诊断说明见[测试指南](testing.md)。浏览器套件沿用无头、静音、单 worker 配置。
+下表提供复跑入口。已有测试未断言某项通过条件时，补充该场景的断言或实测记录。完整命令与诊断说明见[测试指南](testing.md)。浏览器套件沿用无头、静音、单 worker 配置。
 
 | 改动 | 优先运行 | 重点观察 |
 | --- | --- | --- |
@@ -235,12 +261,22 @@ npm test -- src/telegram/historyWindows.transport.test.ts src/telegram/tauriForu
 | C1 媒体恢复、下载与播放 | `npm test -- telegramStore.cachedMedia.test.ts telegramStore.retained.test.ts telegramStore.recovery.test.ts mediaFileRestorer.test.ts mediaState.transport.test.ts tauriTransport.test.ts tauriTransport.session.test.ts tauriTransport.recovery.test.ts fileDownloadQueue.test.ts mediaStream.test.ts videoPlayback.test.ts audioPlayback.test.ts mediaPlayback.test.ts mediaViewerWindowBridge.test.ts downloadManager.test.ts`，`npm run test:e2e -- accounts.e2e.ts recovery.e2e.ts media-restoration.e2e.ts media-cache-restart.e2e.ts media-files.e2e.ts media-playback.e2e.ts media-windows.e2e.ts audio-message.e2e.ts media-prefetch.e2e.ts focus.e2e.ts:348 profile-refresh.e2e.ts` | 检查切换和退出失败后重新查找、关停失败阻止新请求、重连保留在途结果、旧音频与视频释放、同文件重复完成与取消后重试。浏览器基线去掉最后两个参数 |
 | C1 文本、附件与表情发送 | `npm test -- telegramStore.sendRecovery.test.ts telegramStore.emojiSending.test.ts telegramStore.outboxController.test.ts telegramStore.recovery.test.ts telegramStore.test.ts telegramStore.retained.test.ts telegramStore.emoji.test.ts tauriTransport.sendRecovery.test.ts tauriTransport.test.ts tauriTransport.session.test.ts tauriTransport.mentions.test.ts attachmentStaging.test.ts tdRequestBroker.test.ts storageLifecycle.test.ts`，`npm run check`，`npm run test:e2e -- message-send.e2e.ts attachment-drafts.e2e.ts attachment-staging.e2e.ts attachment-drag-switch.e2e.ts` | 检查发送、附件分组确认、表情和离线发件箱是否绑定原账号与工作区。切换或退出时取消旧信号，已提交结果未知的条目保留人工核对状态，尚未提交的持久化写入可继续排空。附件暂存、手动保存和预览释放按同一会话核对 |
 | C1 机器人命令、内联结果与启动链接 | `npm test -- telegramStore.test.ts telegramStore.recovery.test.ts telegramStore.sendRecovery.test.ts conversationActivity.test.ts tauriTransport.test.ts botStartLinks.test.ts mockTransport.contract.test.ts tauriTransport.sendRecovery.test.ts composerInsertion.test.ts tauriTransport.session.test.ts`，`npm run test:e2e -- chat-management.e2e.ts keyboard.e2e.ts attachment-staging.e2e.ts composer.e2e.ts:895`，`npm run check` | 验证群命令补查取消、换连接与同账号同步恢复、分页后选择首页、旧续页迟到、发送中输入新草稿、退出失败后再次启动及登录前识别不支持的链接 |
-| D 消息与样式 | `npm run test:e2e -- message-actions.e2e.ts channel-discussion.e2e.ts focus.e2e.ts`，`npm run theme:check`，`npm run motion:check`，`npm run test:e2e:visual` | 检查不同主题、窗口尺寸、讨论组目标和焦点 |
-| D4 视口 | `npm run test:e2e -- history-reading-stability.e2e.ts history-scroll.e2e.ts conversation-navigation.e2e.ts`，`npm run test:e2e:performance`，`npm run test:performance:switch` | 比较锚点偏移、输入延迟和切换耗时。生产构建的[冷会话测试](../tests/e2e/session-switch-performance.e2e.ts)需额外设置 `NOTGRAM_SWITCH_COLD_TEST=1` |
+| C1 收尾 | `npm test -- src/store/telegramStore.recovery.test.ts src/store/telegramStore.sendRecovery.test.ts src/store/conversationHistory.test.ts src/store/mediaFileRestorer.test.ts src/telegram/localReadRecountQueue.test.ts src/telegram/tauriTransport.session.test.ts src/telegram/tauriTransport.recovery.test.ts src/telegram/tdUpdateStream.test.ts --silent` | 验证切号与退出失败、同步恢复、旧结果迟到、定时器与订阅释放。结合各分项记录核对责任表 |
+| C2 目标与键 | `npm test -- src/store/conversationHistory.test.ts src/store/telegramStore.forum.test.ts src/store/telegramStore.drafts.test.ts src/store/channelDiscussion.test.ts src/store/telegramStore.modules.test.ts src/store/telegramStore.recovery.test.ts --silent` | 比较改造前后的旧键样本、草稿与回复归属，覆盖账号或聊天不同但 ID 相同的情形 |
+| C3 列表、权限与快照 | `npm test -- telegramStore.pinnedChats.test.ts telegramStore.folders.test.ts messagePermissions.test.ts telegramStore.storageRecovery.test.ts telegramStore.recovery.test.ts` | 控制确认顺序、权限修订和写盘时机，核对最终顺序、失效结果及实际写入账号 |
+| C4 消息变更 | `npm test -- telegramStore.integrity.test.ts telegramStore.retention.test.ts telegramStore.retained.test.ts conversationHistory.test.ts sharedMediaIndex.test.ts messageFileState.test.ts` | 逐步重放恢复、更新、删除和旧页返回，比较每次提交后的状态与订阅记录 |
+| C5 读取与发送 | `npm test -- telegramStore.forumRead.test.ts localReadTransport.test.ts telegramStore.drafts.test.ts telegramStore.pendingSends.test.ts telegramStore.outboxController.test.ts telegramStore.sendRecovery.test.ts attachmentStaging.test.ts` | 统计远端刷新次数、实际提交次数，核对切号后旧确认、持久化与重试状态 |
+| D1 主窗编排 | `npm test -- notificationRouting.test.ts downloadManager.test.ts telegramStore.search.test.ts tauriTransport.session.test.ts`，`npm run test:e2e -- notification-window.e2e.ts media-files.e2e.ts search-profile.e2e.ts` | 比较重挂载前后的处理次数、导航目标和设置窗行为 |
+| D2 消息操作 | `npm run test:e2e -- message-actions.e2e.ts message-multiselect.e2e.ts channel-discussion.e2e.ts focus.e2e.ts` | 对照普通会话与讨论区的四项行为及操作后的焦点 |
+| D3 组件样式 | `npm run theme:check`，`npm run motion:check`，`npm run test:e2e:visual` | 留存违规样例检查结果。常规视觉套件之外，分别打开三个面板，对照 390 px 与 1280 px 截图 |
+| D4 视口 | `npm run test:e2e -- history-reading-stability.e2e.ts history-scroll.e2e.ts conversation-navigation.e2e.ts message-removal.e2e.ts`，`npm run test:e2e:performance`，`npm run test:performance:switch` | 生产构建测试进程设置 `NOTGRAM_SWITCH_COLD_TEST=1`，核实冷热用例都已执行。保留相册删除逐帧采样与性能结果 |
+| E1 原生边界 | `npm run check`，对照迁移前后的请求样例与[原生命令注册](../src-tauri/src/lib.rs) | 核对允许及拒绝结果、诊断读写和更新批次顺序 |
+| E2 Windows 长时间运行 | 按[原生冒烟](native-smoke.md)记录环境并核验运行目录，另附两轮采样和场景执行记录 | 固定采样间隔、计量单位和恢复判据，逐轮报告缺失及异常 |
+| E3 候选追溯 | [签名核验](../scripts/verify-windows-signatures.ps1)、[安装与升级验证](../scripts/test-release-lifecycle.ps1)及下列候选检查 | 按制品哈希关联实测记录。仅检查归档不算完成安装和升级 |
 | 跨层或原生变更 | `npm run check`，按影响执行[原生冒烟](native-smoke.md)中的 Clean 与 Existing 场景 | `check` 仅检查 E2E 类型。真实 TDLib、WebView2、文件与窗口行为需原生证据 |
 | 发布候选 | `npm run check:release`、`npm run test:e2e`，按发布流程补齐签名和生命周期验证 | 记录真实执行范围，不能用旧制品结果代替 |
 
-**完成一项任务时**，将对应的 `[ ]` 改为 `[x]`，在下表追加实际记录。按职责提交可单独验证的变更。大体积日志与测试产物放在仓库已有的忽略目录，记录中不写入账号标识、消息内容或凭据。
+**交接记录**　逐项记录基线或实现提交、验证命令所在行、结果和未验范围。历史记录中的下一步仅反映当时安排，当前任务以文首状态为准。按职责提交可单独验证的变更。大体积日志与测试产物放在仓库已有的忽略目录，记录中不写入账号标识、消息内容或凭据。
 
 | 任务 | 验证基线或实现提交 | 已验证结果 | 未验证范围与下一步 |
 | --- | --- | --- | --- |
@@ -257,18 +293,20 @@ npm test -- src/telegram/historyWindows.transport.test.ts src/telegram/tauriForu
 | C1 账号切换、原生连接和群管理 | `ea17ef5` → `a0c5ffe`、`b39fdd3`、`4e06bab`，测试修正 `dafa4ae` | 相关单测从 11 个文件 433 项增至 12 个文件 457 项。C 组 Mock E2E 前后均 59 项通过，加入群管理后 61/61 通过。`npm run check` 通过，脚本 6 项、前端 2,066 项、Rust 194 项通过 | 原生恢复测试仍忽略 1 项，保留大分块和链接器提示。原生桥接使用模拟 IPC，未跑全量 E2E、真实账号、WebView2 及升级验收。下一步继续 C1 |
 | C1 聊天创建 | `fb06871` → `b29307b`、`6af8b1f` | 复现旧请求清除新等待状态、已读时重新发布旧聊天及连接替换后继续创建的问题。上表 8 个文件 403 项通过，Mock E2E 前后均 32/32 通过。`npm run check` 通过，脚本 6 项、前端 2,087 项、Rust 195 项通过 | 原生恢复测试仍忽略 1 项，保留大分块和链接器提示。原生头像选择只验证模拟请求与 Rust 发送检查，未跑真实账号、系统选择框、WebView2、升级和全量 E2E。下一步继续 C1 黑名单 |
 | C1 黑名单 | `77d68d6` → `4f17d2f`、`6c96bcd`、`f7cf5d2` | 复现旧查询覆盖错误、提前结束加载、跨连接查询与用户缓存污染，以及 Mock 共用名单和快照。上表 6 个文件从 231 项增至 253 项，全数通过。Mock E2E 前后均 26/26 通过，另跑 `settings.e2e.ts:435` 通过。`npm run check` 通过，脚本 6 项、前端 2,109 项、Rust 195 项通过 | 原生恢复测试仍忽略 1 项，保留大分块和链接器提示。原生桥接使用模拟 IPC，未跑真实账号、WebView2、升级和全量 E2E。下一步继续 C1 设备会话与隐私规则 |
-| C1 设备会话与隐私规则 | `47bb234` | 控制器增加账号、连接和操作代际校验，安全设置在切换、重连、重开和终止刷新时拒绝迟到结果。`telegramStore.session.test.ts` 与 `telegramStore.recovery.test.ts` 共 56 项通过，`npm run build` 通过，`settings.e2e.ts:435` 通过 | 未跑全量 E2E、真实账号、WebView2、升级和原生冒烟验收。下一步核对其余业务动作的账号归属 |
+| C1 设备会话与隐私规则 | `47bb234` | 控制器增加账号、连接和操作代际校验，安全设置在切换、重连、重开和终止刷新时拒绝迟到结果。`telegramStore.session.test.ts` 与 `telegramStore.recovery.test.ts` 共 56 项通过，`npm run build` 通过，`settings.e2e.ts:435` 通过 | 未跑全量 E2E、真实账号、WebView2、升级和原生冒烟验收。 |
 | C1 消息置顶 | `47bb234` → `6ab6fef`、`6f64108`、`6141665`、`8c24c83`，测试修正 `a6781d2` | 上表 9 个文件 439 项通过。置顶分页改用公开接口，私有字段转换从 121 处降至 120 处。`npm run check` 通过，脚本 6 项、前端 2,138 项、Rust 195 项通过，原生恢复测试仍忽略 1 项。Mock E2E 基线 42/47，最终 44/48，3 项置顶用例均通过 | 4 项基线失败见下文。原生请求使用模拟 IPC，未跑全量 E2E、真实账号、WebView2 和升级验收。下一步核对表情回应与投票 |
 | C1 表情回应与投票 | `1dc3d15` → `dead24d`、`a0573c3`、`8edc80f`，测试修正 `3334eec` | 上表 8 个文件由 453 项增至 472 项，全部通过。原生传输的 3 项测试迁至公开接口，私有字段转换由 120 处降至 117 处。Mock E2E 从 27/28 到 28/28，最终复跑全过。`npm run check` 通过，脚本 6 项、前端 2,157 项、Rust 195 项通过 | 原生恢复仍忽略 1 项，保留大分块和链接器提示。使用模拟 IPC，未跑全量 E2E、真实账号、WebView2 和升级验收。下一步核对原始消息读取与机器人按钮回调 |
 | C1 原始消息与机器人按钮 | `f50f68d` → `ebe367d`、`74cb86e`、`f75e3ca`、`2c4403d` | 上表 9 个文件从 442 项增至 460 项，全数通过。Mock E2E 从 27/27 增至 32/32。`npm run check` 通过，脚本 6 项、前端 2,175 项、Rust 195 项通过 | 原生恢复仍忽略 1 项，保留大分块和链接器提示。使用模拟 IPC，未跑全量 E2E、真实账号、WebView2 和升级验收。下一步核对消息编辑与删除 |
 | C1 消息编辑与删除 | `5b7eea1` → `344bf2b`、`f99ea95` | 16 个文件 591 项单测通过。两项传输测试迁至公开接口，私有字段转换由 117 处降至 115 处。`npm run check` 通过，脚本 6 项、前端 2,202 项、Rust 195 项通过。Mock E2E 基线与最终复跑均为 55/55，扩大回归首轮 67/70，失败项复跑 2/3 通过。 | 原生恢复仍忽略 1 项，保留大分块和链接器提示。原生桥接使用模拟 IPC，未跑全量 E2E、真实账号、WebView2 和升级验收。下一步继续 C1 消息重试 |
-| C1 消息重试 | `6137c36` | 新增重试归属单测 4 项，覆盖跨聊天同 ID、发件箱保存失败回滚、发送中条目防重复排队，以及账号切换后 TDLib 重试迟到的成功和错误。`npm run check` 通过，脚本 6 项、前端 2,206 项、Rust 195 项通过。 | 未跑全量 E2E、真实账号、WebView2 和升级验收。下一步核对 C1 其余业务动作 |
+| C1 消息重试 | `6137c36` | 新增重试归属单测 4 项，覆盖跨聊天同 ID、发件箱保存失败回滚、发送中条目防重复排队，以及账号切换后 TDLib 重试迟到的成功和错误。`npm run check` 通过，脚本 6 项、前端 2,206 项、Rust 195 项通过。 | 未跑全量 E2E、真实账号、WebView2 和升级验收。 |
 | C1 历史分页清理 | `158eaae` | `ConversationHistory` 在 `clear`、`discard` 和 `invalidate` 时收束未完成的空首屏等待，并按聊天清理同步重试。新增 2 项历史生命周期测试和 1 项重试队列测试。定向回归 52 项通过，相关 Store/Transport 回归 355 项通过，`npm run build` 通过。 | 未跑全量 E2E、真实账号、WebView2 和升级验收。下一步继续核对 C1 读取、媒体与发送清理交接 |
 | C1 本地已读计数清理 | `b15165e` → `1b06c18` | 新增 12 项测试。定向单测由 237 项增至 249 项，全部通过。Mock E2E 改动前后均为 30/30。`npm run check` 通过，脚本 6 项、前端 2,221 项、Rust 195 项通过 | 原生恢复测试仍按配置忽略 1 项，保留大分块及链接器提示。未跑全量 E2E、真实账号、WebView2 和升级验收。下一步核对主 Store 的已读请求与提醒确认 |
 | C1 主 Store 已读与提醒 | `1fffe21` → `03a0a23`、`d17c21e`，测试修正 `a0e6e58` | 新增 16 项 Store 和 3 项原生传输模拟测试。9 个文件从 368 项增至 384 项，桥接与会话组 85 项通过。Mock E2E 基线 36/37，修正后两轮均为 37/37。最终 `npm run check` 通过，脚本 6 项、前端 2,240 项、Rust 195 项通过 | 原生恢复仍按配置忽略 1 项，保留大分块与链接器提示。未跑全量 E2E、真实账号、WebView2 和升级验收。下一步核对 C1 媒体清理 |
 | C1 媒体恢复、下载与播放 | `c0ca9de` → `5cf84f2`、`82d88d8`，测试修正 `3082a1b` | 15 个文件的定向测试从 429 项增至 449 项，全部通过。新增音频迟到注册与工作区清理用例。Mock E2E 基线 86/92，修正并扩大范围后 101/101。最终 `npm run check` 通过，脚本 6 项、前端 2,260 项、Rust 195 项通过 | 1 项原生恢复测试需要指定版本的 TDLib 与本机 API 配置，按配置忽略。保留大分块与链接器提示。未跑全量 E2E、真实账号、WebView2 和升级验收。下一步核对发送清理 |
-| C1 文本、附件与表情发送 | `b801674` | 发送及发件箱定向测试从 595 项增至 632 项，全部通过。新增旧会话信号、附件暂存账号、原生上传客户端和待发队列生命周期测试。发送与附件浏览器套件 39/39 通过。npm run check 通过，脚本 6 项、前端 2,279 项、Rust 195 项通过 | 保留既有大分块、链接器提示和 1 项按配置忽略的原生恢复测试。宽范围浏览器清单包含与本轮无关的贴纸和恢复用例，曾受环境噪声影响，最终采用直接发送与附件套件作为验收。未跑真实账号、WebView2 和升级验收。下一步核对其余业务动作 |
-| C1 机器人命令、内联结果与启动链接 | `87d3464`、`d2e4d74`、`e0e7369` | 定向单测从 549 项增至 570 项，全部通过。传输测试对 `TestableTransport` 的强制转换从 115 处降至 110 处。定向浏览器回归 38/38 通过。`npm run check` 通过，脚本 6 项、前端 2,300 项、Rust 195 项通过 | 仍有大分块和 Windows 链接器提示，1 项原生恢复测试按配置忽略。未跑全量 E2E、真实账号、WebView2 或升级验收。下一步检查转发 |
+| C1 文本、附件与表情发送 | `b801674` | 发送及发件箱定向测试从 595 项增至 632 项，全部通过。新增旧会话信号、附件暂存账号、原生上传客户端和待发队列生命周期测试。发送与附件浏览器套件 39/39 通过。npm run check 通过，脚本 6 项、前端 2,279 项、Rust 195 项通过 | 保留既有大分块、链接器提示和 1 项按配置忽略的原生恢复测试。宽范围浏览器清单包含与本轮无关的贴纸和恢复用例，曾受环境噪声影响，最终采用直接发送与附件套件作为验收。未跑真实账号、WebView2 和升级验收。 |
+| C1 机器人命令、内联结果与启动链接 | `87d3464`、`d2e4d74`、`e0e7369` | 定向单测从 549 项增至 570 项，全部通过。传输测试对 `TestableTransport` 的强制转换从 115 处降至 110 处。定向浏览器回归 38/38 通过。`npm run check` 通过，脚本 6 项、前端 2,300 项、Rust 195 项通过 | 仍有大分块和 Windows 链接器提示，1 项原生恢复测试按配置忽略。未跑全量 E2E、真实账号、WebView2 或升级验收。转发中断已单列 |
+| C1 收尾 | `a685aca` | 对照最初计划 `8d0c5eb` 核查 17 个子项和 32 条资源记录。复核 Store 切号、退出和同步恢复与 Transport 重置的差异。上表 C1 收尾 8 个文件 295 项通过，另跑 `npm test`，190 个文件 2,300 项通过。C1 已验收 | 本轮未重跑浏览器、Rust 或实机检查。相册删除位移待 D4 按原有 1 px 上限复核，快照调度归 C3，发送确认归 C5 |
+| C2 目标与键基线 | `a685aca` | 上表 C2 的 6 个文件 234 项通过。确认普通聊天和话题键由 `historyScopeKey`、`topicKey` 和会话组件分别构造，讨论草稿以频道与帖子为键 | 仅完成改造前基线。下一步统一三类目标的构造与解析，按 C2 条件复验 |
 
 C1 机器人回归基线中，论坛回应跳转单独运行 3 次均失败。模拟群的两条未读提及优先于回应，管理弹窗还会独立重读话题。`52d5322` 只调整测试数据，预载回应目标、隔离未读提及并让两处话题列表读取同一份数据。保留原断言，单独复跑 3 次均通过。
 
