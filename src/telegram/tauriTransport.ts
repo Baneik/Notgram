@@ -1290,17 +1290,40 @@ export class TauriTelegramTransport implements TelegramTransport {
     await this.request({ "@type": "processChatJoinRequests", chat_id: numericId(chatId), invite_link: inviteLink ?? "", approve });
   }
 
-  private async resolveBotUser(botUsername: string): Promise<{ userId: string; username: string }> {
+  private botLookup(signal?: AbortSignal) {
+    const generation = this.sessionGeneration;
+    const assertCurrent = () => {
+      signal?.throwIfAborted();
+      this.assertSessionGeneration(generation);
+    };
+    assertCurrent();
+    return {
+      assertCurrent,
+      request: (query: TdObject) => {
+        assertCurrent();
+        return this.request(query);
+      },
+      loadUser: (id: string) => {
+        assertCurrent();
+        return this.profileService.loadUser(id, signal);
+      },
+    };
+  }
+
+  private async resolveBotUser(botUsername: string, lookup: ReturnType<TauriTelegramTransport["botLookup"]>) {
     const username = botUsername.replace(/^@/, "").trim();
     if (!username || !/^[A-Za-z0-9_]{5,32}$/.test(username)) throw new Error(translate("机器人用户名无效"));
-    const result = await this.request({ "@type": "searchPublicChats", query: username, limit: 10 });
+    const result = await lookup.request({ "@type": "searchPublicChats", query: username, limit: 10 });
+    lookup.assertCurrent();
     const chatIds = Array.isArray(result.chat_ids) ? result.chat_ids.map(tdId).filter(Boolean) : [];
     for (const chatId of chatIds) {
-      const chat = this.rawChats.get(chatId) ?? await this.request({ "@type": "getChat", chat_id: numericId(chatId) });
+      const chat = this.rawChats.get(chatId) ?? await lookup.request({ "@type": "getChat", chat_id: numericId(chatId) });
+      lookup.assertCurrent();
       const type = asTdObject(chat.type);
       const userId = tdId(type?.user_id);
       if (type?.["@type"] !== "chatTypePrivate" || !userId) continue;
-      const user = await this.loadUser(userId).catch(() => undefined);
+      const user = await lookup.loadUser(userId).catch(() => undefined);
+      lookup.assertCurrent();
       const rawUsernames = asTdObject(this.rawUsers.get(userId)?.usernames);
       const usernames = [
         rawUsernames?.editable_username,
@@ -1318,7 +1341,9 @@ export class TauriTelegramTransport implements TelegramTransport {
     chatId: string,
     query = "",
     botUsername?: string,
+    signal?: AbortSignal,
   ): Promise<BotCommandSuggestion[]> {
+    const lookup = this.botLookup(signal);
     let commandGroups: TdObject[] = [];
     let canDiscoverGroupBots = false;
     if (botUsername) {
@@ -1331,7 +1356,8 @@ export class TauriTelegramTransport implements TelegramTransport {
       if (type?.["@type"] === "chatTypePrivate") {
         const peerId = tdId(type.user_id);
         if (peerId) {
-          const peer = await this.loadUser(peerId).catch(() => undefined);
+          const peer = await lookup.loadUser(peerId).catch(() => undefined);
+          lookup.assertCurrent();
           const rawUsernames = asTdObject(this.rawUsers.get(peerId)?.usernames);
           const peerUsernames = [
             rawUsernames?.editable_username,
@@ -1349,12 +1375,12 @@ export class TauriTelegramTransport implements TelegramTransport {
           }
         }
       }
-      if (!bot) bot = await this.resolveBotUser(botUsername);
-      const full = await this.request({ "@type": "getUserFullInfo", user_id: numericId(bot.userId) });
+      if (!bot) bot = await this.resolveBotUser(botUsername, lookup);
+      const full = await lookup.request({ "@type": "getUserFullInfo", user_id: numericId(bot.userId) });
       const botInfo = asTdObject(full.bot_info);
       commandGroups = [{ bot_user_id: bot.userId, commands: botInfo?.commands }];
     } else {
-      const chat = this.rawChats.get(chatId) ?? await this.request({
+      const chat = this.rawChats.get(chatId) ?? await lookup.request({
         "@type": "getChat",
         chat_id: numericId(chatId),
       });
@@ -1362,7 +1388,7 @@ export class TauriTelegramTransport implements TelegramTransport {
       if (type?.["@type"] === "chatTypePrivate") {
         const userId = tdId(type.user_id);
         if (userId) {
-          const full = await this.request({ "@type": "getUserFullInfo", user_id: numericId(userId) });
+          const full = await lookup.request({ "@type": "getUserFullInfo", user_id: numericId(userId) });
           commandGroups = [{ bot_user_id: userId, commands: asTdObject(full.bot_info)?.commands }];
         }
       } else if (type?.["@type"] === "chatTypeBasicGroup") {
@@ -1370,7 +1396,7 @@ export class TauriTelegramTransport implements TelegramTransport {
         const groupId = tdId(type.basic_group_id);
         if (groupId) {
           try {
-            const full = await this.request({ "@type": "getBasicGroupFullInfo", basic_group_id: numericId(groupId) });
+            const full = await lookup.request({ "@type": "getBasicGroupFullInfo", basic_group_id: numericId(groupId) });
             commandGroups = asTdObjects(full.bot_commands);
           } catch {
             // Bot commands can still be discovered from bot members when full
@@ -1382,7 +1408,7 @@ export class TauriTelegramTransport implements TelegramTransport {
         const groupId = tdId(type.supergroup_id);
         if (groupId) {
           try {
-            const full = await this.request({ "@type": "getSupergroupFullInfo", supergroup_id: numericId(groupId) });
+            const full = await lookup.request({ "@type": "getSupergroupFullInfo", supergroup_id: numericId(groupId) });
             commandGroups = asTdObjects(full.bot_commands);
           } catch {
             // Bot commands can still be discovered from bot members when full
@@ -1391,15 +1417,18 @@ export class TauriTelegramTransport implements TelegramTransport {
         }
       }
     }
+    // Optional metadata failures allow fallback, but cancellation must never start another lookup.
+    lookup.assertCurrent();
     const needsGroupBotDiscovery = canDiscoverGroupBots && (
       commandGroups.length === 0 ||
       commandGroups.some((group) => asTdObjects(group.commands).length === 0)
     );
     if (needsGroupBotDiscovery) {
       let discoveryTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
+      let stopDiscovery: (() => void) | undefined;
       try {
         const members = await Promise.race([
-          this.request({
+          lookup.request({
             "@type": "searchChatMembers",
             chat_id: numericId(chatId),
             query: "",
@@ -1407,10 +1436,9 @@ export class TauriTelegramTransport implements TelegramTransport {
             filter: { "@type": "chatMembersFilterBots" },
           }),
           new Promise<TdObject | undefined>((resolve) => {
-            discoveryTimer = globalThis.setTimeout(
-              () => resolve(undefined),
-              GROUP_BOT_DISCOVERY_TIMEOUT_MS,
-            );
+            stopDiscovery = () => resolve(undefined);
+            signal?.addEventListener("abort", stopDiscovery, { once: true });
+            discoveryTimer = globalThis.setTimeout(stopDiscovery, GROUP_BOT_DISCOVERY_TIMEOUT_MS);
           }),
         ]);
         if (members) {
@@ -1427,7 +1455,7 @@ export class TauriTelegramTransport implements TelegramTransport {
             botUserId,
           ): Promise<TdObject | undefined> => {
             try {
-              const full = await this.request({
+              const full = await lookup.request({
                 "@type": "getUserFullInfo",
                 user_id: numericId(botUserId),
               });
@@ -1446,8 +1474,10 @@ export class TauriTelegramTransport implements TelegramTransport {
         // commands already returned in *GroupFullInfo instead of dropping all
         // suggestions because the optional discovery request failed.
       } finally {
+        if (stopDiscovery) signal?.removeEventListener("abort", stopDiscovery);
         if (discoveryTimer) globalThis.clearTimeout(discoveryTimer);
       }
+      lookup.assertCurrent();
     }
     const normalized = query.replace(/^\//, "").toLocaleLowerCase();
     const suggestions = await Promise.all(commandGroups.map(async (group) => {
@@ -1457,7 +1487,7 @@ export class TauriTelegramTransport implements TelegramTransport {
       if (commands.length === 0) return [];
       let username = "";
       try {
-        username = (await this.loadUser(botUserId))?.username ?? "";
+        username = (await lookup.loadUser(botUserId))?.username ?? "";
       } catch {
         // Commands remain useful even if a deleted/inaccessible bot profile can't be loaded.
       }
@@ -1472,6 +1502,7 @@ export class TauriTelegramTransport implements TelegramTransport {
           : [];
       });
     }));
+    lookup.assertCurrent();
     return [...new Map(suggestions.flat().map((suggestion) => [
       `${suggestion.botUserId}:${suggestion.command.toLocaleLowerCase()}`,
       suggestion,
@@ -1498,9 +1529,11 @@ export class TauriTelegramTransport implements TelegramTransport {
     };
   }
 
-  async getInlineQueryResults(chatId: string, botUsername: string, query: string, offset = ""): Promise<InlineQueryResultPage> {
-    const bot = await this.resolveBotUser(botUsername);
-    const result = await this.request({ "@type": "getInlineQueryResults", bot_user_id: numericId(bot.userId), chat_id: numericId(chatId), user_location: null, query: query.slice(0, 256), offset: offset.slice(0, 64) });
+  async getInlineQueryResults(chatId: string, botUsername: string, query: string, offset = "", signal?: AbortSignal): Promise<InlineQueryResultPage> {
+    const lookup = this.botLookup(signal);
+    const bot = await this.resolveBotUser(botUsername, lookup);
+    const result = await lookup.request({ "@type": "getInlineQueryResults", bot_user_id: numericId(bot.userId), chat_id: numericId(chatId), user_location: null, query: query.slice(0, 256), offset: offset.slice(0, 64) });
+    lookup.assertCurrent();
     const mapped = asTdObjects(result.results).flatMap((raw): InlineQueryResult[] => {
       const id = typeof raw.id === "string" ? raw.id : "";
       if (!id) return [];
@@ -1511,16 +1544,20 @@ export class TauriTelegramTransport implements TelegramTransport {
       return [{ id, kind, title: typeof raw.title === "string" ? raw.title : translate("Inline 结果"), description: typeof raw.description === "string" ? raw.description : undefined, messageText, fileName: typeof raw.title === "string" ? raw.title : undefined }];
     });
     const nextOffset = typeof result.next_offset === "string" && result.next_offset ? result.next_offset : undefined;
-    return { queryId: String(result.inline_query_id ?? ""), results: mapped, nextOffset, hasMore: Boolean(nextOffset) };
+    return { botUserId: bot.userId, queryId: String(result.inline_query_id ?? ""), results: mapped, nextOffset, hasMore: Boolean(nextOffset) };
   }
 
   async sendInlineQueryResultMessage(chatId: string, botUserId: string, queryId: string, resultId: string, replyToMessageId?: string, topicId?: string): Promise<void> {
     void botUserId;
+    const generation = this.sessionGeneration;
     await this.request({ "@type": "sendInlineQueryResultMessage", chat_id: numericId(chatId), topic_id: forumTopicObject(topicId), reply_to: replyToMessageId ? { "@type": "inputMessageReplyToMessage", message_id: numericId(replyToMessageId), quote: null, checklist_task_id: 0 } : null, options: { "@type": "messageSendOptions", disable_notification: false, from_background: false, protect_content: false, update_order_of_installed_sticker_sets: false, scheduling_state: null, paid_message_star_count: 0 }, query_id: numericId(queryId), result_id: resultId, hide_via_bot: false });
+    this.assertSessionGeneration(generation);
   }
 
   async sendBotStartMessage(chatId: string, botUserId: string, parameter = ""): Promise<void> {
+    const generation = this.sessionGeneration;
     await this.request({ "@type": "sendBotStartMessage", bot_user_id: numericId(botUserId), chat_id: numericId(chatId), parameter });
+    this.assertSessionGeneration(generation);
   }
 
   async getBlockedSenders(): Promise<BlockedSender[]> {

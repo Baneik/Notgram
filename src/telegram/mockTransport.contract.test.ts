@@ -37,6 +37,39 @@ describe("Mock transport fixture contracts", () => {
   });
 
   describe("bot commands and inline queries", () => {
+    it("keeps each result with its original chat and page, including after a sync reset", async () => {
+      const transport = new MockTelegramTransport();
+      const send = vi.spyOn(transport, "sendMessage");
+      const first = await transport.getInlineQueryResults("chat-product", "notgram_bot", "release");
+      const next = await transport.getInlineQueryResults("chat-product", "notgram_bot", "release", first.nextOffset);
+      expect(next.queryId).not.toBe(first.queryId);
+      const choose = (chatId: string, queryId: string) =>
+        transport.sendInlineQueryResultMessage(chatId, "bot:notgram_bot", queryId, first.results[0].id);
+      await expect(choose("chat-mia", first.queryId)).rejects.toThrow("已过期");
+      await expect(choose("chat-product", next.queryId)).rejects.toThrow("已过期");
+      transport.resetSyncState();
+      await choose("chat-product", first.queryId);
+      expect(send).toHaveBeenCalledOnce();
+      expect(send).toHaveBeenCalledWith(expect.objectContaining({ text: "@notgram_bot: release" }));
+    });
+
+    it.each(["connect", "disconnect", "select", "logout", "abort"])(
+      "rejects a result from a retired bot query after %s", async action => {
+        const transport = new MockTelegramTransport();
+        const scope = new AbortController();
+        const page = await transport.getInlineQueryResults("chat-product", "notgram_bot", "old", "", scope.signal);
+        if (action === "connect") await transport.connect(vi.fn());
+        if (action === "disconnect") await transport.disconnect();
+        if (action === "select") await transport.selectAccount("secondary");
+        if (action === "logout") await transport.logOut();
+        if (action === "abort") scope.abort();
+        const send = vi.spyOn(transport, "sendMessage");
+        await expect(transport.sendInlineQueryResultMessage("chat-product", "bot:notgram_bot", page.queryId, page.results[0].id))
+          .rejects.toThrow("已过期");
+        expect(send).not.toHaveBeenCalled();
+      },
+    );
+
     it("provides command hints, paginates inline results, and sends the chosen result", async () => {
       const transport = new MockTelegramTransport();
       const internal = transport as unknown as { snapshot: { messages: Array<{ content: { kind: string; text?: string } }> } };

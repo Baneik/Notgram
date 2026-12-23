@@ -522,7 +522,7 @@ describe("TauriTelegramTransport startup", () => {
     await transport.sendInlineQueryResultMessage("72", commands[0].botUserId, page.queryId, page.results[0].id, undefined, "12");
     await transport.sendBotStartMessage("72", commands[0].botUserId, "demo");
     expect(commands[0]).toMatchObject({ botUserId: "901", command: "start" });
-    expect(page).toMatchObject({ queryId: "1234", hasMore: true, results: [{ messageText: "结果正文" }] });
+    expect(page).toMatchObject({ botUserId: "901", queryId: "1234", hasMore: true, results: [{ messageText: "结果正文" }] });
     expect(requests.find((request) => request["@type"] === "sendInlineQueryResultMessage")?.topic_id).toEqual({
       "@type": "messageTopicForum",
       forum_topic_id: 12,
@@ -530,16 +530,23 @@ describe("TauriTelegramTransport startup", () => {
     expect(requests.map((request) => request["@type"])).toEqual(["searchPublicChats", "getChat", "getUser", "getUserFullInfo", "searchPublicChats", "getChat", "getInlineQueryResults", "sendInlineQueryResultMessage", "sendBotStartMessage"]);
   });
 
-  it("loads private bot commands from the chat peer without public chat search", async () => {
-    const transport = new TauriTelegramTransport();
-    const internal = transport as unknown as TestableTransport & { rawChats: Map<string, TdObject> };
-    const requests: TdObject[] = [];
-    internal.rawChats.set("72", {
-      "@type": "chat",
-      id: 72,
-      type: { "@type": "chatTypePrivate", user_id: 901 },
+  const botCommandTransport = async (type: TdObject, respond: (request: TdObject) => Promise<TdObject>) => {
+    const broker = new TdRequestBroker();
+    const transport = new TauriTelegramTransport(undefined, broker);
+    const request = vi.spyOn(broker, "request").mockResolvedValueOnce({
+      "@type": "chat", id: 72, title: "Bot chat", type, positions: [],
     });
-    internal.request = async (request) => {
+    if (type["@type"] === "chatTypeSupergroup") {
+      request.mockResolvedValueOnce({ "@type": "supergroup", id: 91 });
+    }
+    await transport.refreshChatMembership("72");
+    request.mockImplementation(respond);
+    return transport;
+  };
+
+  it("loads private bot commands from the chat peer without public chat search", async () => {
+    const requests: TdObject[] = [];
+    const transport = await botCommandTransport({ "@type": "chatTypePrivate", user_id: 901 }, async request => {
       requests.push(request);
       if (request["@type"] === "getUser") {
         return {
@@ -560,7 +567,7 @@ describe("TauriTelegramTransport startup", () => {
         };
       }
       return { "@type": "ok" };
-    };
+    });
 
     await expect(transport.getBotCommandSuggestions("72", "he", "private_bot")).resolves.toEqual([
       { botUserId: "901", botUsername: "private_bot", command: "help", description: "Help" },
@@ -569,15 +576,8 @@ describe("TauriTelegramTransport startup", () => {
   });
 
   it("keeps known group bot commands when optional member discovery fails", async () => {
-    const transport = new TauriTelegramTransport();
-    const internal = transport as unknown as TestableTransport & { rawChats: Map<string, TdObject> };
     const requests: TdObject[] = [];
-    internal.rawChats.set("72", {
-      "@type": "chat",
-      id: 72,
-      type: { "@type": "chatTypeSupergroup", supergroup_id: 91, is_channel: false },
-    });
-    internal.request = async (request) => {
+    const transport = await botCommandTransport({ "@type": "chatTypeSupergroup", supergroup_id: 91, is_channel: false }, async request => {
       requests.push(request);
       if (request["@type"] === "getSupergroupFullInfo") {
         return {
@@ -602,7 +602,7 @@ describe("TauriTelegramTransport startup", () => {
         };
       }
       return { "@type": "ok" };
-    };
+    });
 
     await expect(transport.getBotCommandSuggestions("72", "he")).resolves.toEqual([
       { botUserId: "901", botUsername: "group_bot", command: "help", description: "Help" },
@@ -613,14 +613,7 @@ describe("TauriTelegramTransport startup", () => {
   it("does not wait for a stalled optional group member discovery", async () => {
     vi.useFakeTimers();
     try {
-      const transport = new TauriTelegramTransport();
-      const internal = transport as unknown as TestableTransport & { rawChats: Map<string, TdObject> };
-      internal.rawChats.set("72", {
-        "@type": "chat",
-        id: 72,
-        type: { "@type": "chatTypeSupergroup", supergroup_id: 91, is_channel: false },
-      });
-      internal.request = async (request) => {
+      const transport = await botCommandTransport({ "@type": "chatTypeSupergroup", supergroup_id: 91, is_channel: false }, async request => {
         if (request["@type"] === "getSupergroupFullInfo") {
           return {
             "@type": "supergroupFullInfo",
@@ -644,7 +637,7 @@ describe("TauriTelegramTransport startup", () => {
           };
         }
         return { "@type": "ok" };
-      };
+      });
 
       const suggestions = transport.getBotCommandSuggestions("72", "he");
       await vi.advanceTimersByTimeAsync(1_500);
@@ -657,15 +650,8 @@ describe("TauriTelegramTransport startup", () => {
   });
 
   it("does not scan group members when full info already has every command list", async () => {
-    const transport = new TauriTelegramTransport();
-    const internal = transport as unknown as TestableTransport & { rawChats: Map<string, TdObject> };
     const requests: TdObject[] = [];
-    internal.rawChats.set("72", {
-      "@type": "chat",
-      id: 72,
-      type: { "@type": "chatTypeSupergroup", supergroup_id: 91, is_channel: false },
-    });
-    internal.request = async (request) => {
+    const transport = await botCommandTransport({ "@type": "chatTypeSupergroup", supergroup_id: 91, is_channel: false }, async request => {
       requests.push(request);
       if (request["@type"] === "getSupergroupFullInfo") {
         return {
@@ -686,7 +672,7 @@ describe("TauriTelegramTransport startup", () => {
         };
       }
       throw new Error(`Unexpected request: ${String(request["@type"])}`);
-    };
+    });
 
     await expect(transport.getBotCommandSuggestions("72", "he")).resolves.toEqual([
       { botUserId: "901", botUsername: "group_bot", command: "help", description: "Help" },
@@ -695,18 +681,8 @@ describe("TauriTelegramTransport startup", () => {
   });
 
   it("discovers group bots when scoped command metadata is empty", async () => {
-    const transport = new TauriTelegramTransport();
-    const internal = transport as unknown as {
-      request: (request: TdObject) => Promise<TdObject>;
-      rawChats: Map<string, TdObject>;
-    };
     const requests: TdObject[] = [];
-    internal.rawChats.set("72", {
-      "@type": "chat",
-      id: 72,
-      type: { "@type": "chatTypeSupergroup", supergroup_id: 91, is_channel: false },
-    });
-    internal.request = async (request) => {
+    const transport = await botCommandTransport({ "@type": "chatTypeSupergroup", supergroup_id: 91, is_channel: false }, async request => {
       requests.push(request);
       if (request["@type"] === "getSupergroupFullInfo") {
         return { "@type": "supergroupFullInfo", bot_commands: [] };
@@ -741,7 +717,7 @@ describe("TauriTelegramTransport startup", () => {
         };
       }
       return { "@type": "ok" };
-    };
+    });
 
     await expect(transport.getBotCommandSuggestions("72", "he")).resolves.toEqual([
       {
@@ -761,15 +737,8 @@ describe("TauriTelegramTransport startup", () => {
   });
 
   it("fills commands for bots omitted from otherwise partial group metadata", async () => {
-    const transport = new TauriTelegramTransport();
-    const internal = transport as unknown as TestableTransport & { rawChats: Map<string, TdObject> };
     const requests: TdObject[] = [];
-    internal.rawChats.set("72", {
-      "@type": "chat",
-      id: 72,
-      type: { "@type": "chatTypeSupergroup", supergroup_id: 91, is_channel: false },
-    });
-    internal.request = async (request) => {
+    const transport = await botCommandTransport({ "@type": "chatTypeSupergroup", supergroup_id: 91, is_channel: false }, async request => {
       requests.push(request);
       if (request["@type"] === "getSupergroupFullInfo") {
         return {
@@ -810,7 +779,7 @@ describe("TauriTelegramTransport startup", () => {
         };
       }
       return { "@type": "ok" };
-    };
+    });
 
     await expect(transport.getBotCommandSuggestions("72", "")).resolves.toMatchObject([
       { botUserId: "901", command: "help" },

@@ -336,11 +336,13 @@ export class TauriProfileService {
       .sort((left, right) => left.displayName.localeCompare(right.displayName, currentLanguage()));
   }
 
-  async loadUser(userId: string): Promise<User | undefined> {
+  async loadUser(userId: string, signal?: AbortSignal): Promise<User | undefined> {
+    signal?.throwIfAborted();
     let raw = this.context.rawUsers.get(userId);
     if (!raw) {
       const generation = this.context.sessionGeneration();
       raw = await this.context.request({ "@type": "getUser", user_id: numericId(userId) });
+      signal?.throwIfAborted();
       if (generation !== this.context.sessionGeneration()) throw new TdSessionSupersededError();
       this.context.upsertUser(raw);
     }

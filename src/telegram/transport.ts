@@ -147,9 +147,9 @@ export interface TelegramTransport {
   getChatJoinRequests(input: GetChatJoinRequestsInput): Promise<ChatJoinRequestPage>;
   processChatJoinRequest(chatId: string, userId: string, approve: boolean): Promise<void>;
   processChatJoinRequests(chatId: string, inviteLink: string | undefined, approve: boolean): Promise<void>;
-  getBotCommandSuggestions(chatId: string, query?: string, botUsername?: string): Promise<BotCommandSuggestion[]>;
+  getBotCommandSuggestions(chatId: string, query?: string, botUsername?: string, signal?: AbortSignal): Promise<BotCommandSuggestion[]>;
   getCallbackQueryAnswer(chatId: string, messageId: string, data: string): Promise<CallbackQueryAnswer>;
-  getInlineQueryResults(chatId: string, botUsername: string, query: string, offset?: string): Promise<InlineQueryResultPage>;
+  getInlineQueryResults(chatId: string, botUsername: string, query: string, offset?: string, signal?: AbortSignal): Promise<InlineQueryResultPage>;
   sendInlineQueryResultMessage(chatId: string, botUserId: string, queryId: string, resultId: string, replyToMessageId?: string, topicId?: string): Promise<void>;
   sendBotStartMessage(chatId: string, botUserId: string, parameter?: string): Promise<void>;
   getBlockedSenders(): Promise<BlockedSender[]>;

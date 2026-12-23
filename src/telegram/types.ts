@@ -354,6 +354,7 @@ export interface InlineQueryResult {
 }
 
 export interface InlineQueryResultPage {
+  botUserId: string;
   queryId: string;
   results: InlineQueryResult[];
   nextOffset?: string;

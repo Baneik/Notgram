@@ -408,7 +408,12 @@ export class MockTelegramTransport implements TelegramTransport {
   private chatAudit = new Map<string, ChatEvent[]>();
   private chatInviteLinks = new Map<string, ChatInviteLink[]>();
   private chatJoinRequests = new Map<string, ChatJoinRequest[]>();
-  private inlineResults = new Map<string, { botUserId: string; text: string }>();
+  private inlineResults = new Map<string, {
+    chatId: string;
+    botUserId: string;
+    results: InlineQueryResultPage["results"];
+    signal?: AbortSignal;
+  }>();
   private blockedSendersByAccount = new Map<string, Map<string, BlockedSender>>();
   private sessions: DeviceSession[] = [
     { id: "session-current", isCurrent: true, isPasswordPending: false, isUnconfirmed: false, canAcceptSecretChats: true, canAcceptCalls: true, applicationName: "Notgram", applicationVersion: "0.5.0", deviceModel: "Windows Desktop", platform: "Windows", systemVersion: "11", loggedInAt: new Date(Date.now() - 86_400_000 * 30).toISOString(), lastActiveAt: new Date().toISOString(), ipAddress: "192.0.2.10", location: "Singapore, SG" },
@@ -577,8 +582,13 @@ export class MockTelegramTransport implements TelegramTransport {
     this.restorePinnedOrders();
   }
 
-  async connect(listener: TelegramEventListener): Promise<TelegramSnapshot> {
+  private retireSession() {
     this.sessionGeneration++;
+    this.inlineResults.clear();
+  }
+
+  async connect(listener: TelegramEventListener): Promise<TelegramSnapshot> {
+    this.retireSession();
     this.listener = listener;
     this.listener({ type: "connection.changed", status: this.connectionStatus });
     if (this.initialTyping) {
@@ -594,7 +604,7 @@ export class MockTelegramTransport implements TelegramTransport {
   }
 
   async disconnect() {
-    this.sessionGeneration++;
+    this.retireSession();
     this.setConnectionStatus("offline");
     this.listener = undefined;
   }
@@ -640,7 +650,7 @@ export class MockTelegramTransport implements TelegramTransport {
   }
 
   async selectAccount(accountId: string) {
-    this.sessionGeneration++;
+    this.retireSession();
     this.accountState.activeAccountId = accountId;
     this.restoreChatBlocks();
     this.authFlow = !this.accountState.accounts.some((account) => account.id === accountId);
@@ -656,7 +666,7 @@ export class MockTelegramTransport implements TelegramTransport {
       (account) => account.id !== accountId,
     );
     if (this.accountState.activeAccountId === accountId) {
-      this.sessionGeneration++;
+      this.retireSession();
       this.accountState.activeAccountId = this.accountState.accounts[0]?.id ?? "default";
       this.restoreChatBlocks();
     }
@@ -669,7 +679,7 @@ export class MockTelegramTransport implements TelegramTransport {
   }
 
   async logOut() {
-    this.sessionGeneration++;
+    this.retireSession();
     this.snapshot.authorization = { kind: "loggingOut" };
     this.listener?.({ type: "authorization.changed", state: { kind: "loggingOut" } });
     this.snapshot.authorization = { kind: "closed" };
@@ -1489,7 +1499,9 @@ export class MockTelegramTransport implements TelegramTransport {
     chatId: string,
     query = "",
     botUsername?: string,
+    signal?: AbortSignal,
   ): Promise<BotCommandSuggestion[]> {
+    signal?.throwIfAborted();
     const username = botUsername?.replace(/^@/, "").trim() || "notgram_bot";
     const primaryCommands: BotCommandSuggestion[] = [
       { botUserId: "bot:notgram_bot", botUsername: "notgram_bot", command: "start", description: "启动机器人或打开参数" },
@@ -1519,8 +1531,8 @@ export class MockTelegramTransport implements TelegramTransport {
     return { text: data ? "机器人已处理操作" : undefined, showAlert: false };
   }
 
-  async getInlineQueryResults(chatId: string, botUsername: string, query: string, offset = ""): Promise<InlineQueryResultPage> {
-    void chatId;
+  async getInlineQueryResults(chatId: string, botUsername: string, query: string, offset = "", signal?: AbortSignal): Promise<InlineQueryResultPage> {
+    signal?.throwIfAborted();
     const username = botUsername.replace(/^@/, "").trim() || "notgram_bot";
     const all = [
       { title: "快速摘要", description: `由 @${username} 生成的摘要`, messageText: `@${username}: ${query.trim() || "空查询"}` },
@@ -1530,19 +1542,30 @@ export class MockTelegramTransport implements TelegramTransport {
     ].map((item, index) => ({ ...item, id: `${username}-${index}`, kind: item.kind ?? (index === 1 ? "photo" as const : "article" as const) }));
     const start = offset ? Number.parseInt(offset, 10) || 0 : 0;
     const page = all.slice(start, start + 2);
-    for (const result of page) this.inlineResults.set(result.id, { botUserId: `bot:${username}`, text: result.messageText });
-    return { queryId: `mock-query-${Date.now()}`, results: clone(page), nextOffset: start + page.length < all.length ? String(start + page.length) : undefined, hasMore: start + page.length < all.length };
+    const queryId = crypto.randomUUID();
+    const botUserId = `bot:${username}`;
+    // Result IDs repeat across searches. Keep a bounded set of independently selectable pages.
+    this.inlineResults.set(queryId, { chatId, botUserId, results: page, signal });
+    if (this.inlineResults.size > 64) this.inlineResults.delete(this.inlineResults.keys().next().value!);
+    const hasMore = start + page.length < all.length;
+    return { botUserId, queryId, results: clone(page), nextOffset: hasMore ? String(start + page.length) : undefined, hasMore };
   }
 
   async sendInlineQueryResultMessage(chatId: string, botUserId: string, queryId: string, resultId: string, replyToMessageId?: string, topicId?: string): Promise<void> {
-    void queryId;
-    const result = this.inlineResults.get(resultId);
-    if (!result || result.botUserId !== botUserId) throw new Error("Inline 结果已过期");
-    await this.sendMessage({ chatId, topicId, text: result.text, replyToMessageId });
+    const page = this.inlineResults.get(queryId);
+    const result = page?.results.find(item => item.id === resultId);
+    if (!page || page.signal?.aborted || page.chatId !== chatId || page.botUserId !== botUserId || !result) {
+      throw new Error("Inline 结果已过期");
+    }
+    const generation = this.sessionGeneration;
+    await this.sendMessage({ chatId, topicId, text: result.messageText, replyToMessageId });
+    if (generation !== this.sessionGeneration) throw new TdSessionSupersededError();
   }
 
   async sendBotStartMessage(chatId: string, botUserId: string, parameter = ""): Promise<void> {
+    const generation = this.sessionGeneration;
     await this.sendMessage({ chatId, text: `/start${parameter ? ` ${parameter}` : ""}` });
+    if (generation !== this.sessionGeneration) throw new TdSessionSupersededError();
     void botUserId;
   }
 

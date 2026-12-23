@@ -336,6 +336,76 @@ it("only caches a current, matching raw lookup and never publishes it to history
   expect(listener).not.toHaveBeenCalled();
 });
 
+it.each(["commands", "inline", "start", "result"])(
+  "retires bot %s after a broker reply but before its continuation", async action => {
+    const { transport, broker } = setup();
+    await transport.connect(vi.fn());
+    const request = vi.spyOn(broker, "request")
+      .mockResolvedValueOnce({ "@type": "chats", chat_ids: [72] });
+    const pending = action === "commands" ? transport.getBotCommandSuggestions("7", "", "test_bot")
+      : action === "inline" ? transport.getInlineQueryResults("7", "test_bot", "query")
+      : action === "start" ? transport.sendBotStartMessage("7", "42", "payload")
+      : transport.sendInlineQueryResultMessage("7", "42", "19", "result");
+    await Promise.resolve();
+    await transport.disconnect();
+    await expect(pending).rejects.toBeInstanceOf(TdSessionSupersededError);
+    expect(request).toHaveBeenCalledOnce();
+  },
+);
+
+it.each(["getSupergroupFullInfo", "searchChatMembers"])(
+  "does not continue optional bot discovery on another connection after %s fails", async stage => {
+    const { transport, broker } = setup();
+    await transport.connect(vi.fn());
+    const request = vi.spyOn(broker, "request").mockImplementation(async value => {
+      if (value["@type"] === stage) {
+        await transport.disconnect();
+        throw new Error("disconnected");
+      }
+      if (value["@type"] === "getChat") return { type: { "@type": "chatTypeSupergroup", supergroup_id: 91 } };
+      if (value["@type"] === "getSupergroupFullInfo") return {
+        bot_commands: [{ bot_user_id: 42, commands: [{ command: "help" }] }, { bot_user_id: 43, commands: [] }],
+      };
+      return {};
+    });
+    await expect(transport.getBotCommandSuggestions("7")).rejects.toBeInstanceOf(TdSessionSupersededError);
+    expect(request.mock.calls.at(-1)?.[0]["@type"]).toBe(stage);
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
+
+it("ends the optional bot discovery timer as soon as the workspace closes", async () => {
+  const { transport, broker } = setup();
+  const scope = new AbortController();
+  const request = vi.spyOn(broker, "request")
+    .mockResolvedValueOnce({ type: { "@type": "chatTypeBasicGroup", basic_group_id: 9 } })
+    .mockResolvedValueOnce({ bot_commands: [] })
+    .mockImplementationOnce(() => new Promise(() => {}));
+  const pending = transport.getBotCommandSuggestions("7", "", undefined, scope.signal);
+  const cancelled = expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(request.mock.calls.at(-1)?.[0]["@type"]).toBe("searchChatMembers");
+  scope.abort();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(vi.getTimerCount()).toBe(0);
+  await cancelled;
+});
+
+it("stops a retired inline query before submitting its text to the bot", async () => {
+  const { transport, broker } = setup();
+  const scope = new AbortController();
+  const request = vi.spyOn(broker, "request")
+    .mockResolvedValueOnce({ chat_ids: [72] })
+    .mockResolvedValueOnce({ type: { "@type": "chatTypePrivate", user_id: 42 } })
+    .mockImplementationOnce(async () => {
+      scope.abort();
+      return { id: 42, type: { "@type": "userTypeBot" }, usernames: { active_usernames: ["test_bot"] } };
+    });
+  await expect(transport.getInlineQueryResults("7", "test_bot", "old", "", scope.signal))
+    .rejects.toMatchObject({ name: "AbortError" });
+  expect(request.mock.calls.map(([value]) => value["@type"])).toEqual(["searchPublicChats", "getChat", "getUser"]);
+});
+
 it("rejects a bot answer when the session changes after the broker reply", async () => {
   const { transport, broker } = setup();
   await transport.connect(vi.fn());
