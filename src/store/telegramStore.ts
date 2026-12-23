@@ -23,6 +23,7 @@ import { withLocalReadState } from "../telegram/localReadTransport";
 import { localReadDependencies } from "./localReadDependencies";
 import { bindMessageFile, matchesFileIdentity, messageFileCacheChanged, updateMessageFile } from "../telegram/messageFileState";
 import { MediaFileRestorer } from "./mediaFileRestorer";
+import { createMediaActions } from "./telegramStore.media";
 import { SyncRetryQueue } from "../telegram/syncRetryQueue";
 import { ConversationHistory } from "./conversationHistory";
 import { yieldToBackground } from "../utils/yieldToBackground";
@@ -1947,15 +1948,20 @@ export const createTelegramStore = (
       if (cacheChanged) scheduleCacheWrite();
     };
 
+    // A failed shutdown can leave the old ready snapshot visible until reload.
+    // Never use its file IDs once the transport has detached.
+    let mediaDetached = false;
+    const beginMediaAction = () => mediaDetached ? undefined : beginMessageAction();
     const mediaFileRestorer = new MediaFileRestorer({
-      canRestore: () => !accountTransition && get().authorization.kind === "ready" && get().connectionStatus === "online",
+      canRestore: () => !mediaDetached && !accountTransition && get().authorization.kind === "ready" && get().connectionStatus === "online",
       currentMessage: (chatId, messageId) => findIndexedMessage(get().messages.get(chatId) ?? [], messageId),
       sources: remoteId => messageFiles.iterateRemoteFile(remoteId),
       resolveFile: remoteId => transport.resolveRemoteFile(remoteId),
       refreshMessage: async message => {
-        const generation = accountGeneration;
+        const isCurrent = beginMediaAction();
+        if (!isCurrent) return;
         const fresh = await transport.getMessage(message.chatId, message.id);
-        if (!fresh || generation !== accountGeneration || !acceptsMessage(fresh) ||
+        if (!fresh || !isCurrent() || !acceptsMessage(fresh) ||
           findIndexedMessage(get().messages.get(message.chatId) ?? [], message.id) !== message) return;
         const current = get().messages.get(fresh.chatId) ?? [];
         const next = upsertMessage(current, fresh);
@@ -1998,6 +2004,12 @@ export const createTelegramStore = (
     });
     const restoreMediaFiles = () => mediaFileRestorer.focus(get().activeChatId,
       get().messages.get(get().activeChatId ?? "") ?? []);
+    const resumeMediaDiscovery = () => {
+      // The original connection survived. Revisit missing references in the
+      // background, including archives and previously focused chats.
+      void mediaFileRestorer.enqueue(messageFiles.values());
+      void restoreMediaFiles();
+    };
     const pendingFileUpdates = new Map<number, MessageFileState>();
     let fileUpdateWork: Iterator<{ source: Message; file: MessageFileState }> | undefined;
     let fileUpdateTimer: ReturnType<typeof setTimeout> | undefined;
@@ -2007,6 +2019,10 @@ export const createTelegramStore = (
       fileUpdateWork = undefined;
       pendingFileUpdates.clear();
       latestFileStates.clear();
+    };
+    const detachMedia = () => {
+      mediaDetached = true;
+      resetFileUpdates();
     };
     function* fileUpdateSources() {
       while (pendingFileUpdates.size) {
@@ -2701,8 +2717,7 @@ export const createTelegramStore = (
       incomingAlbums.reset();
       resetOutbox();
       pendingSends.reset();
-      mediaFileRestorer.reset();
-      resetFileUpdates();
+      mediaFileRestorer.suspend();
       registeredAccountKey = undefined;
       set({
         accountPending: true,
@@ -2724,6 +2739,7 @@ export const createTelegramStore = (
         ]);
         // The read wrapper detaches before native shutdown can fail.
         disconnectStarted = true;
+        detachMedia();
         await transport.disconnect();
         if (discardPreviousAccount) {
           await transport.removeAccount(previousAccountId);
@@ -2750,6 +2766,7 @@ export const createTelegramStore = (
         if (get().phase === "error") {
           throw new Error(get().error ?? translate("无法切换账号"));
         }
+        mediaDetached = false;
         accountTransition = false;
         set({ accountPending: false });
         void restoreMediaFiles();
@@ -2765,6 +2782,7 @@ export const createTelegramStore = (
           accountError: error instanceof Error ? error.message : translate("无法切换账号"),
         });
         if (disconnectStarted) updateConnectionStatus("offline");
+        else resumeMediaDiscovery();
         if (disconnectStarted) reloadApplication();
         return false;
       }
@@ -3422,6 +3440,7 @@ export const createTelegramStore = (
         let disconnectStarted = false;
         let disconnected = false;
         accountTransition = true;
+        mediaFileRestorer.suspend();
         registeredAccountKey = undefined;
         set({
           accountPending: true,
@@ -3441,6 +3460,7 @@ export const createTelegramStore = (
           await transport.logOut();
           globalThis.localStorage?.setItem("notgram:pending-account-cleanup", accountId);
           disconnectStarted = true;
+          detachMedia();
           await transport.disconnect();
           disconnected = true;
           await attachmentOutbox.removeAccount(accountId);
@@ -3463,6 +3483,7 @@ export const createTelegramStore = (
             accountSwitching: false,
             accountError: error instanceof Error ? error.message : translate("退出登录失败"),
           });
+          if (!disconnectStarted) resumeMediaDiscovery();
           if (disconnected) set({ phase: "error", error: translate("账号已退出，本地数据清理未完成。重启后将继续清理。") });
           return false;
         }
@@ -5464,123 +5485,19 @@ export const createTelegramStore = (
         }
       },
 
-      cacheFile: async (fileId, priority) => {
-        if (retainedMessages.forFile(fileId).some(({ content }) =>
-          (content.kind === "media" || content.kind === "file") && content.fileId === fileId &&
-          content.isDownloaded && content.localPath)) return;
-        // Callers retry opportunistic preview downloads without surfacing a
-        // global runtime error, so preserve the rejection signal here.
-        await transport.cacheFile(fileId, priority);
-      },
-
-      releaseFile: (fileId) => {
-        transport.releaseFile?.(fileId);
-      },
-
-      recoverFile: async (fileId, priority) => {
-        try {
-          await transport.recoverFile(fileId, priority);
-          return true;
-        } catch {
-          return false;
-        }
-      },
-
-      streamFile: async (fileId, size, mimeType) => {
-        const generation = accountGeneration;
-        try {
-          const source = await transport.streamFile({ fileId, size, mimeType });
-          if (generation !== accountGeneration) return undefined;
-          set({ operationError: undefined });
-          return source;
-        } catch (error) {
-          if (generation !== accountGeneration) return undefined;
-          set({ operationError: error instanceof Error ? error.message : translate("视频流加载失败") });
-          return undefined;
-        }
-      },
-
-      suspendFileStream: async (fileId, source) => {
-        try {
-          await transport.suspendFileStream(fileId, source);
-        } catch {
-          // Pausing playback is best-effort and should not surface a global
-          // operation error when the stream already finished or disappeared.
-        }
-      },
-
-      downloadFile: async (fileId, fileName) => {
-        const generation = accountGeneration;
-        try {
+      ...createMediaActions({
+        transport,
+        beginAction: beginMediaAction,
+        retainedPath: fileId => {
           const retained = retainedMessages.forFile(fileId).find(({ content }) =>
             (content.kind === "media" || content.kind === "file") && content.fileId === fileId &&
             content.isDownloaded && content.localPath);
           const content = retained?.content;
-          const sourcePath = content?.kind === "media" || content?.kind === "file" ? content.localPath : undefined;
-          const path = await transport.downloadFile(fileId, fileName, sourcePath);
-          if (generation === accountGeneration) set({ operationError: undefined });
-          return path;
-        } catch (error) {
-          if (generation === accountGeneration) set({ operationError: errorMessage(error, translate("文件下载失败")) });
-          throw error;
-        }
-      },
-
-      cancelFileDownload: async (fileId) => {
-        try {
-          await transport.cancelFileDownload(fileId);
-          set({ operationError: undefined });
-        } catch (error) {
-          set({ operationError: error instanceof Error ? error.message : translate("取消文件下载失败") });
-        }
-      },
-
-      openFile: async (sourcePath, fileId) => {
-        try {
-          await transport.openFile(sourcePath);
-          set({ operationError: undefined });
-          return true;
-        } catch (error) {
-          if (fileId !== undefined) {
-            try {
-              await transport.recoverFile(fileId, 32);
-              set({ operationError: translate("文件缓存已失效并已重新下载，请再次打开") });
-              return false;
-            } catch {
-              // Preserve the original open error when recovery also fails.
-            }
-          }
-          set({ operationError: error instanceof Error ? error.message : translate("无法打开文件") });
-          return false;
-        }
-      },
-
-      saveFileToDownloads: async (sourcePath, fileName) => {
-        try {
-          await transport.saveFileToDownloads(sourcePath, fileName);
-          set({ operationError: undefined });
-        } catch (error) {
-          set({ operationError: errorMessage(error, translate("无法保存文件")) });
-        }
-      },
-
-      saveFileAs: async (sourcePath, fileName) => {
-        try {
-          await transport.saveFileAs(sourcePath, fileName);
-          set({ operationError: undefined });
-        } catch (error) {
-          set({ operationError: errorMessage(error, translate("无法另存文件")) });
-        }
-      },
-
-      openDownloadDirectory: async () => {
-        try {
-          await transport.openDownloadDirectory();
-          set({ operationError: undefined });
-        } catch (error) {
-          set({ operationError: error instanceof Error ? error.message : translate("无法打开下载目录") });
-        }
-      },
+          return content?.kind === "media" || content?.kind === "file" ? content.localPath : undefined;
+        },
+        set,
+        errorMessage,
+      }),
 
       retryMessage: async (messageId, preferredChatId) => {
         const itemId = outboxItemId(messageId);

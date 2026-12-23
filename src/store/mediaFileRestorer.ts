@@ -36,12 +36,17 @@ export class MediaFileRestorer {
   constructor(private readonly context: Context) {}
 
   reset() {
+    this.suspend();
+    this.visited.clear();
+  }
+
+  // Keep only discovery eligibility until we know whether disconnect succeeded.
+  suspend() {
     this.generation++;
     this.running = undefined;
     this.wake?.();
     this.wake = undefined;
     this.activeChatId = undefined;
-    this.visited.clear();
     this.discoveries = [];
     this.foregroundDiscovery = undefined;
     this.tasks.clear();
@@ -197,6 +202,7 @@ export class MediaFileRestorer {
           if (!task.remoteId && (!source || source !== task.message || source.isLocallyDeleted || source.isPending || this.refreshed.has(messageKey(source)))) continue;
           if (source) this.refreshed.add(messageKey(source));
           const operation = Promise.resolve().then(async () => {
+            if (!sameRuntime()) return;
             if (task.remoteId) return this.context.resolveFile(task.remoteId);
             await this.context.refreshMessage?.(source!);
             return undefined;

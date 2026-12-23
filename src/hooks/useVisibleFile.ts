@@ -1,5 +1,5 @@
-import { useEffect, useRef } from "react";
-import { telegramStore } from "../store/telegramStore";
+import { useEffect, useMemo, useRef } from "react";
+import { telegramStore, useTelegramStore } from "../store/telegramStore";
 import { createVisibleResourceRequest } from "../utils/visibleResourceRequest";
 
 export const useVisibleFile = <T extends Element>(
@@ -11,31 +11,29 @@ export const useVisibleFile = <T extends Element>(
   scrollRootSelector?: string,
 ) => {
   const targetRef = useRef<T>(null);
-  const retryStateRef = useRef({ fileId: undefined as number | undefined, failures: 0, notBefore: 0 });
+  const workspace = useTelegramStore(state => state.accountPending ? undefined : state.messageActionSignal);
+  const retryState = useMemo(() => ({ failures: 0, notBefore: 0 }), [fileId, workspace]);
 
   useEffect(() => {
     const target = targetRef.current;
-    if (!target || !enabled || fileId === undefined) return;
-
-    if (retryStateRef.current.fileId !== fileId) {
-      retryStateRef.current = { fileId, failures: 0, notBefore: 0 };
-    }
+    if (!target || !enabled || fileId === undefined || !workspace || workspace.aborted) return;
 
     const accountId = telegramStore.getState().activeAccountId;
     let disposed = false;
     const request = createVisibleResourceRequest({
       load: () => {
         const state = telegramStore.getState();
-        if (disposed || state.activeAccountId !== accountId) return Promise.resolve();
+        if (disposed || workspace.aborted || state.activeAccountId !== accountId) return Promise.resolve();
         return state.cacheFile(fileId, priority);
       },
-      retryState: retryStateRef.current,
+      retryState,
     });
     globalThis.addEventListener?.("online", request.retry);
     const dispose = () => {
       disposed = true;
       request.dispose();
-      telegramStore.getState().releaseFile?.(fileId);
+      const state = telegramStore.getState();
+      if (!workspace.aborted && state.activeAccountId === accountId) state.releaseFile?.(fileId);
       globalThis.removeEventListener?.("online", request.retry);
     };
 
@@ -52,7 +50,7 @@ export const useVisibleFile = <T extends Element>(
       dispose();
       observer.disconnect();
     };
-  }, [eager, enabled, fileId, priority, rootMargin, scrollRootSelector]);
+  }, [eager, enabled, fileId, priority, rootMargin, scrollRootSelector, workspace, retryState]);
 
   return targetRef;
 };

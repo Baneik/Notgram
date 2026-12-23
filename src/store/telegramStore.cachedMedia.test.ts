@@ -62,6 +62,23 @@ it("rebinds an ordinary cached photo before automatic/manual download and applie
   expect(saved.content).toMatchObject({ fileId: undefined, remoteId: "old-photo", localPath: "C:/cache/photo.jpg" });
 });
 
+it.each(["switch", "logout"])("restarts discovery after a failed %s and discards the retired lookup", async action => {
+  const { transport, store, read } = fixture();
+  let finish!: (file: MessageFileState) => void;
+  const lookup = vi.spyOn(transport, "resolveRemoteFile")
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValue({ fileId: 192, remoteId: "old-photo", remoteUniqueId: "old-photo-unique", sizeLabel: "83 KB" });
+  await store.getState().initialize();
+  await vi.waitFor(() => expect(lookup).toHaveBeenCalledOnce());
+  vi.spyOn(transport, action === "switch" ? "saveCachedSnapshot" : "logOut").mockRejectedValueOnce(new Error(action));
+  expect(await (action === "switch" ? store.getState().switchAccount("secondary") : store.getState().logOutCurrentAccount())).toBe(false);
+  await vi.waitFor(() => expect(read().content).toMatchObject({ fileId: 192 }));
+  finish({ fileId: 191, remoteId: "old-photo", remoteUniqueId: "old-photo-unique", sizeLabel: "83 KB" });
+  await Promise.resolve();
+  expect(lookup).toHaveBeenCalledTimes(2);
+  expect(read().content).toMatchObject({ fileId: 192 });
+});
+
 it("defers ordinary media restoration in other chats until selected", async () => {
   const { transport, store, read } = fixture([photo(), photo("other-photo", "chat-mia")]);
   const resolve = vi.spyOn(transport, "resolveRemoteFile").mockImplementation(async remoteId => ({

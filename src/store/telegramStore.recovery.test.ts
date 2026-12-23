@@ -299,6 +299,102 @@ describe("account switch recovery", () => {
     return { promise, resolve, reject };
   };
 
+  describe("workspace media", () => {
+    const source = "https://notgram-media.localhost/91?session=4&lease=2";
+
+    it.each(["switched", "save failed", "logout failed", "closed"])(
+      "releases a late stream and ignores file actions after the workspace is retired (%s)", async outcome => {
+        const { store, transport } = await setup();
+        const stream = deferred<string>(), open = deferred<void>(), save = deferred<void>();
+        const download = deferred<void>(), cancel = deferred<void>(), recovery = deferred<void>();
+        vi.spyOn(transport, "streamFile").mockReturnValueOnce(stream.promise);
+        const suspend = vi.spyOn(transport, "suspendFileStream");
+        vi.spyOn(transport, "openFile").mockReturnValueOnce(open.promise);
+        vi.spyOn(transport, "saveFileToDownloads").mockReturnValueOnce(save.promise);
+        vi.spyOn(transport, "cancelFileDownload").mockReturnValueOnce(cancel.promise);
+        vi.spyOn(transport, "downloadFile").mockReturnValueOnce(download.promise);
+        const recover = vi.spyOn(transport, "recoverFile").mockReturnValueOnce(recovery.promise);
+        const state = store.getState();
+        const old = Promise.all([
+          state.streamFile(91, 4096), state.openFile("old", 91), state.recoverFile(91),
+          state.saveFileToDownloads("old", "old.jpg"), state.cancelFileDownload(91),
+          state.downloadFile(91, "old.jpg").then(() => "saved", () => "retired"),
+        ]);
+        if (outcome === "closed") transport.events?.({ type: "authorization.changed", state: { kind: "closed" } });
+        else if (outcome === "logout failed") {
+          vi.spyOn(transport, "logOut").mockRejectedValueOnce(new Error(outcome));
+          expect(await state.logOutCurrentAccount()).toBe(false);
+        } else {
+          if (outcome === "save failed") vi.spyOn(transport, "saveCachedSnapshot").mockRejectedValueOnce(new Error(outcome));
+          expect(await state.switchAccount("secondary")).toBe(outcome === "switched");
+        }
+        store.setState({ operationError: "current" });
+        stream.resolve(source);
+        open.reject(new Error("missing"));
+        save.reject(new Error("old save error"));
+        recovery.resolve();
+        download.resolve();
+        cancel.resolve();
+        expect(await old).toEqual([undefined, false, false, undefined, undefined, "retired"]);
+        expect(suspend).toHaveBeenCalledExactlyOnceWith(91, source);
+        expect(recover).toHaveBeenCalledOnce();
+        expect(store.getState().operationError).toBe("current");
+      },
+    );
+
+    it("blocks new media actions during logout and admits fresh requests if it fails", async () => {
+      const { store, transport } = await setup();
+      const leave = deferred<void>();
+      vi.spyOn(transport, "logOut").mockReturnValueOnce(leave.promise);
+      const stream = vi.spyOn(transport, "streamFile").mockResolvedValue(source);
+      const save = vi.spyOn(transport, "saveFileAs");
+      const directory = vi.spyOn(transport, "openDownloadDirectory");
+      const download = vi.spyOn(transport, "downloadFile");
+      const cache = vi.spyOn(transport, "cacheFile");
+      const state = store.getState();
+      const leaving = state.logOutCurrentAccount();
+      expect(await state.streamFile(91, 4096)).toBeUndefined();
+      await state.saveFileAs("old", "old.jpg");
+      await state.openDownloadDirectory();
+      await expect(state.downloadFile(91, "old.jpg")).rejects.toThrow();
+      await expect(state.cacheFile(91)).rejects.toThrow();
+      for (const operation of [stream, save, directory, download, cache]) expect(operation).not.toHaveBeenCalled();
+      leave.reject(new Error("logout failed"));
+      expect(await leaving).toBe(false);
+      expect(await state.streamFile(91, 4096)).toBe(source);
+      await state.cacheFile(91);
+      expect(cache).toHaveBeenCalledOnce();
+    });
+
+    it("retains the stream and file recovery through a network interruption", async () => {
+      const { store, transport } = await setup();
+      const stream = deferred<string>(), recovery = deferred<void>();
+      vi.spyOn(transport, "streamFile").mockReturnValueOnce(stream.promise);
+      const suspend = vi.spyOn(transport, "suspendFileStream");
+      vi.spyOn(transport, "recoverFile").mockReturnValueOnce(recovery.promise);
+      const current = Promise.all([store.getState().streamFile(91, 4096), store.getState().recoverFile(91)]);
+      transport.setConnectionStatus("waitingForNetwork");
+      transport.setConnectionStatus("online");
+      stream.resolve(source);
+      recovery.resolve();
+      expect(await current).toEqual([source, true]);
+      expect(suspend).not.toHaveBeenCalled();
+    });
+
+    it("does not reopen media on the detached transport when shutdown fails", async () => {
+      const { store, transport, disconnect, reload } = await setup();
+      const stream = vi.spyOn(transport, "streamFile");
+      const recover = vi.spyOn(transport, "recoverFile");
+      disconnect.mockRejectedValueOnce(new Error("shutdown failed"));
+      expect(await store.getState().switchAccount("secondary")).toBe(false);
+      expect(reload).toHaveBeenCalledOnce();
+      expect(await store.getState().streamFile(91, 4096)).toBeUndefined();
+      expect(await store.getState().recoverFile(91)).toBe(false);
+      expect(stream).not.toHaveBeenCalled();
+      expect(recover).not.toHaveBeenCalled();
+    });
+  });
+
   describe("read requests", () => {
     const chatId = "chat-product";
     const mention = { ...message("mention"), outgoing: false, containsUnreadMention: true };
