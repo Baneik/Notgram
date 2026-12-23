@@ -1955,6 +1955,21 @@ export const createTelegramStore = (
     // Never use its file IDs once the transport has detached.
     let workspaceDetached = false;
     const beginTransfer = () => workspaceDetached ? undefined : beginMessageAction();
+    const sendBotAction = async (chatId: string, send: () => Promise<void>, fallback: string) => {
+      const isCurrent = beginTransfer();
+      if (!isCurrent) return false;
+      const accountId = get().activeAccountId;
+      try {
+        await send();
+      } catch (error) {
+        if (isCurrent()) set({ operationError: errorMessage(error, fallback) });
+        return false;
+      }
+      if (!isCurrent()) return false;
+      recordConversationSentMessages(accountId, chatId);
+      if (isCurrent()) set({ operationError: undefined });
+      return isCurrent();
+    };
     const mediaFileRestorer = new MediaFileRestorer({
       canRestore: () => !workspaceDetached && !accountTransition && get().authorization.kind === "ready" && get().connectionStatus === "online",
       currentMessage: (chatId, messageId) => findIndexedMessage(get().messages.get(chatId) ?? [], messageId),
@@ -4726,8 +4741,12 @@ export const createTelegramStore = (
       },
 
       getBotCommandSuggestions: async (chatId, query = "", botUsername) => {
-        try { return await transport.getBotCommandSuggestions(chatId, query, botUsername); }
-        catch { return []; }
+        const isCurrent = beginTransfer();
+        if (!isCurrent) return [];
+        try {
+          const suggestions = await transport.getBotCommandSuggestions(chatId, query, botUsername, messageActions.signal);
+          return isCurrent() ? suggestions : [];
+        } catch { return []; }
       },
 
       getCallbackQueryAnswer: async (messageId, data, chatId = get().activeChatId, signal) => {
@@ -4746,19 +4765,21 @@ export const createTelegramStore = (
       },
 
       getInlineQueryResults: async (chatId, botUsername, query, offset = "") => {
-        try { return await transport.getInlineQueryResults(chatId, botUsername, query, offset); }
-        catch { return undefined; }
+        const isCurrent = beginTransfer();
+        if (!isCurrent) return undefined;
+        try {
+          const page = await transport.getInlineQueryResults(chatId, botUsername, query, offset, messageActions.signal);
+          return isCurrent() ? page : undefined;
+        } catch { return undefined; }
       },
 
-      sendInlineQueryResultMessage: async (chatId, botUserId, queryId, resultId, replyToMessageId, topicId) => {
-        try { await transport.sendInlineQueryResultMessage(chatId, botUserId, queryId, resultId, replyToMessageId, topicId); recordConversationSentMessages(get().activeAccountId, chatId); set({ operationError: undefined }); return true; }
-        catch (error) { set({ operationError: errorMessage(error, translate("无法发送 Inline 结果")) }); return false; }
-      },
+      sendInlineQueryResultMessage: (chatId, botUserId, queryId, resultId, replyToMessageId, topicId) =>
+        sendBotAction(chatId, () => transport.sendInlineQueryResultMessage(
+          chatId, botUserId, queryId, resultId, replyToMessageId, topicId,
+        ), translate("无法发送 Inline 结果")),
 
-      sendBotStartMessage: async (chatId, botUserId, parameter = "") => {
-        try { await transport.sendBotStartMessage(chatId, botUserId, parameter); recordConversationSentMessages(get().activeAccountId, chatId); set({ operationError: undefined }); return true; }
-        catch (error) { set({ operationError: errorMessage(error, translate("无法启动机器人")) }); return false; }
-      },
+      sendBotStartMessage: (chatId, botUserId, parameter = "") =>
+        sendBotAction(chatId, () => transport.sendBotStartMessage(chatId, botUserId, parameter), translate("无法启动机器人")),
 
       loadBlockedSenders: blockedSendersController.loadBlockedSenders,
       setMessageSenderBlocked: blockedSendersController.setMessageSenderBlocked,

@@ -3,6 +3,7 @@ import { MockTelegramTransport } from "../telegram/mockTransport";
 import { RetryableSendError, TdRequestError } from "../telegram/sendErrors";
 import type { OutgoingAttachment } from "../telegram/types";
 import { createTelegramStore } from "./telegramStore";
+import { conversationActivityStore } from "./conversationActivity";
 import { migrateLocalUnsentState } from "./telegramStore.cache";
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
@@ -23,6 +24,103 @@ const deferred = <T>() => {
 
 const sticker = { id: "sticker", kind: "sticker" as const, fileId: 123, fileName: "local.webp" };
 const photo = { kind: "photo" as const, file: new File(["photo"], "a.png"), width: 40, height: 30 };
+
+const watchSentActivity = () =>
+  vi.spyOn(conversationActivityStore.getState(), "recordSentMessages").mockImplementation(() => {});
+
+it.each(["switch", "logout", "return"])("retires bot lookups and sends at the start of %s", async action => {
+  const { transport, store } = await setup();
+  const state = store.getState();
+  const chatId = "chat-product";
+  const page = await transport.getInlineQueryResults(chatId, "test_bot", "old");
+  const commands = deferred<Awaited<ReturnType<typeof transport.getBotCommandSuggestions>>>();
+  const results = deferred<typeof page>();
+  const start = deferred<void>();
+  const send = deferred<void>();
+  const activity = watchSentActivity();
+  const lookups = [
+    vi.spyOn(transport, "getBotCommandSuggestions").mockReturnValueOnce(commands.promise),
+    vi.spyOn(transport, "getInlineQueryResults").mockReturnValueOnce(results.promise),
+  ];
+  const sends = [
+    vi.spyOn(transport, "sendBotStartMessage").mockReturnValueOnce(start.promise),
+    vi.spyOn(transport, "sendInlineQueryResultMessage").mockReturnValueOnce(send.promise),
+  ];
+  const run = () => Promise.all([
+    state.getBotCommandSuggestions(chatId, "st"),
+    state.getInlineQueryResults(chatId, "test_bot", "old"),
+    state.sendBotStartMessage(chatId, "42", "payload"),
+    state.sendInlineQueryResultMessage(chatId, "42", page.queryId, "result"),
+  ]);
+  const pending = run();
+  if (action === "logout") vi.spyOn(transport, "saveCachedSnapshot").mockRejectedValueOnce(new Error("cannot save"));
+  const leaving = action === "logout" ? state.logOutCurrentAccount() : state.switchAccount("secondary");
+  expect(await run()).toEqual([[], undefined, false, false]);
+  expect(await leaving).toBe(action !== "logout");
+  if (action === "return") expect(await state.switchAccount(state.activeAccountId)).toBe(true);
+  store.setState({ operationError: "new error" });
+  commands.resolve([{ botUserId: "42", botUsername: "test_bot", command: "start", description: "" }]);
+  results.resolve(page);
+  start.resolve();
+  send.reject(new Error("old inline error"));
+  expect(await pending).toEqual([[], undefined, false, false]);
+  for (const call of [...lookups, ...sends]) expect(call).toHaveBeenCalledOnce();
+  for (const call of lookups) expect(call.mock.calls[0].at(-1)).toBe(state.messageActionSignal);
+  expect(activity).not.toHaveBeenCalled();
+  expect(store.getState().operationError).toBe("new error");
+});
+
+it("does not count an old inline confirmation or publish a bot error after a failed switch", async () => {
+  const { transport, store } = await setup();
+  const state = store.getState();
+  const start = deferred<void>();
+  const send = deferred<void>();
+  const activity = watchSentActivity();
+  vi.spyOn(transport, "sendBotStartMessage").mockReturnValueOnce(start.promise);
+  vi.spyOn(transport, "sendInlineQueryResultMessage").mockReturnValueOnce(send.promise);
+  const pending = [state.sendBotStartMessage("chat-product", "42"),
+    state.sendInlineQueryResultMessage("chat-product", "42", "9", "result")];
+  vi.spyOn(transport, "saveCachedSnapshot").mockRejectedValueOnce(new Error("cannot save"));
+  expect(await state.switchAccount("secondary")).toBe(false);
+  store.setState({ operationError: "current" });
+  send.resolve();
+  start.reject(new Error("expired"));
+  expect(await Promise.all(pending)).toEqual([false, false]);
+  expect(store.getState().operationError).toBe("current");
+  expect(activity).not.toHaveBeenCalled();
+  expect(await state.sendBotStartMessage("chat-product", "42")).toBe(true);
+  expect(activity).toHaveBeenCalledExactlyOnceWith(state.activeAccountId, "chat-product", 1);
+  expect(store.getState().operationError).toBeUndefined();
+});
+
+it("keeps bot sends in their original chat across navigation and network recovery", async () => {
+  const { transport, store } = await setup();
+  const state = store.getState();
+  const send = deferred<void>();
+  const activity = watchSentActivity();
+  const inline = vi.spyOn(transport, "sendInlineQueryResultMessage").mockReturnValueOnce(send.promise);
+  const pending = state.sendInlineQueryResultMessage("chat-forum", "42", "9", "result", "reply", "12");
+  state.selectChat("chat-mia");
+  transport.setConnectionStatus("offline");
+  transport.setConnectionStatus("online");
+  send.resolve();
+  expect(await pending).toBe(true);
+  expect(inline).toHaveBeenCalledExactlyOnceWith("chat-forum", "42", "9", "result", "reply", "12");
+  expect(activity).toHaveBeenCalledExactlyOnceWith(state.activeAccountId, "chat-forum", 1);
+});
+
+it("blocks bot actions on the still-visible snapshot after shutdown fails", async () => {
+  const { transport, store } = await setup();
+  vi.spyOn(transport, "disconnect").mockRejectedValueOnce(new Error("shutdown failed"));
+  expect(await store.getState().switchAccount("secondary")).toBe(false);
+  const state = store.getState();
+  const start = vi.spyOn(transport, "sendBotStartMessage");
+  const lookup = vi.spyOn(transport, "getInlineQueryResults");
+  expect(await state.sendBotStartMessage("chat-product", "42")).toBe(false);
+  expect(await state.getInlineQueryResults("chat-product", "test_bot", "old")).toBeUndefined();
+  expect(start).not.toHaveBeenCalled();
+  expect(lookup).not.toHaveBeenCalled();
+});
 
 it.each(["switch", "logout"])("retires pending sends and their URLs synchronously on a failed %s", async action => {
   const { transport, store } = await setup();
