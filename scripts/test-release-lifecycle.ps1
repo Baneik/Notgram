@@ -43,6 +43,9 @@ if ($AllowUnsignedIsolated -and $DataIdentifier -ne "dev.notgram.desktop.lifecyc
 if ([bool]$PreviousInstallerPath -ne [bool]$PreviousVersion) {
     throw "PreviousInstallerPath and PreviousVersion must be supplied together."
 }
+if ($PreviousVersion -eq $version) {
+    throw "Omit PreviousInstallerPath and PreviousVersion for same-version replacement."
+}
 
 $resolvedInstaller = [System.IO.Path]::GetFullPath($InstallerPath)
 $resolvedPortable = [System.IO.Path]::GetFullPath($PortableArchive)
@@ -112,6 +115,7 @@ function Invoke-ReleaseProbe {
         [string]$Executable,
         [string]$ExpectedDistribution,
         [string]$OutputDirectory,
+        [string]$ExpectedVersion = $version,
         [switch]$RequireSignature
     )
     Test-PeFile -Path $Executable
@@ -129,7 +133,7 @@ function Invoke-ReleaseProbe {
         $payload = Get-Content -LiteralPath $output -Raw
         $probe = $payload | ConvertFrom-Json
         if ($probe.schemaVersion -ne 1 -or $probe.distribution -ne $ExpectedDistribution -or
-            $probe.version -ne $version -or $probe.runtimeVerified -ne $true) {
+            $probe.version -ne $ExpectedVersion -or $probe.runtimeVerified -ne $true) {
             throw "Release probe result is invalid."
         }
         if ($payload -match '(?i)(?:[A-Z]:\\|Users\\|phone|token|password|api_hash)') {
@@ -169,6 +173,7 @@ $sentinel = Join-Path $dataDirectory "release-lifecycle-$([Guid]::NewGuid().ToSt
 $uninstaller = $null
 $installerExecuted = $false
 $uninstalled = $false
+$requireSignature = $ExecuteInstaller -and -not $AllowUnsignedIsolated
 
 $evidence = [ordered]@{
     schemaVersion = 1
@@ -186,6 +191,10 @@ $evidence = [ordered]@{
     installer = [ordered]@{
         mode = if ($ExecuteInstaller) { "executed" } else { "artifact-only" }
         transition = if ($resolvedPreviousInstaller) { "version-upgrade" } else { "same-version-replacement" }
+        dataIdentifier = $DataIdentifier
+        signatureRequired = $requireSignature
+        previousVersion = if ($resolvedPreviousInstaller) { $PreviousVersion } else { $null }
+        startupProbeVersion = $null
         startup = "not-run"
         inPlaceUpgrade = "not-run"
         uninstall = "not-run"
@@ -205,7 +214,6 @@ try {
     if (-not (Test-Path -LiteralPath $portableLicense -PathType Leaf)) {
         throw "Portable release is missing the project license."
     }
-    $requireSignature = $ExecuteInstaller -and -not $AllowUnsignedIsolated
     Invoke-ReleaseProbe -Executable $portableExecutable -ExpectedDistribution "portable" -OutputDirectory $checkRoot -RequireSignature:$requireSignature | Out-Null
     $evidence.portable.startup = "passed"
 
@@ -225,9 +233,11 @@ try {
     $evidence.portable.dataRetained = "passed"
 
     if ($ExecuteInstaller) {
-        $signature = Get-AuthenticodeSignature -LiteralPath $resolvedInstaller
-        if ($requireSignature -and $signature.Status -ne [System.Management.Automation.SignatureStatus]::Valid) {
-            throw "Executable lifecycle checks require a valid Authenticode installer."
+        foreach ($path in @($resolvedInstaller, $resolvedPreviousInstaller)) {
+            if ($path -and $requireSignature -and
+                (Get-AuthenticodeSignature -LiteralPath $path).Status -ne [System.Management.Automation.SignatureStatus]::Valid) {
+                throw "Executable lifecycle checks require a valid Authenticode installer."
+            }
         }
         if ((Get-Item -LiteralPath $resolvedInstaller).VersionInfo.ProductVersion -ne $version) {
             throw "Current lifecycle installer version does not match version.json."
@@ -246,7 +256,15 @@ try {
             (Get-Item -LiteralPath $installedExecutable).VersionInfo.ProductVersion -ne $PreviousVersion) {
             throw "Previous installed application version is incorrect."
         }
-        Invoke-ReleaseProbe -Executable $installedExecutable -ExpectedDistribution "installed" -OutputDirectory $checkRoot -RequireSignature:$requireSignature | Out-Null
+        $initialVersion = if ($resolvedPreviousInstaller) { $PreviousVersion } else { $version }
+        if ($resolvedPreviousInstaller -and $DataIdentifier -eq "dev.notgram.desktop.lifecycle") {
+            # The isolated fixture overrides the bundle version but shares the candidate's CARGO_PKG_VERSION.
+            $fixture = Get-Content -LiteralPath (Join-Path $repositoryRoot "src-tauri/tauri.lifecycle.previous.conf.json") -Raw | ConvertFrom-Json
+            if ($PreviousVersion -eq $fixture.version) { $initialVersion = $version }
+        }
+        $initialProbe = Invoke-ReleaseProbe -Executable $installedExecutable -ExpectedDistribution "installed" `
+            -ExpectedVersion $initialVersion -OutputDirectory $checkRoot -RequireSignature:$requireSignature
+        $evidence.installer.startupProbeVersion = $initialProbe.version
         $evidence.installer.startup = "passed"
 
         Invoke-ProcessChecked -Executable $resolvedInstaller -Arguments "/S /D=$installDirectory" -FailureMessage "In-place installer upgrade failed."
@@ -279,7 +297,11 @@ try {
         "$evidenceHash  $([System.IO.Path]::GetFileName($resolvedEvidence))`n",
         [Text.UTF8Encoding]::new($false)
     )
-    Write-Host "Release lifecycle checks passed."
+    if ($ExecuteInstaller) {
+        Write-Host "Release lifecycle checks passed ($($evidence.installer.transition), $DataIdentifier)."
+    } else {
+        Write-Host "Portable checks passed. Installer checked as an artifact only, no installation performed."
+    }
 } finally {
     if ($installerExecuted -and -not $uninstalled -and -not $uninstaller -and (Test-Path -LiteralPath $installDirectory)) {
         $cleanupCandidates = @(Get-ChildItem -LiteralPath $installDirectory -Filter "uninstall*.exe" -File -ErrorAction SilentlyContinue)
