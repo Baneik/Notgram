@@ -2,6 +2,8 @@ import { expect, test, type Page } from "@playwright/test";
 
 const waitForStableFrame = async (page: Page) => {
   await expect(page.locator(".app-shell")).toBeVisible();
+  await expect(page.locator(".message-list-shell:not(.is-positioning) .poll-message")).toBeVisible();
+  await expect(page.locator(".message-positioning-placeholder")).toHaveCount(0);
   await expect(page.locator("[data-conversation-switch-snapshot]")).toHaveCount(0);
   await expect(page.locator('.motion-presence[data-motion-state="exiting"]')).toHaveCount(0);
   await page.evaluate(async () => {
@@ -36,6 +38,13 @@ for (const width of [390, 768, 1280]) {
         reducedMotion ? "reduced" : "full",
       );
       await waitForStableFrame(page);
+      const options = page.locator(".poll-message .poll-option");
+      await expect(options).toHaveCount(2);
+      expect(await options.evaluateAll(buttons => buttons.every(button => {
+        const bubble = button.closest(".message-bubble")!.getBoundingClientRect();
+        const rect = button.getBoundingClientRect();
+        return rect.left >= bubble.left && rect.right <= bubble.right;
+      }))).toBe(true);
       await expect(page).toHaveScreenshot(`motion-${width}.png`, {
         animations: "disabled",
         caret: "hide",

@@ -1854,7 +1854,7 @@ button.message-forward-label:focus-visible { outline: 2px solid var(--color-bord
 .file-message { min-width: min(320px, 62vw); display: flex; align-items: center; gap: 7px; }
 .attachment-message { min-width: 0; }
 .attachment-caption { margin-top: 6px; }
-.poll-message { width: min(100%, 340px); min-width: min(280px, 70vw); padding: 5px 3px 2px; display: grid; gap: 9px; }
+.poll-message { width: min(280px, 70vw); max-width: 100%; padding: 5px 3px 2px; display: grid; gap: 9px; }
 .poll-message > header { display: grid; gap: 3px; }
 .poll-message > header .message-rich-text { font-size: 14px; font-weight: 700; line-height: 1.35; }
 .poll-message > header small { color: var(--muted); font-size: 10px; }
