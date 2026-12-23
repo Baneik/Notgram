@@ -13,6 +13,53 @@ export interface ConversationReadingAnchor {
   activeIndex: number;
 }
 
+// Content offsets use zoomed DOM coordinates, while scrollTop uses CSS pixels.
+export const shiftReadingPoints = (reading: ConversationReadingAnchor, movement: number) =>
+  reading.points.map(point => ({ ...point, offset: point.offset - movement }));
+
+export const readingScrollTarget = (top: number, maximum: number, correction: number, scale: number) => {
+  const target = Math.max(0, Math.min(maximum, top + correction / scale));
+  return Math.abs(target - top) > 0.5 ? target : undefined;
+};
+
+interface ReadingMeasurement {
+  actualOffset: number;
+  remainingOffset: number;
+  points?: readonly {
+    index: number; width: number; height: number;
+    expectedOffset: number; actualOffset: number;
+  }[];
+}
+
+export const readingLayoutSignature = (measured: ReadingMeasurement | undefined, moving: boolean) => {
+  if (!measured || Math.abs(measured.remainingOffset) > 1) return;
+  if (!moving && measured.points?.some(point => Math.abs(point.actualOffset - point.expectedOffset) > 1)) return;
+  // Live wheel input moves the actual and expected offsets together. Only
+  // changes in the layout or surviving anchor should restart settlement.
+  const points = measured.points?.map(point =>
+    `${point.index}:${point.width.toFixed(1)}:${point.height.toFixed(1)}` +
+    (moving ? "" : `:${point.actualOffset.toFixed(1)}`),
+  ).join(";");
+  return `${moving ? "" : measured.actualOffset.toFixed(1)}:${points ?? ""}`;
+};
+
+interface ReadingSettlement {
+  frames: number;
+  stableFrames: number;
+  signature?: string;
+}
+
+const STABLE_FRAMES = 6;
+const MAX_FRAMES = 18;
+
+export const advanceReadingSettlement = (previous: ReadingSettlement | undefined, signature?: string) => {
+  const frames = (previous?.frames ?? 0) + 1;
+  const stableFrames = signature === undefined ? 0 :
+    previous?.signature === signature ? previous.stableFrames + 1 : 1;
+  const settled = stableFrames >= STABLE_FRAMES;
+  return { frames, stableFrames, signature, settled, timedOut: !settled && frames >= MAX_FRAMES };
+};
+
 const rowSelector = "[data-message-id], [data-caption-message-id]";
 const contentClasses = ["message-rich-text", "photo-preview", "attachment-message", "poll-message"];
 const contentSelector = contentClasses.map(name => `.${name}`).join(", ");

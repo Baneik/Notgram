@@ -19,7 +19,8 @@ import { motionScrollBehavior } from "../utils/motionPreference";
 import { captureMessageRemoval } from "../utils/messageRemovalMotion";
 import { observeConversationRowSizes } from "../utils/conversationRowSizes";
 import {
-  captureConversationReadingAnchor, measureConversationReadingAnchor, type ConversationReadingAnchor,
+  advanceReadingSettlement, captureConversationReadingAnchor, measureConversationReadingAnchor,
+  readingLayoutSignature, readingScrollTarget, shiftReadingPoints, type ConversationReadingAnchor,
 } from "../utils/conversationReadingAnchor";
 import { observeConversationViewportDiagnostics } from "../utils/conversationViewportDiagnostics";
 import {
@@ -100,8 +101,6 @@ const BOTTOM_RECONCILE_MAX_VERIFICATION_PASSES = 2;
 const BOTTOM_MOTION_RECONCILE_MAX_FRAMES = 36;
 const BOTTOM_MOTION_RECONCILE_STABLE_FRAMES = BOTTOM_MOTION_RECONCILE_MAX_FRAMES + 1;
 const ANCHOR_RECONCILE_STABLE_FRAMES = 6;
-const CONTENT_ANCHOR_RECONCILE_MAX_FRAMES = 18;
-const CONTENT_ANCHOR_RECONCILE_STABLE_FRAMES = 6;
 const NAVIGATION_RECONCILE_STABLE_FRAMES = 6;
 const HISTORY_SNAPSHOT_MAX_MS = 750;
 const ENTRY_ANCHOR_LOAD_TIMEOUT_MS = 10_000;
@@ -1235,11 +1234,9 @@ export const useConversationScroll = ({
   ) => {
     let wroteScrollTop = false;
     if (Math.abs(correction) > 0.5) {
-      // DOM rects include interface zoom; scrollTop uses unscaled CSS pixels.
       const scale = element.getBoundingClientRect().height / element.offsetHeight || 1;
-      const scrollTop = element.scrollTop;
-      const nextTop = Math.max(0, Math.min(bottomScrollTop(element), scrollTop + correction / scale));
-      if (Math.abs(nextTop - scrollTop) > 0.5) {
+      const nextTop = readingScrollTarget(element.scrollTop, bottomScrollTop(element), correction, scale);
+      if (nextTop !== undefined) {
         anchorCorrectionUntilRef.current = performance.now() + 120;
         writeConversationScrollTop(element, nextTop, scrollWriter.anchor);
         wroteScrollTop = true;
@@ -1267,7 +1264,7 @@ export const useConversationScroll = ({
       if (movement) {
         const scale = element.getBoundingClientRect().height / element.offsetHeight || 1;
         const offset = movement * scale;
-        reading.points = reading.points.map(point => ({ ...point, offset: point.offset - offset }));
+        reading.points = shiftReadingPoints(reading, offset);
         owner.offset -= offset;
       }
       expectedOffset = owner.offset;
@@ -1350,8 +1347,7 @@ export const useConversationScroll = ({
     const scale = element.getBoundingClientRect().height / element.offsetHeight || 1;
     const movement = includeUserScroll ? (element.scrollTop - checkpoint.scrollTop) * scale : 0;
     if (movement) {
-      checkpoint.reading = { ...checkpoint.reading,
-        points: checkpoint.reading.points.map(point => ({ ...point, offset: point.offset - movement })) };
+      checkpoint.reading = { ...checkpoint.reading, points: shiftReadingPoints(checkpoint.reading, movement) };
       memory.anchorOffset -= movement;
     }
     const point = measureConversationReadingAnchor(element, checkpoint.reading)[0];
@@ -1474,9 +1470,7 @@ export const useConversationScroll = ({
       preserveUserMotion,
     };
     contentAnchorOwnerRef.current = owner;
-    let remainingFrames = CONTENT_ANCHOR_RECONCILE_MAX_FRAMES;
-    let stableFrames = 0;
-    let previousSignature = "";
+    let settlement: ReturnType<typeof advanceReadingSettlement> | undefined;
     const settle = () => {
       contentAnchorFrameRef.current = undefined;
       if (
@@ -1491,27 +1485,16 @@ export const useConversationScroll = ({
         : restored?.measurement;
       const readingMovesWithInput = preserveUserMotion && userScrollDirectionRef.current === "up" &&
         performance.now() <= userIntentUntilRef.current;
-      if (measured && Math.abs(measured.remainingOffset) <= 1 && (readingMovesWithInput ||
-        measured.points?.every(point => Math.abs(point.actualOffset - point.expectedOffset) <= 1) !== false)) {
-        // A wheel moves both the expected and measured offsets. Only changes
-        // to the layout or surviving anchor should restart a live prepend.
-        const position = readingMovesWithInput ? "" : `${element.scrollTop.toFixed(1)}:${measured.actualOffset.toFixed(1)}`;
-        const points = measured.points?.map(point =>
-          `${point.index}:${point.width.toFixed(1)}:${point.height.toFixed(1)}` +
-          (readingMovesWithInput ? "" : `:${point.actualOffset.toFixed(1)}`),
-        ).join(";");
-        const signature = `${element.scrollHeight}:${position}:${points ?? ""}`;
-        stableFrames = signature === previousSignature ? stableFrames + 1 : 1;
-        previousSignature = signature;
-      } else {
-        stableFrames = 0;
-      }
-      remainingFrames -= 1;
-      if (stableFrames < CONTENT_ANCHOR_RECONCILE_STABLE_FRAMES && remainingFrames > 0) {
+      const layout = readingLayoutSignature(measured, readingMovesWithInput);
+      // Avoid reading scroll geometry on a frame that is already known to be unstable.
+      const signature = layout === undefined ? undefined :
+        `${element.scrollHeight}:${readingMovesWithInput ? "" : element.scrollTop.toFixed(1)}:${layout}`;
+      settlement = advanceReadingSettlement(settlement, signature);
+      if (!settlement.settled && !settlement.timedOut) {
         contentAnchorFrameRef.current = requestAnimationFrame(settle);
       } else {
         contentAnchorOwnerRef.current = undefined;
-        onSettled?.(stableFrames < CONTENT_ANCHOR_RECONCILE_STABLE_FRAMES);
+        onSettled?.(settlement.timedOut);
       }
     };
     settle();
