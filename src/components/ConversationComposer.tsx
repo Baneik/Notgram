@@ -80,6 +80,7 @@ import { MediaSpoiler } from "./Spoiler";
 import { StableImage } from "./StableImage";
 import { Avatar } from "./Avatar";
 import { ComposerInput, type ComposerInputElement } from "./ComposerInput";
+import "./composerSuggestions.css";
 
 interface ConversationComposerProps {
   chatId: string;

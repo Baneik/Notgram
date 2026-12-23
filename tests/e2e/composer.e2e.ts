@@ -1025,3 +1025,42 @@ test("canceling a draft reply removes the persisted reply target", async ({ page
   await expect(sent).toBeVisible();
   await expect(sent.locator(".message-reply-preview")).toHaveCount(0);
 });
+
+for (const width of [390, 1280]) {
+  test(`composer suggestion panels keep focus and highlight the active row at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 720 });
+    await page.goto("/");
+    await page.locator('.chat-list[data-active=true] [data-chat-id="chat-product"]').click();
+    const composer = page.getByRole("textbox", { name: "消息内容" });
+    await composer.click();
+    for (const [query, panel, rowRole] of [
+      ["/", page.getByRole("listbox", { name: "机器人命令建议" }), "option"],
+      ["@i", page.getByRole("listbox", { name: "提及成员" }), "option"],
+      ["@notgram_bot release", page.getByRole("region", { name: "Inline 查询结果" }), "button"],
+    ] as const) {
+      await page.mouse.move(0, 0);
+      await composer.fill(query);
+      await expect(panel).toHaveCSS("position", "absolute");
+      const rows = panel.getByRole(rowRole);
+      const first = rows.first();
+      const second = rows.nth(1);
+      await expect(second).toBeVisible();
+      const idle = await second.evaluate(row => getComputedStyle(row).backgroundColor);
+      if (rowRole === "button") {
+        await second.hover();
+      } else {
+        await expect(first).toHaveAttribute("aria-selected", "true");
+        await page.keyboard.press("ArrowDown");
+        await expect(second).toHaveAttribute("aria-selected", "true");
+      }
+      await expect(composer).toBeFocused();
+      await expect(second).not.toHaveCSS("background-color", idle);
+      await expect(first).toHaveCSS("background-color", idle);
+      const highlight = await second.evaluate(row => getComputedStyle(row).backgroundColor);
+      await first.hover();
+      await expect(first).toHaveCSS("background-color", highlight);
+      await expect(second).toHaveCSS("background-color", idle);
+      await expect(composer).toBeFocused();
+    }
+  });
+}

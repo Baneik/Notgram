@@ -2368,41 +2368,6 @@ html.reduce-motion .audio-disc { animation: none; }
 .composer-wrap.is-file-drop-target { outline: 1px solid var(--accent); outline-offset: -1px; }
 .chat-row[data-attachment-hover="true"] { outline: 1px solid var(--accent); outline-offset: -1px; }
 .composer-wrap.has-attachments .composer-input, .composer-wrap.is-file-dragging .composer-input { max-height: min(290px, calc(var(--composer-available-height, 80vh) * .22)); }
-.bot-suggestion-panel, .mention-suggestion-panel, .inline-query-panel { position: absolute; z-index: 8; right: 6px; bottom: calc(var(--composer-input-height, 50px) + 6px); width: min(460px, calc(100% - 12px)); max-height: min(300px, var(--composer-panel-height, 48vh)); overflow-y: auto; overscroll-behavior: contain; display: grid; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); box-shadow: 0 10px 30px var(--color-shadow); }
-.bot-suggestion-panel { left: 6px; right: auto; width: max-content; min-width: min(300px, calc(100% - 12px)); max-width: min(520px, calc(100% - 12px)); max-height: min(360px, var(--composer-panel-height, 48vh)); border-radius: 6px; scrollbar-width: none; text-align: left; }
-.bot-suggestion-panel::-webkit-scrollbar { display: none; width: 0; height: 0; }
-.mention-suggestion-panel { left: 6px; right: auto; width: max-content; max-width: min(360px, calc(100% - 12px)); max-height: min(360px, var(--composer-panel-height, 48vh)); border-radius: 6px; }
-.bot-suggestion-panel button, .mention-suggestion-panel button, .inline-query-result, .inline-query-more { min-width: 0; padding: 9px 11px; display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: center; gap: 8px; color: var(--ink); text-align: left; border: 0; border-bottom: 1px solid var(--line); background: transparent; cursor: pointer; font: inherit; }
-.bot-suggestion-panel button { min-height: 44px; padding: 6px 10px; grid-template-columns: 22px minmax(0, 1fr); align-content: center; gap: 7px; }
-.bot-suggestion-panel button > .avatar { width: 22px; height: 22px; flex: 0 0 22px; font-size: 9px; }
-.mention-suggestion-panel button { width: 100%; min-height: 58px; padding: 7px 10px; grid-template-columns: auto minmax(0, 1fr) auto; }
-.bot-suggestion-group { min-width: 0; display: grid; border-bottom: 1px solid var(--line); }
-.bot-suggestion-group:last-child { border-bottom: 0; }
-.bot-suggestion-group-heading { box-sizing: border-box; width: 100%; min-width: 0; height: 29px; min-height: 29px; padding: 0 10px; display: flex; align-items: center; gap: 7px; color: var(--muted); background: color-mix(in srgb, var(--color-accent-soft) 64%, var(--surface)); }
-.bot-suggestion-group-heading strong, .bot-suggestion-group-heading small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bot-suggestion-group-heading strong { color: var(--ink); font-size: 12px; font-weight: 650; line-height: 1.15; }
-.bot-suggestion-group-heading small { color: var(--muted); font-size: 10.5px; line-height: 1.15; }
-.bot-suggestion-group button:last-child { border-bottom: 0; }
-.bot-suggestion-panel button:hover, .bot-suggestion-panel button.is-active, .mention-suggestion-panel button:hover, .mention-suggestion-panel button.is-active, .inline-query-result:hover, .inline-query-more:hover { background: var(--surface-hover); }
-.bot-suggestion-copy { min-width: 0; display: grid; gap: 2px; }
-.mention-suggestion-panel .avatar { width: 34px; height: 34px; flex: 0 0 34px; }
-.mention-suggestion-copy { min-width: 0; display: grid; gap: 3px; }
-.mention-suggestion-copy strong, .mention-suggestion-copy small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mention-suggestion-copy strong { font-size: 13px; font-weight: 650; }
-.mention-suggestion-copy small { color: var(--muted); font-size: 11px; }
-.mention-suggestion-panel kbd { min-width: 40px; padding: 3px 5px; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; background: var(--color-bg-control); text-align: center; font-family: inherit; font-size: 10px; line-height: 1.1; }
-.bot-suggestion-command { min-width: 0; display: flex; align-items: baseline; gap: 7px; }
-.bot-suggestion-panel .bot-suggestion-command strong { overflow: hidden; color: var(--accent); text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
-.bot-suggestion-panel .bot-suggestion-command small { overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; font-size: 10px; }
-.bot-suggestion-panel .bot-suggestion-description { min-width: 0; overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
-.inline-query-result strong { font-size: 12px; }
-.inline-query-result small { min-width: 0; overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; font-size: 10px; }
-.inline-query-panel { grid-template-columns: minmax(0, 1fr); }
-.inline-query-result { grid-template-columns: auto minmax(0, 1fr); }
-.inline-query-result > span:last-child { min-width: 0; display: grid; gap: 3px; }
-.inline-query-result-kind { min-width: 36px; padding: 3px 5px; color: var(--accent); border: 1px solid var(--accent-soft); border-radius: 4px; text-align: center; font-size: 9px; }
-.inline-query-loading { min-height: 42px; display: flex; align-items: center; justify-content: center; gap: 7px; color: var(--muted); font-size: 11px; }
-.inline-query-more { display: block; color: var(--accent); text-align: center; font-size: 11px; }
 .composer-connection-status {
   /* Recovery feedback must not resize the timeline or move the reading anchor. */
   position: absolute; bottom: calc(100% + 8px); left: 50%; z-index: 5; transform: translateX(-50%);
