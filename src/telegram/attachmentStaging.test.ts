@@ -51,6 +51,8 @@ it("shares staged draft bytes with uploads only for the same account", async () 
     .toEqual(["first", "second"].map(accountId => ({
       accountId, token: `blob-${accountId}`, offset: 0, dataBase64: btoa("draft"),
     })));
+  // Draft staging looks up the first owner once. Each upload resolves one owner for both bytes and IPC.
+  expect(invoke.mock.calls.filter(([command]) => command === "telegram_account_state")).toHaveLength(3);
 });
 
 it("encodes inline file bytes across the string conversion boundary without native staging", async () => {

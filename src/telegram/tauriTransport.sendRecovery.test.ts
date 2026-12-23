@@ -7,10 +7,59 @@ import type { TdObject } from "./tdlibMapper";
 type Internal = {
   request: (request: TdObject) => Promise<TdObject>;
   mentionService: { prepare: () => Promise<void> };
+  sessionGeneration: number;
+  emitMessage: (message: TdObject) => void;
+  requestPreparedPastedFiles: () => Promise<boolean>;
 };
 
 describe("native send recovery boundaries", () => {
   afterEach(() => vi.useRealTimers());
+
+  it("stops before Markdown parsing if the workspace retires during mention preparation", async () => {
+    const transport = new TauriTelegramTransport();
+    const internal = transport as unknown as Internal;
+    const scope = new AbortController();
+    internal.mentionService.prepare = async () => scope.abort();
+    internal.request = vi.fn(async () => ({ "@type": "ok" }));
+    await expect(transport.sendMessage({ chatId: "7", text: "**hello**", signal: scope.signal }))
+      .rejects.toMatchObject({ name: "AbortError" });
+    expect(internal.request).not.toHaveBeenCalled();
+  });
+
+  it.each(["sendSticker", "sendAnimation", "sendMessage"] as const)(
+    "does not publish a late %s response through the replacement session", async method => {
+      const transport = new TauriTelegramTransport();
+      const internal = transport as unknown as Internal;
+      internal.emitMessage = vi.fn();
+      internal.request = async () => {
+        internal.sessionGeneration++;
+        return { "@type": "message", id: 91, chat_id: 7 };
+      };
+      const operation = method === "sendMessage" ? transport.sendMessage({ chatId: "7", text: "old" })
+        : transport[method]({ chatId: "7", asset: { id: "local", fileId: 1, fileName: "local",
+          kind: method === "sendSticker" ? "sticker" : "animation" } });
+      await expect(operation).rejects.toThrow("发送已取消");
+      expect(internal.emitMessage).not.toHaveBeenCalled();
+    });
+
+  it.each(["upload", "progress"])("stops a batch retired during %s before staging another group", async stage => {
+    const transport = new TauriTelegramTransport();
+    const internal = transport as unknown as Internal;
+    const scope = new AbortController();
+    const second = new File(["next"], "next.txt");
+    const read = vi.spyOn(second, "arrayBuffer");
+    const accepted = vi.fn(async () => { if (stage === "progress") scope.abort(); });
+    internal.requestPreparedPastedFiles = vi.fn(async () => {
+      if (stage === "upload") scope.abort();
+      return true;
+    });
+    await expect(transport.sendFiles({ chatId: "7", signal: scope.signal, onGroupAccepted: accepted,
+      attachments: [{ file: new File(["gif"], "a.gif"), kind: "animation" }, { file: second, kind: "document" }] }))
+      .rejects.toMatchObject({ name: "AbortError" });
+    expect(internal.requestPreparedPastedFiles).toHaveBeenCalledOnce();
+    expect(accepted).toHaveBeenCalledTimes(stage === "progress" ? 1 : 0);
+    expect(read).not.toHaveBeenCalled();
+  });
 
   it.each([500, 502, 503, 429])("allows replay after explicit TDLib rejection %s", async code => {
     const transport = new TauriTelegramTransport();

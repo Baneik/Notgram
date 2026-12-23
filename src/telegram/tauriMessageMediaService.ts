@@ -226,7 +226,7 @@ export interface TauriMessageMediaServiceContext {
   refreshChat: (chatId: string) => Promise<TdObject>;
   fileDownloads: FileDownloadQueue;
   updateFile: (file?: TdObject) => void;
-  requestPreparedFile: (chatId: string, topicId?: string) => Promise<boolean>;
+  requestPreparedFile: (chatId: string, topicId?: string, signal?: AbortSignal) => Promise<boolean>;
   requestPreparedPastedFiles: (
     chatId: string,
     files: PreparedPastedAttachment[],
@@ -236,6 +236,7 @@ export interface TauriMessageMediaServiceContext {
     replyToMessageId?: string,
     replyQuote?: { text: string; position: number },
     disableNotification?: boolean,
+    accountId?: string,
   ) => Promise<boolean>;
 }
 
@@ -672,7 +673,17 @@ export class TauriMessageMediaService {
     return true;
   }
 
+  private sendGuard(signal?: AbortSignal) {
+    const generation = this.context.sessionGeneration();
+    signal?.throwIfAborted();
+    return () => {
+      signal?.throwIfAborted();
+      if (generation !== this.context.sessionGeneration()) throw new Error(translate("账号已切换，发送已取消"));
+    };
+  }
+
   async sendSticker(input: SendEmojiAssetInput) {
+    const assertCurrent = this.sendGuard(input.signal);
     const response = await this.context.request({
       "@type": "sendMessage",
       chat_id: numericId(input.chatId),
@@ -693,10 +704,12 @@ export class TauriMessageMediaService {
         emoji: input.asset.emoji ?? "",
       },
     });
+    assertCurrent();
     if (response["@type"] === "message") this.context.emitMessage(response, true);
   }
 
   async sendAnimation(input: SendEmojiAssetInput) {
+    const assertCurrent = this.sendGuard(input.signal);
     const response = await this.context.request({
       "@type": "sendMessage",
       chat_id: numericId(input.chatId),
@@ -721,16 +734,19 @@ export class TauriMessageMediaService {
         has_spoiler: false,
       },
     });
+    assertCurrent();
     if (response["@type"] === "message") this.context.emitMessage(response, true);
   }
 
   async sendMessage(input: SendMessageInput) {
-    const generation = this.context.sessionGeneration();
+    const assertCurrent = this.sendGuard(input.signal);
     await this.context.prepareMentions(input.chatId, input.text, input.entities).catch(error => {
+      assertCurrent();
       throw classifySendError(error, true);
     });
+    assertCurrent();
     const text = await this.formattedTextInput(input.text, input.entities);
-    if (generation !== this.context.sessionGeneration()) throw new Error(translate("账号已切换，发送已取消"));
+    assertCurrent();
     const response = await this.context.request({
       "@type": "sendMessage",
       chat_id: numericId(input.chatId),
@@ -739,8 +755,9 @@ export class TauriMessageMediaService {
       options: messageSendOptions(input.disableNotification, input.sendingId),
       reply_markup: null,
       input_message_content: inputMessageText(text, input.clearDraft !== false),
-    }).catch(error => { throw classifySendError(error); });
-    if (generation === this.context.sessionGeneration() && response["@type"] === "message") this.context.emitMessage(response, true);
+    }).catch(error => { assertCurrent(); throw classifySendError(error); });
+    assertCurrent();
+    if (response["@type"] === "message") this.context.emitMessage(response, true);
   }
 
   async getStickerOutline(fileId: number): Promise<string> {
@@ -1083,13 +1100,16 @@ export class TauriMessageMediaService {
   }
 
   async sendFile(input: SendFileInput) {
-    return input.file
-      ? this.sendFiles({
-          chatId: input.chatId,
-          topicId: input.topicId,
-          attachments: [await inspectOutgoingAttachment(input.file)],
-        })
-      : this.context.requestPreparedFile(input.chatId, input.topicId);
+    const assertCurrent = this.sendGuard(input.signal);
+    const { chatId, topicId, file, signal } = input;
+    if (!file) {
+      const sent = await this.context.requestPreparedFile(chatId, topicId, signal);
+      assertCurrent();
+      return sent;
+    }
+    const attachment = await inspectOutgoingAttachment(file);
+    assertCurrent();
+    return this.sendFiles({ chatId, topicId, signal, attachments: [attachment] });
   }
 
   async sendFiles(input: SendFilesInput) {
@@ -1097,19 +1117,24 @@ export class TauriMessageMediaService {
     if (input.attachments.reduce((sum, attachment) => sum + attachment.file.size + (attachment.thumbnail?.size ?? 0), 0) > MAX_ATTACHMENT_BATCH_BYTES) {
       throw new Error(translate("附件总大小超过离线发件箱单批次上限 512 MB"));
     }
-    const generation = this.context.sessionGeneration();
+    const assertCurrent = this.sendGuard(input.signal);
     await this.context.prepareMentions(input.chatId, input.caption ?? "", input.captionEntities).catch(error => {
+      assertCurrent();
       throw classifySendError(error, true);
     });
-    if (generation !== this.context.sessionGeneration()) throw new Error(translate("账号已切换，发送已取消"));
+    assertCurrent();
+    // Resolve the owner once for all blobs and the final IPC request, including fallback files.
+    const accountId = nativeAttachmentsAvailable() ? await activeNativeAccount() : undefined;
+    assertCurrent();
     const groups = groupOutgoingAttachments(input.attachments);
     let captionPending = input.caption;
     let captionEntitiesPending = input.captionEntities;
     for (const group of groups) {
       const files = await Promise.all(group.map(async attachment => ({
-        ...await this.preparePastedAttachment(attachment), ...(input.sendingId ? { sendingId: input.sendingId } : {}),
+        ...await this.preparePastedAttachment(attachment, accountId, assertCurrent),
+        ...(input.sendingId ? { sendingId: input.sendingId } : {}),
       })));
-      if (generation !== this.context.sessionGeneration()) throw new Error(translate("账号已切换，发送已取消"));
+      assertCurrent();
       const sent = await this.context.requestPreparedPastedFiles(
         input.chatId,
         files,
@@ -1121,9 +1146,12 @@ export class TauriMessageMediaService {
           ? { text: input.replyQuote.text, position: input.replyQuote.position }
           : undefined,
         input.disableNotification,
-      ).catch(error => { throw classifySendError(error); });
+        accountId,
+      ).catch(error => { assertCurrent(); throw classifySendError(error); });
+      assertCurrent();
       if (!sent) return false;
       await input.onGroupAccepted?.(group);
+      assertCurrent();
       captionPending = undefined;
       captionEntitiesPending = undefined;
     }
@@ -1160,9 +1188,9 @@ export class TauriMessageMediaService {
     }
   }
 
-  private preparePastedFile = async (file: File): Promise<PreparedPastedFile> => {
-    if (nativeAttachmentsAvailable()) {
-      const blob = await persistNativeBlob(file, await activeNativeAccount());
+  private preparePastedFile = async (file: File, accountId?: string): Promise<PreparedPastedFile> => {
+    if (accountId !== undefined) {
+      const blob = await persistNativeBlob(file, accountId);
       return { name: file.name, mimeType: file.type || "application/octet-stream", blobToken: blob.token };
     }
     return {
@@ -1174,12 +1202,18 @@ export class TauriMessageMediaService {
 
   private preparePastedAttachment = async (
     attachment: SendFilesInput["attachments"][number],
+    accountId: string | undefined,
+    assertCurrent: () => void,
   ): Promise<PreparedPastedAttachment> => {
+    const prepare = (file: File) => {
+      assertCurrent();
+      return this.preparePastedFile(file, accountId);
+    };
     const file = attachment.kind === "photo"
       ? await prepareHighQualityPhoto(attachment.file)
       : attachment.file;
     return {
-      ...await this.preparePastedFile(file),
+      ...await prepare(file),
       kind: attachment.kind,
       width: attachment.width,
       height: attachment.height,
@@ -1187,11 +1221,11 @@ export class TauriMessageMediaService {
       title: attachment.title,
       performer: attachment.performer,
       thumbnail: attachment.thumbnail
-        ? await this.preparePastedFile(attachment.thumbnail)
+        ? await prepare(attachment.thumbnail)
         : undefined,
       fallback: file === attachment.file
         ? undefined
-        : await this.preparePastedFile(attachment.file),
+        : await prepare(attachment.file),
       hasSpoiler: attachment.hasSpoiler,
       showCaptionAboveMedia: attachment.showCaptionAboveMedia,
     };

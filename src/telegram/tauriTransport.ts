@@ -449,26 +449,8 @@ export class TauriTelegramTransport implements TelegramTransport {
     refreshChat: (chatId) => this.refreshChat(chatId),
     fileDownloads: this.fileDownloads,
     updateFile: (file) => this.updateFile(file),
-    requestPreparedFile: (chatId, topicId) => this.requestPreparedFile(chatId, topicId),
-    requestPreparedPastedFiles: (
-      chatId,
-      files,
-      caption,
-      captionEntities,
-      topicId,
-      replyToMessageId,
-      replyQuote,
-      disableNotification,
-    ) => this.requestPreparedPastedFiles(
-      chatId,
-      files,
-      caption,
-      captionEntities,
-      topicId,
-      replyToMessageId,
-      replyQuote,
-      disableNotification,
-    ),
+    requestPreparedFile: (...args) => this.requestPreparedFile(...args),
+    requestPreparedPastedFiles: (...args) => this.requestPreparedPastedFiles(...args),
   });
   private updateHandlers: TdUpdateHandlers = {
     authorization: (update) => this.handleAuthorizationUpdate(update),
@@ -2587,8 +2569,10 @@ export class TauriTelegramTransport implements TelegramTransport {
     if (generation !== this.syncGeneration) throw new Error("TDLib synchronization superseded");
   }
 
-  private async requestPreparedFile(chatId: string, topicId?: string) {
+  private async requestPreparedFile(chatId: string, topicId?: string, signal?: AbortSignal) {
+    const generation = this.sessionGeneration;
     return this.requestBroker.requestPreparedFile(chatId, (error) => {
+      if (signal?.aborted || generation !== this.sessionGeneration) return;
       this.listener?.({ type: "sync.error", message: error.message, fatal: false });
     }, topicId);
   }
@@ -2602,10 +2586,11 @@ export class TauriTelegramTransport implements TelegramTransport {
     replyToMessageId?: string,
     replyQuote?: { text: string; position: number },
     disableNotification = false,
+    accountId?: string,
   ) {
     return this.requestBroker.requestPreparedPastedFiles(chatId, files, caption, (error) => {
       this.listener?.({ type: "sync.error", message: error.message, fatal: false });
-    }, topicId, captionEntities, replyToMessageId, replyQuote, disableNotification);
+    }, topicId, captionEntities, replyToMessageId, replyQuote, disableNotification, accountId);
   }
 
 

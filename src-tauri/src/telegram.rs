@@ -651,10 +651,6 @@ impl TelegramRuntime {
         self.send_internal(request, None, None)
     }
 
-    fn send_with_fallback(&self, request: &Value, fallback: Value) -> Result<(), String> {
-        self.send_internal(request, Some(fallback), None)
-    }
-
     fn active_client_id(&self) -> Result<i32, String> {
         self.inner
             .lock()
@@ -1399,7 +1395,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn chat_photo_cannot_be_sent_to_a_closing_or_replaced_client() {
+    fn uploads_cannot_be_sent_to_a_closing_or_replaced_client() {
         let runtime = TelegramRuntime::new();
         let set_client = |id, phase| {
             let mut inner = runtime.inner.lock().unwrap();
@@ -1415,6 +1411,12 @@ mod tests {
                 runtime.send_internal(&request, None, Some(owner)),
                 Err("Upload session changed".into())
             );
+            let upload = json!({ "@type": "sendMessage", "chat_id": 72 });
+            assert_eq!(
+                runtime.send_internal(&upload, Some(upload.clone()), Some(owner)),
+                Err("Upload session changed".into())
+            );
+            assert!(runtime.fallback_requests.lock().unwrap().is_empty());
         }
     }
 
@@ -2044,6 +2046,7 @@ pub async fn telegram_send_pasted_files(
 ) -> Result<bool, String> {
     validate_webview_extra(&extra)?;
     let sending_id = upload_sending_id(&files)?;
+    let owner = runtime.active_client_id()?;
     let active_account = crate::storage::account::active_account_id(&app)?;
     if account_id
         .as_ref()
@@ -2275,11 +2278,7 @@ pub async fn telegram_send_pasted_files(
     {
         return Err("Upload session changed".into());
     }
-    if let Some(fallback_request) = fallback_request {
-        runtime.send_with_fallback(&request, fallback_request)?;
-    } else {
-        runtime.send(&request)?;
-    }
+    runtime.send_internal(&request, fallback_request, Some(owner))?;
     cache_guard.keep();
     Ok(true)
 }
@@ -2293,6 +2292,7 @@ pub async fn telegram_pick_and_send_file(
     runtime: State<'_, TelegramRuntime>,
 ) -> Result<bool, String> {
     validate_webview_extra(&extra)?;
+    let owner = runtime.active_client_id()?;
     let Some(selected) = app
         .dialog()
         .file()
@@ -2308,9 +2308,8 @@ pub async fn telegram_pick_and_send_file(
     if topic_id.is_some_and(|id| id <= 0) {
         return Err("Invalid forum topic identifier".to_string());
     }
-    runtime.send(&prepared_file_request_with_topic(
-        chat_id, &extra, &file, topic_id,
-    )?)?;
+    let request = prepared_file_request_with_topic(chat_id, &extra, &file, topic_id)?;
+    runtime.send_internal(&request, None, Some(owner))?;
     Ok(true)
 }
 

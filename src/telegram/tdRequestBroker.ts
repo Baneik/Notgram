@@ -1,4 +1,3 @@
-import { activeNativeAccount, nativeAttachmentsAvailable } from "../media/nativeBlobs";
 import { translate } from "../i18n";
 import { invoke } from "@tauri-apps/api/core";
 import { tdNumber, type TdObject } from "./tdlibMapper";
@@ -107,6 +106,7 @@ export class TdRequestBroker {
     replyToMessageId?: string,
     replyQuote?: { text: string; position: number },
     disableNotification = false,
+    accountId?: string,
   ) {
     const extra = crypto.randomUUID();
     const response = this.waitForResponse(extra, translate("附件上传未完成"), 120_000, this.onSendTimeout);
@@ -114,7 +114,7 @@ export class TdRequestBroker {
     void onError;
     try {
       const sent = await this.invokeCommand("telegram_send_pasted_files", {
-        accountId: nativeAttachmentsAvailable() ? await activeNativeAccount() : undefined,
+        accountId,
         chatId: numericId(chatId),
         topicId: topicId ? numericId(topicId) : undefined,
         extra,

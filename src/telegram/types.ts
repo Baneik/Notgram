@@ -1231,7 +1231,12 @@ export type TelegramEvent =
   | { type: "user.upsert"; user: User; cacheRelevant?: boolean }
   | { type: "sync.error"; message: string; fatal?: boolean };
 
-export interface SendMessageInput {
+interface SendScope {
+  /** Workspace lifetime only. Never persist it or include it in TDLib payloads. */
+  signal?: AbortSignal;
+}
+
+export interface SendMessageInput extends SendScope {
   sendingId?: number;
   chatId: string;
   topicId?: string;
@@ -1243,7 +1248,7 @@ export interface SendMessageInput {
   disableNotification?: boolean;
 }
 
-export interface SendEmojiAssetInput {
+export interface SendEmojiAssetInput extends SendScope {
   sendingId?: number;
   chatId: string;
   topicId?: string;
@@ -1322,7 +1327,7 @@ export interface SetChatMessageAutoDeleteTimeInput {
   messageAutoDeleteTime: number;
 }
 
-export interface SendFileInput {
+export interface SendFileInput extends SendScope {
   chatId: string;
   topicId?: string;
   file?: File;
@@ -1343,7 +1348,7 @@ export interface OutgoingAttachment {
   showCaptionAboveMedia?: boolean;
 }
 
-export interface SendFilesInput {
+export interface SendFilesInput extends SendScope {
   sendingId?: number;
   onGroupAccepted?: (attachments: OutgoingAttachment[]) => Promise<void>;
   chatId: string;

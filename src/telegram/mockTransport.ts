@@ -2344,6 +2344,7 @@ export class MockTelegramTransport implements TelegramTransport {
   }
 
   async sendSticker(input: SendEmojiAssetInput) {
+    input.signal?.throwIfAborted();
     this.appendEmojiAsset(input, "sticker");
     const accountId = this.accountState.activeAccountId;
     const recent = this.recentStickerAssets.get(accountId) ?? mockStickerSets[0].stickers.slice(0, 4);
@@ -2352,6 +2353,7 @@ export class MockTelegramTransport implements TelegramTransport {
   }
 
   async sendAnimation(input: SendEmojiAssetInput) {
+    input.signal?.throwIfAborted();
     this.appendEmojiAsset(input, "animation");
   }
 
@@ -2417,7 +2419,8 @@ export class MockTelegramTransport implements TelegramTransport {
     };
   }
 
-  async sendMessage({ chatId, topicId, text, entities, replyToMessageId, replyQuote, clearDraft = true, sendingId }: SendMessageInput) {
+  async sendMessage({ chatId, topicId, text, entities, replyToMessageId, replyQuote, clearDraft = true, sendingId, signal }: SendMessageInput) {
+    signal?.throwIfAborted();
     const replyTarget = replyToMessageId
       ? this.snapshot.messages.find(
           (message) => message.chatId === chatId && message.topicId === topicId && message.id === replyToMessageId,
@@ -2637,9 +2640,10 @@ export class MockTelegramTransport implements TelegramTransport {
     this.listener?.({ type: "message.upsert", message: clone(message) });
   }
 
-  async sendFile({ chatId, topicId, file }: SendFileInput) {
+  async sendFile({ chatId, topicId, file, signal }: SendFileInput) {
     if (!file) return false;
     return this.sendFiles({
+      signal,
       chatId,
       topicId,
       attachments: [{
@@ -2650,6 +2654,7 @@ export class MockTelegramTransport implements TelegramTransport {
   }
 
   async sendFiles({
+    signal,
     sendingId,
     chatId,
     topicId,
@@ -2661,6 +2666,12 @@ export class MockTelegramTransport implements TelegramTransport {
     onGroupAccepted,
   }: SendFilesInput) {
     if (attachments.length === 0) return false;
+    const generation = this.sessionGeneration;
+    const assertCurrent = () => {
+      signal?.throwIfAborted();
+      if (generation !== this.sessionGeneration) throw new TdSessionSupersededError();
+    };
+    assertCurrent();
     for (const [groupIndex, group] of groupOutgoingAttachments(attachments).entries()) {
       const albumId = group.length > 1 ? `mock-album-${crypto.randomUUID()}` : undefined;
       const captionIndex = outgoingAlbumCaptionIndex(group);
@@ -2668,6 +2679,7 @@ export class MockTelegramTransport implements TelegramTransport {
         const { file, kind } = attachment;
         const isMedia = kind !== "document";
         const preview = kind === "photo" ? await previewDataUrl(file) : undefined;
+        assertCurrent();
         this.appendMessage({
           ...(sendingId ? { sendingId } : {}),
           id: crypto.randomUUID(),
@@ -2712,7 +2724,9 @@ export class MockTelegramTransport implements TelegramTransport {
               },
         });
       }
+      assertCurrent();
       await onGroupAccepted?.(group);
+      assertCurrent();
     }
     return true;
   }
