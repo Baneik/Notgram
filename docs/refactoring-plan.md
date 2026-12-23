@@ -1,10 +1,10 @@
 # Notgram 重构与优化计划
 
-**状态**　阶段 A、B、C 已验收 · D1 已完成 · 下一项 D2 · **审查基线**　`main@d4ff186`（`0.5.0-rc.5`）· **适用范围**　Windows 桌面客户端
+**状态**　阶段 A、B、C 已验收 · D1、D2 已完成 · 下一项 D3 · **审查基线**　`main@d4ff186`（`0.5.0-rc.5`）· **适用范围**　Windows 桌面客户端
 
 优先降低一次业务变更需要理解和修改的模块数量。保留 React、Zustand、Tauri、TDLib 和现有多窗口架构，逐个划清业务规则、状态写入和资源释放的责任。以行为回归、依赖范围和真实交互成本衡量收益。
 
-**下一步**　按[第 5 节](#5-验证与交接)建立 D2 基线，对照普通会话与频道讨论区的复制、选择、转发和权限判定。保留各自的分页、草稿、导航和目标解析。各项以[第 3 节](#3-分阶段执行)的范围和通过条件为准。
+**下一步**　按[第 5 节](#5-验证与交接)建立 D3 基线。先让主题和动效检查覆盖独立组件样式，再迁移编辑器的命令、提及和内联查询建议面板。保留共享规则，对照宽窄窗口的焦点、高亮与截图。
 
 ## 1. 起点与成果指标
 
@@ -182,8 +182,8 @@ A2 登记的 7 条例外已在 B3 全部移除，包括发送者名称 1 条、�
 
 - [x] **D1　减少入口中转。** [主窗](../src/app/App.tsx)保留工作区快捷键、会话切换准备和视口请求。由[消息通知](../src/notifications/useMessageNotifications.ts)、[通知路由](../src/notifications/useNotificationRouting.ts)、[主动下载](../src/hooks/useManagedDownloads.ts)、[侧栏搜索](../src/hooks/useSidebarSearch.ts)和[搜索导航](../src/hooks/useSearchNavigation.ts)直接读取所需状态。
   - **通过条件已满足。** [主窗重挂载](../tests/e2e/main-window.e2e.ts)后，搜索与通知各选中一次原聊天并定位目标消息。后退使未完成的搜索定位失效。主动下载只登记一次，重挂载不回写下载记录。`settingsOnly` 不安装主窗的消息订阅和通知点击监听。
-- [ ] **D2　共享消息操作。** C2 后让[普通会话](../src/components/Conversation.tsx)与[频道讨论区](../src/components/ChannelDiscussionPanel.tsx)复用复制、选择、转发和权限判定。保留各自的分页、草稿、导航和目标解析。
-  - **通过条件**　两处共用同一组行为用例，分别验证复制内容、选择范围、转发目标和无权限时拒绝。跨聊天同 ID 的讨论消息仍使用所属聊天。验证止于提交给发送接口的参数，转发中断专项单列。
+- [x] **D2　共享消息操作。** [普通会话](../src/components/Conversation.tsx)与[频道讨论区](../src/components/ChannelDiscussionPanel.tsx)共用[消息菜单](../src/components/ConversationOverlays.tsx)、[多选工具栏](../src/components/MessageSelectionBar.tsx)、[转发流程](../src/hooks/useMessageForwarding.ts)和[操作权限](../src/utils/messageActionPermissions.ts)。两处保留各自的分页、草稿、导航和目标解析。
+  - **通过条件已满足。** [同一组用例](../tests/e2e/message-multiselect.e2e.ts)在两处反向拖选后核对时间线顺序、复制内容和转发参数。频道原帖和评论同号时，来源仍是评论所在群。复制附言不再改写多选内容，确认前撤权会关闭弹窗并保留选择。验证止于发送接口，转发中断仍单列。
 - [ ] **D3　按功能拆分 CSS。** A1 后扩展[主题检查](../scripts/verify-theme-contract.mjs)和[动效检查](../scripts/verify-motion-contract.mjs)，覆盖独立组件样式。以编辑器的命令、提及和内联查询三个建议面板为本项迁移范围，保留跨组件共享规则。
   - **通过条件**　临时植入主题、动效违规样例时两项检查分别失败，移除样例后通过。迁移前后核对三个面板的加载顺序、选择器优先级、现有焦点与高亮表现及宽窄窗口截图，视觉基线无非预期变化。其余样式按后续功能需要迁移。
 - [ ] **D4　最后拆分滚动决策。** C4、D2 和相关布局变更稳定后，依次提取进入与跟随、阅读锚点补偿、跳转与返回三类决策。复用[滚动状态模型](../src/hooks/conversationScrollState.ts)和[阅读锚点](../src/utils/conversationReadingAnchor.ts)。[原协调器](../src/hooks/useConversationScroll.ts)保留 DOM 测量和最终滚动执行权。
@@ -209,7 +209,7 @@ A2 登记的 7 条例外已在 B3 全部移除，包括发送者名称 1 条、�
 | 事项 | 状态与范围 | 结束条件 |
 | --- | --- | --- |
 | 转发中断 | 待核查。普通消息、本地保留副本和附加说明，覆盖准备期间及两个目标之间切号或退出失败 | 控制返回顺序，验证旧操作不再向下一目标发送、不改新工作区状态、已提交部分不重复发送。通过即结束，失败则按复现用例独立修复 |
-| 消息文本拖选 | C3 回归中 `message-actions.e2e.ts:610` 首次拖选后选区为空。在 C3 前的 `ceb4220` 用 `node node_modules/playwright/cli.js test message-actions.e2e.ts:610 --repeat-each=3` 连续 3 次复现于第 649 行 | 核对首次定位与拖选的时序，保留真实鼠标拖选及点击列表、侧栏、输入框后清除选区的断言 |
+| 消息文本拖选 | 已核清。C3 在 `ceb4220` 已能复现。D2 测得入场期间正文在取坐标到按下鼠标之间移动 291 px，原坐标落在图片上 | `62d237f` 复用虚拟消息定位，等待入场动效结束后再测量。保留真实鼠标拖选和点击列表、侧栏、输入框清除选区的断言，连续 3 次通过 |
 | 论坛话题未读徽标 | 在 `86c31d5` 运行 `npm run test:e2e -- forum-topics.e2e.ts:140 --grep "390px .*refresh: false" --repeat-each=12`，12 次中有 1 次在第 188 行失败。延迟的已读请求返回后，群未读数已为 1，当前话题仍显示 3 | 固定新消息与已读返回的顺序，保留原断言，验证已读话题徽标消失、另一话题仍显示 1 |
 
 ## 4. 兼容代码的退出条件
@@ -274,7 +274,7 @@ npm test -- src/telegram/historyWindows.transport.test.ts src/telegram/tauriForu
 | C4 浏览器回归 | `npm run test:e2e -- history-retention.e2e.ts retained-history.e2e.ts history-gap.e2e.ts search-profile.e2e.ts:5 search-profile.e2e.ts:361` | 普通聊天和话题补页、分离阅读窗口、重连与归档、共享媒体淘汰及批删 |
 | C5 读取与发送 | `npm test -- telegramStore.forumRead.test.ts localReadTransport.test.ts telegramStore.drafts.test.ts telegramStore.pendingSends.test.ts telegramStore.outboxController.test.ts telegramStore.sendRecovery.test.ts attachmentStaging.test.ts` | 统计远端刷新次数、实际提交次数，核对切号后旧确认、持久化与重试状态 |
 | D1 主窗编排 | `npm test -- notificationRouting.test.ts downloadManager.test.ts telegramStore.search.test.ts tauriTransport.session.test.ts desktopNotifications.test.ts messageNotificationPolicy.test.ts accountMetadata.test.ts useConversationNavigation.test.ts`，`npm run test:e2e -- notification-window.e2e.ts media-files.e2e.ts search-profile.e2e.ts main-window.e2e.ts conversation-entry.e2e.ts:361 conversation-navigation.e2e.ts:66 conversation-navigation.e2e.ts:120 conversation-navigation.e2e.ts:284 channel-discussion.e2e.ts:299` | 比较重挂载前后的订阅、消息定位、下载登记与写入次数。检查设置窗隔离、迟到的搜索定位、通知先选中再加载，以及链接和讨论返回 |
-| D2 消息操作 | `npm run test:e2e -- message-actions.e2e.ts message-multiselect.e2e.ts channel-discussion.e2e.ts focus.e2e.ts` | 对照普通会话与讨论区的四项行为及操作后的焦点 |
+| D2 消息操作 | `npm test -- messageClipboard.test.ts messageActionPermissions.test.ts messageSelection.test.ts messagePermissionCache.test.ts mediaAlbums.test.ts clipboard.test.ts`，`npm run test:e2e -- message-actions.e2e.ts message-multiselect.e2e.ts channel-discussion.e2e.ts focus.e2e.ts media-album-selection.e2e.ts` | 两处对照选择范围、复制文本、转发参数和拒绝条件，检查焦点、相册成员权限及菜单关闭后的取消 |
 | D3 组件样式 | `npm run theme:check`，`npm run motion:check`，`npm run test:e2e:visual` | 留存违规样例检查结果。常规视觉套件之外，分别打开三个面板，对照 390 px 与 1280 px 截图 |
 | D4 视口 | `npm run test:e2e -- history-reading-stability.e2e.ts history-scroll.e2e.ts conversation-navigation.e2e.ts message-removal.e2e.ts`，`npm run test:e2e:performance`，`npm run test:performance:switch` | 生产构建测试进程设置 `NOTGRAM_SWITCH_COLD_TEST=1`，核实冷热用例都已执行。保留相册删除逐帧采样与性能结果 |
 | E1 原生边界 | `npm run check`，对照迁移前后的请求样例与[原生命令注册](../src-tauri/src/lib.rs) | 核对允许及拒绝结果、诊断读写和更新批次顺序 |
@@ -320,6 +320,7 @@ npm test -- src/telegram/historyWindows.transport.test.ts src/telegram/tauriForu
 | C4 消息变更 | `7e3d1bc` → `ebf2ee1` | 上表 C4 定向单测从 104 项增至 108 项，全部通过。Mock 浏览器回归 13/13。`npm run check` 通过，脚本 6 项、前端 2,338 项、Rust 196 项通过 | 原生恢复测试 1 项按配置忽略，保留构建分块与 Windows 链接器提示。未跑全量 E2E、真实账号、WebView2 及升级验收。下一项为 C5 |
 | C5 读取与发送 | `e9b41c9` → `65fd4c9` | 上表 C5 定向单测 7 个文件从 148 项增至 154 项，全部通过。复用 C1 文本、附件与表情发送的 Mock 浏览器回归，39/39 通过。离线附件重启用例改为等待发件箱排空，保留单次上传和内容核对。`npm run check` 复跑通过，脚本 6 项、前端 2,344 项、Rust 196 项通过 | 原生恢复测试 1 项按配置忽略，保留构建分块与 Windows 链接器提示。未跑全量 E2E、真实账号、WebView2 及升级验收。阶段 C 已验收，下一项为 D1 |
 | D1 主窗编排 | `0f77f84` → `7b39dd8`、`345e7d8` | 原定向单测 85/85、Mock 浏览器 36/36。新增用例在迁移前复现通知监听反复注册、重挂载回写下载记录，以及后退后旧搜索结果切走会话。上表扩大回归单测 120/120，Mock 浏览器复跑 45/45。`npm run check` 通过，脚本 6 项、前端 2,344 项、Rust 196 项通过 | 首轮扩大回归中通知定位用例在 `page.evaluate` 报 Promise 被回收，原用例单独连跑 3 次及整组复跑均通过。原生恢复测试 1 项按配置忽略，保留构建分块和 Windows 链接器提示。未跑全量 E2E、真实账号、WebView2 及升级验收。下一项为 D2 |
+| D2 消息操作 | `dac054f` → `62d237f`、`8b609c3` | 原 4 个文件的 Mock 浏览器基线为 59/61。修正拖选定位，按实际解码的预览地址核对讨论区照片来源，相关 3 项各连跑 3 次通过。新增用例复现跨聊天同号误引、附言复制被拦截和撤权后仍显示确认框。最终定向单测 42/42，含相册的浏览器回归 79/79。`npm run check` 复跑通过，脚本 6 项、前端 2,346 项、Rust 196 项通过 | 首次检查中 `localReadHistory.test.ts` 收藏夹用例等待更新确认超时，单跑原文件 15/15，未修改该用例。原生恢复测试 1 项按配置忽略，保留构建分块和 Windows 链接器提示。未跑全量 E2E、真实账号、WebView2 或升级验收。下一项为 D3 |
 
 C1 机器人回归基线中，论坛回应跳转单独运行 3 次均失败。模拟群的两条未读提及优先于回应，管理弹窗还会独立重读话题。`52d5322` 只调整测试数据，预载回应目标、隔离未读提及并让两处话题列表读取同一份数据。保留原断言，单独复跑 3 次均通过。
 
