@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-20T00:33:55Z",
-  "updated_at": "2026-12-23T07:44:59Z",
+  "updated_at": "2026-12-23T08:20:33Z",
   "files": {
     ".env.example": {
       "role": "index",
@@ -47,9 +47,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "bc2673a50a25cd1b647d35024635df5bc2c07e71b2e233fbb009355bba1900cd",
-      "size": 194954,
-      "normalized_sha256": "bc2673a50a25cd1b647d35024635df5bc2c07e71b2e233fbb009355bba1900cd"
+      "sha256": "0ac00edcc01cfddfd748a7cd444e4ddb8ecbd86b285073bcbae8bbf24a1cd623",
+      "size": 197808,
+      "normalized_sha256": "0ac00edcc01cfddfd748a7cd444e4ddb8ecbd86b285073bcbae8bbf24a1cd623"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -131,9 +131,9 @@
     },
     "docs/refactoring-plan.md": {
       "role": "index",
-      "sha256": "85ec9fa24f8ff11f0909c432f56b9f7af324cb07fdfbd83dce6ad9cfb1ee1e36",
-      "size": 84785,
-      "normalized_sha256": "85ec9fa24f8ff11f0909c432f56b9f7af324cb07fdfbd83dce6ad9cfb1ee1e36"
+      "sha256": "1a25914caf50fdb3171abffcda3f778146a001798a30b3850d48771d9659d4d6",
+      "size": 86304,
+      "normalized_sha256": "1a25914caf50fdb3171abffcda3f778146a001798a30b3850d48771d9659d4d6"
     },
     "docs/release-versioning.md": {
       "role": "index",
@@ -840,9 +840,9 @@
     },
     "src/app/App.tsx": {
       "role": "index",
-      "sha256": "234adca6894dce0f06683f8be88518f5f6d7f15f419730cfa6ba0d0382d560ad",
-      "size": 114340,
-      "normalized_sha256": "234adca6894dce0f06683f8be88518f5f6d7f15f419730cfa6ba0d0382d560ad"
+      "sha256": "c5d3180b6265a2288632cf2a034ca475381bc9bd4c35e5b34d828f69f26c74eb",
+      "size": 81239,
+      "normalized_sha256": "c5d3180b6265a2288632cf2a034ca475381bc9bd4c35e5b34d828f69f26c74eb"
     },
     "src/assets/fonts/noto-color-emoji/NotoColorEmoji.woff2": {
       "role": "observe",
@@ -1767,6 +1767,12 @@
       "size": 6097,
       "normalized_sha256": "12e7cc6867f7ae6f4c205e7a5577c5f5200dc8e357e4d783e43fb8aaa13aec54"
     },
+    "src/hooks/useManagedDownloads.ts": {
+      "role": "index",
+      "sha256": "5179a28ceb1955ce0741b2ab16d451b97824187d1f94e4ce55aed4b826896012",
+      "size": 5043,
+      "normalized_sha256": "5179a28ceb1955ce0741b2ab16d451b97824187d1f94e4ce55aed4b826896012"
+    },
     "src/hooks/useMessageActionPermissions.ts": {
       "role": "index",
       "sha256": "bacdb1e56ff27463c15453fc99b9c58d80048c31d4bfb6130b82d29c6ab1fde5",
@@ -1803,11 +1809,17 @@
       "size": 3557,
       "normalized_sha256": "dd041d04104ddcd91d62e0ab08dae6bd75f2fec0a00893c571bf58b573a27323"
     },
+    "src/hooks/useSearchNavigation.ts": {
+      "role": "index",
+      "sha256": "6ded322c976369f8d0a8f1f01e57939def32b3b113b8fe85b7c4561f15885e6e",
+      "size": 13355,
+      "normalized_sha256": "6ded322c976369f8d0a8f1f01e57939def32b3b113b8fe85b7c4561f15885e6e"
+    },
     "src/hooks/useSidebarSearch.ts": {
       "role": "index",
-      "sha256": "d70cb4500669f597d8012c2a362011a6d378438b822852be1ee55a678561cea6",
-      "size": 3057,
-      "normalized_sha256": "a8ff855eea5ba7f16220df5547671fe8c35e53b634c33263ed47db5fc8c99683"
+      "sha256": "1d14b9a084c7f94a70ad0bfc17e1e69a85351761bb0115dec548f132ce434107",
+      "size": 7285,
+      "normalized_sha256": "1d14b9a084c7f94a70ad0bfc17e1e69a85351761bb0115dec548f132ce434107"
     },
     "src/hooks/useStableVisibility.ts": {
       "role": "index",
@@ -2210,6 +2222,18 @@
       "sha256": "45633a2cbef4eda3d8b9f183f6a8d833b62b665da4c0a31b2f4422d7737a3e3c",
       "size": 4373,
       "normalized_sha256": "45633a2cbef4eda3d8b9f183f6a8d833b62b665da4c0a31b2f4422d7737a3e3c"
+    },
+    "src/notifications/useMessageNotifications.ts": {
+      "role": "index",
+      "sha256": "bb8a9610b3ba3fb5d76e2b59ce241ef4cba42513d5e2a574e008f30454278449",
+      "size": 6852,
+      "normalized_sha256": "bb8a9610b3ba3fb5d76e2b59ce241ef4cba42513d5e2a574e008f30454278449"
+    },
+    "src/notifications/useNotificationRouting.ts": {
+      "role": "index",
+      "sha256": "27aaa01308ce381862b9535b45916e4c68a5fd81d992c73f8404302a8daa85b2",
+      "size": 4703,
+      "normalized_sha256": "27aaa01308ce381862b9535b45916e4c68a5fd81d992c73f8404302a8daa85b2"
     },
     "src/release/appUpdater.test.ts": {
       "role": "observe",
@@ -4508,6 +4532,12 @@
       "sha256": "8b0a66e17316b910b25e731f00606ee1448af281cfc9fb4d81b50e363f1215be",
       "size": 8729,
       "normalized_sha256": "8b0a66e17316b910b25e731f00606ee1448af281cfc9fb4d81b50e363f1215be"
+    },
+    "tests/e2e/main-window.e2e.ts": {
+      "role": "observe",
+      "sha256": "2cb3316cd575e826dcc80e0007eb07461e06fbd1a1e31c2a0de0102bfbff8f87",
+      "size": 6516,
+      "normalized_sha256": "2cb3316cd575e826dcc80e0007eb07461e06fbd1a1e31c2a0de0102bfbff8f87"
     },
     "tests/e2e/media-album-selection.e2e.ts": {
       "role": "observe",
