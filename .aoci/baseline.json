@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-20T00:33:55Z",
-  "updated_at": "2026-12-23T16:24:52Z",
+  "updated_at": "2026-12-24T19:05:44Z",
   "files": {
     ".env.example": {
       "role": "index",
@@ -47,9 +47,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "a0b52a77122bb87d2c16780f3ce262b47a6aee7781f9e0c04e01d7e8914ca87a",
-      "size": 212899,
-      "normalized_sha256": "a0b52a77122bb87d2c16780f3ce262b47a6aee7781f9e0c04e01d7e8914ca87a"
+      "sha256": "ee836899c74c5c687bb8ec93ce9a8fff1f589174ae662e3734525492c37ded6e",
+      "size": 214532,
+      "normalized_sha256": "ee836899c74c5c687bb8ec93ce9a8fff1f589174ae662e3734525492c37ded6e"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -113,9 +113,9 @@
     },
     "docs/media-playback.md": {
       "role": "index",
-      "sha256": "827d89816cad5f11e7024a6f93241f0cab1241211e67f78ac217d5af5d7968fb",
-      "size": 27558,
-      "normalized_sha256": "827d89816cad5f11e7024a6f93241f0cab1241211e67f78ac217d5af5d7968fb"
+      "sha256": "fb96c15fe447affa1e04e36c386f8315b686a0aba4350abf0633bb8b77ddc158",
+      "size": 27917,
+      "normalized_sha256": "fb96c15fe447affa1e04e36c386f8315b686a0aba4350abf0633bb8b77ddc158"
     },
     "docs/motion-system.md": {
       "role": "index",
@@ -1013,9 +1013,9 @@
     },
     "src/components/AutoplayVideo.tsx": {
       "role": "index",
-      "sha256": "2dd737e7cabe8e8f77838c4d284110701c6a53e9d1b3b8658eeec6f112e21604",
-      "size": 2904,
-      "normalized_sha256": "2dd737e7cabe8e8f77838c4d284110701c6a53e9d1b3b8658eeec6f112e21604"
+      "sha256": "816fb8a273a92cbed26bed385e18ef67e3b9eea7a2c1516044d81d9526ea1f4d",
+      "size": 3330,
+      "normalized_sha256": "816fb8a273a92cbed26bed385e18ef67e3b9eea7a2c1516044d81d9526ea1f4d"
     },
     "src/components/Avatar.tsx": {
       "role": "index",
@@ -1193,9 +1193,9 @@
     },
     "src/components/EmojiAssetVisual.tsx": {
       "role": "index",
-      "sha256": "72f4f8543b64a4f1c945c2a458ee8182f31088d20549ddb35ec24154bb63b628",
-      "size": 7277,
-      "normalized_sha256": "72f4f8543b64a4f1c945c2a458ee8182f31088d20549ddb35ec24154bb63b628"
+      "sha256": "572322fb337d3b5e343410089454ff364022639edf9e163bdf00f0450d54a95b",
+      "size": 7224,
+      "normalized_sha256": "572322fb337d3b5e343410089454ff364022639edf9e163bdf00f0450d54a95b"
     },
     "src/components/EmojiPicker.tsx": {
       "role": "index",
@@ -1289,9 +1289,9 @@
     },
     "src/components/MessageBubble.tsx": {
       "role": "index",
-      "sha256": "94dfcae08a36f17a94754a82218b56d3b96bd56428023110c1399a9404c75ec7",
-      "size": 66106,
-      "normalized_sha256": "94dfcae08a36f17a94754a82218b56d3b96bd56428023110c1399a9404c75ec7"
+      "sha256": "8e63e41c1c6ca0dee9c116f15189a17fe3302a4538b5a0b5c244fa4fba113aa5",
+      "size": 66102,
+      "normalized_sha256": "8e63e41c1c6ca0dee9c116f15189a17fe3302a4538b5a0b5c244fa4fba113aa5"
     },
     "src/components/MessageDeliveryStatus.tsx": {
       "role": "index",
@@ -1709,9 +1709,9 @@
     },
     "src/hooks/useCachedEmojiSource.ts": {
       "role": "index",
-      "sha256": "baf0829dc01191406241c71d72889327e6e4d8b35eff2129bf342dbdbbfd0f0b",
-      "size": 1376,
-      "normalized_sha256": "baf0829dc01191406241c71d72889327e6e4d8b35eff2129bf342dbdbbfd0f0b"
+      "sha256": "6bd86ce54677f504aa561ac4e72a2ad5b2b3ad7b906987298cd92f0f04191f26",
+      "size": 1429,
+      "normalized_sha256": "6bd86ce54677f504aa561ac4e72a2ad5b2b3ad7b906987298cd92f0f04191f26"
     },
     "src/hooks/useChannelDiscussionHistory.ts": {
       "role": "index",
@@ -2045,15 +2045,15 @@
     },
     "src/media/localAssetCache.test.ts": {
       "role": "observe",
-      "sha256": "ca259d63ed1257a1446700807c4d1f900f3a6e81732861fbcc5303ea8ae2d508",
-      "size": 6687,
-      "normalized_sha256": "ca259d63ed1257a1446700807c4d1f900f3a6e81732861fbcc5303ea8ae2d508"
+      "sha256": "5eab74576d2f5008e26eb28bc028705db4e9ff11186e456a0d9038c18c6ab904",
+      "size": 7346,
+      "normalized_sha256": "5eab74576d2f5008e26eb28bc028705db4e9ff11186e456a0d9038c18c6ab904"
     },
     "src/media/localAssetCache.ts": {
       "role": "index",
-      "sha256": "ab1d8619cbacd09c4b1eb9dfaf06e8af0faa4d19b772e226bfdd22f085c6777f",
-      "size": 3990,
-      "normalized_sha256": "ab1d8619cbacd09c4b1eb9dfaf06e8af0faa4d19b772e226bfdd22f085c6777f"
+      "sha256": "394922e949abcd2600536764b3c4c25c0785ca1d2658c3bdd76e162b4792a4db",
+      "size": 4338,
+      "normalized_sha256": "394922e949abcd2600536764b3c4c25c0785ca1d2658c3bdd76e162b4792a4db"
     },
     "src/media/localMediaSource.ts": {
       "role": "index",
@@ -2189,9 +2189,9 @@
     },
     "src/media/stickerPickerPreview.ts": {
       "role": "index",
-      "sha256": "0cc6064b4c4d990fc4b74a508c256d6ff8ae9b680cb93ce2d1bf7c618f8c43f3",
-      "size": 5268,
-      "normalized_sha256": "0cc6064b4c4d990fc4b74a508c256d6ff8ae9b680cb93ce2d1bf7c618f8c43f3"
+      "sha256": "3fd8a950986b04d027f27ac441e5cecadf42e4bde570fb495fa1d88757ffc11f",
+      "size": 5763,
+      "normalized_sha256": "3fd8a950986b04d027f27ac441e5cecadf42e4bde570fb495fa1d88757ffc11f"
     },
     "src/media/tgsAnimationCache.test.ts": {
       "role": "observe",
@@ -2252,6 +2252,18 @@
       "sha256": "cf286f631a1a22bfc0605bdeb91d509808e5dee189d895a76eeec524260f669a",
       "size": 1334,
       "normalized_sha256": "cf286f631a1a22bfc0605bdeb91d509808e5dee189d895a76eeec524260f669a"
+    },
+    "src/media/webmSticker.test.ts": {
+      "role": "observe",
+      "sha256": "795ab74a5a7b373534222e06f93b9980746f3a51896aa53006381df736fac07a",
+      "size": 1976,
+      "normalized_sha256": "795ab74a5a7b373534222e06f93b9980746f3a51896aa53006381df736fac07a"
+    },
+    "src/media/webmSticker.ts": {
+      "role": "index",
+      "sha256": "133282605ec6eb1f70f2367aea7b6f17b30312b460a8355516cb9e710b2183e0",
+      "size": 2694,
+      "normalized_sha256": "133282605ec6eb1f70f2367aea7b6f17b30312b460a8355516cb9e710b2183e0"
     },
     "src/notifications/desktopNotifications.test.ts": {
       "role": "observe",
@@ -2741,9 +2753,9 @@
     },
     "src/store/telegramStore.emoji.preparation.test.ts": {
       "role": "observe",
-      "sha256": "8980e2f7ea248cbd2d547862d0f871f4c93b2326902a3574021330a2bb483776",
-      "size": 10981,
-      "normalized_sha256": "8980e2f7ea248cbd2d547862d0f871f4c93b2326902a3574021330a2bb483776"
+      "sha256": "b99b30d06afbbc731f5ccd7e7858300fd902a69e2e4968eb51a5af66cf67cd14",
+      "size": 12078,
+      "normalized_sha256": "b99b30d06afbbc731f5ccd7e7858300fd902a69e2e4968eb51a5af66cf67cd14"
     },
     "src/store/telegramStore.emoji.test.ts": {
       "role": "observe",
@@ -2753,9 +2765,9 @@
     },
     "src/store/telegramStore.emoji.ts": {
       "role": "index",
-      "sha256": "5a624b596a549891d70885b5ffc949492d1ba762baf98526525202bb2f1c43a5",
-      "size": 28954,
-      "normalized_sha256": "5a624b596a549891d70885b5ffc949492d1ba762baf98526525202bb2f1c43a5"
+      "sha256": "aee0a58435c81e9cd8a260db0b1e8e6f23f67a6ed1f539011740b3bb78529881",
+      "size": 29117,
+      "normalized_sha256": "aee0a58435c81e9cd8a260db0b1e8e6f23f67a6ed1f539011740b3bb78529881"
     },
     "src/store/telegramStore.emojiCache.ts": {
       "role": "index",
@@ -4937,9 +4949,9 @@
     },
     "tests/e2e/stickers.e2e.ts": {
       "role": "observe",
-      "sha256": "63adb776d4a77d411193f71126b5d44ffa9ff86f898ba29ad12a7dc66e487168",
-      "size": 29759,
-      "normalized_sha256": "63adb776d4a77d411193f71126b5d44ffa9ff86f898ba29ad12a7dc66e487168"
+      "sha256": "000dfaa56236836c600cfa02f7334caed67f1d5c613c03e87008a1ae0c0fc03c",
+      "size": 33950,
+      "normalized_sha256": "000dfaa56236836c600cfa02f7334caed67f1d5c613c03e87008a1ae0c0fc03c"
     },
     "tests/e2e/tray-recovery.e2e.ts": {
       "role": "observe",
