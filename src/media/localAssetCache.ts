@@ -1,4 +1,5 @@
 import { memoryCacheBudget, registerMemoryCache } from "./memoryCacheBudget";
+import { normalizeWebmSticker } from "./webmSticker";
 
 const MAX_ENTRIES = 512;
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
@@ -37,9 +38,10 @@ export const isNativeAssetSource = (source: string) =>
 /** Synchronous reads avoid restarting the placeholder on a composer remount. */
 export const getCachedLocalAsset = (source: string) => entries.get(source)?.objectUrl;
 
-export const invalidateLocalAsset = (source: string) => {
+export const invalidateLocalAsset = (source: string, expectedUrl?: string) => {
   const entry = entries.get(source);
-  if (!entry) return;
+  // A late decoder error must not evict a recovered file at the same path.
+  if (!entry || (expectedUrl !== undefined && entry.objectUrl !== expectedUrl)) return;
   entries.delete(source);
   entry.controller.abort();
   cachedBytes -= entry.bytes;
@@ -47,7 +49,7 @@ export const invalidateLocalAsset = (source: string) => {
 };
 
 /** Native assets use no-store; retain sticker bytes only for the current account. */
-export const retainLocalAsset = (source: string) => {
+export const retainLocalAsset = (source: string, kind: "image" | "webm" = "image") => {
   let entry = entries.get(source);
   if (!entry) {
     const controller = new AbortController();
@@ -62,8 +64,9 @@ export const retainLocalAsset = (source: string) => {
           void response.body?.cancel();
           throw new Error("Asset requires ranged playback");
         }
-        const blob = await response.blob();
-        if (blob.size > MAX_FILE_BYTES) throw new Error("Asset is too large to retain");
+        const original = await response.blob();
+        if (original.size > MAX_FILE_BYTES) throw new Error("Asset is too large to retain");
+        const blob = kind === "webm" ? await normalizeWebmSticker(original) : original;
         // A read can finish after account switch even if fetch ignores cancellation.
         if (controller.signal.aborted || entries.get(source) !== created) {
           throw new Error("Local asset cache was cleared");

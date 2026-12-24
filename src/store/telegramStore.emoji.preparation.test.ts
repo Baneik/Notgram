@@ -35,6 +35,27 @@ const catalog = (assets: EmojiPickerAsset[]): EmojiPickerCatalog => ({ recentSti
 const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
 afterEach(() => { setMemoryBackground(false); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
+it("regenerates legacy WebM previews once while reusing static previews", async () => {
+  vi.useFakeTimers(); vi.stubGlobal("document", {});
+  const webm = { ...sticker(1), mimeType: "video/webm", localPath: "C:/1.webm" };
+  const image = sticker(2);
+  const preparePreview = vi.fn(async () => pixels);
+  const controller = createPicker(async () => catalog([webm, image]), { preparePreview });
+  try {
+    controller.hydrate({ emojiPickerPreviews: [{ key: "1", dataUrl: pixels }, { key: "2", dataUrl: pixels }] });
+    expect(controller.getCachedStickerPickerPreview(webm)).toBeUndefined();
+    expect(controller.getCachedStickerPickerPreview(image)).toBe(pixels);
+    await controller.loadEmojiPicker(); await flush();
+    expect(preparePreview).toHaveBeenCalledTimes(1);
+    const snapshot = controller.snapshot();
+    controller.reset();
+    controller.hydrate(snapshot);
+    expect(controller.getCachedStickerPickerPreview(webm)).toBe(pixels);
+    await controller.loadEmojiPicker(); await flush();
+    expect(preparePreview).toHaveBeenCalledTimes(1);
+  } finally { controller.reset(); }
+});
+
 it("cancels hidden preparation and resumes without accepting stale pixels", async () => {
   vi.useFakeTimers(); vi.stubGlobal("document", {});
   const finish: Array<(value: string) => void> = [];

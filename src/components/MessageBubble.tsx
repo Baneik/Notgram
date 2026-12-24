@@ -974,7 +974,7 @@ function MessageBubbleComponent({
                   />
                 ) : usableFullMediaSource && isVideoSticker ? (
                   <AutoplayVideo
-                    retainOnRemount
+                    webmSticker
                     src={usableFullMediaSource}
                     poster={usablePreviewSource}
                     autoplay={autoplayAnimations}

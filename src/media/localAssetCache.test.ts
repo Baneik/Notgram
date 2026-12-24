@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { clearLocalAssetCache, getCachedLocalAsset, retainLocalAsset } from "./localAssetCache";
+import { clearLocalAssetCache, getCachedLocalAsset, invalidateLocalAsset, retainLocalAsset } from "./localAssetCache";
 import { readMemoryCacheUsage, setMemoryBackground, sweepMemoryCaches } from "./memoryCacheBudget";
 
 afterEach(() => {
@@ -55,6 +55,20 @@ describe("local asset cache", () => {
     firstRead.release();
     secondRead.release();
     thirdRead.release();
+  });
+
+  it("ignores a late decoder error after a replacement takes over the same path", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("sticker")));
+    const first = retainLocalAsset("sticker.webm", "webm");
+    const failedUrl = await first.promise;
+    invalidateLocalAsset("sticker.webm", failedUrl);
+    first.release();
+    const replacement = retainLocalAsset("sticker.webm", "webm");
+    const url = await replacement.promise;
+    expect(url).not.toBe(failedUrl);
+    invalidateLocalAsset("sticker.webm", failedUrl);
+    expect(getCachedLocalAsset("sticker.webm")).toBe(url);
+    replacement.release();
   });
 
   it("drops failed requests so a later render can retry", async () => {

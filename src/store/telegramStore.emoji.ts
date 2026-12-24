@@ -17,7 +17,11 @@ const STICKER_SET_TTL_MS = 30 * 60_000;
 const MAX_STICKER_SETS = 16;
 const WARM_STICKER_SETS = 2;
 const MAX_ASSET_PATHS = 2_048;
-const previewKey = (asset: EmojiPickerAsset) => asset.remoteUniqueId ?? asset.remoteId ?? String(asset.fileId);
+const previewKey = (asset: EmojiPickerAsset) => {
+  const id = asset.remoteUniqueId ?? asset.remoteId ?? String(asset.fileId);
+  // Older WebM previews may have permanently baked in an opaque background.
+  return asset.mimeType === "video/webm" ? `webm-alpha:${id}` : id;
+};
 const summarizeSet = ({ id, title, name, size, covers, isInstalled, isArchived }: StickerSetSummary): StickerSetSummary =>
   ({ id, title, name, size, covers: covers.slice(0, 5), isInstalled, isArchived });
 type PickerSnapshot = Pick<CachedTelegramSnapshot, "emojiPickerCatalog" | "emojiPickerSets" | "emojiPickerPreviews">;

@@ -1,5 +1,6 @@
 import { convertFileSrc, isTauri } from "@tauri-apps/api/core";
 import type { EmojiPickerAsset } from "../telegram/types";
+import { invalidateLocalAsset, retainLocalAsset } from "./localAssetCache";
 import { loadTgsAnimationData } from "./tgsAnimationCache";
 
 const EDGE = 96;
@@ -78,9 +79,15 @@ export const prepareStickerPickerPreview = async (asset: EmojiPickerAsset, path:
     video.crossOrigin = "anonymous";
     video.muted = true;
     video.preload = "auto";
+    const retained = asset.kind === "sticker" ? retainLocalAsset(source, "webm") : undefined;
     const loaded = waitFor(video, "loadeddata");
-    video.src = source;
+    let active = true;
     try {
+      if (retained) {
+        void retained.promise.catch(() => source).then(url => {
+          if (active && !signal.aborted) video.src = url;
+        });
+      } else video.src = source;
       await loaded;
       draw(video, video.videoWidth, video.videoHeight);
       if (!hasPixels() && Number.isFinite(video.duration) && video.duration > 0) {
@@ -90,8 +97,13 @@ export const prepareStickerPickerPreview = async (asset: EmojiPickerAsset, path:
         draw(video, video.videoWidth, video.videoHeight);
       }
       if (!hasPixels()) return undefined;
+    } finally {
+      active = false;
+      if (retained && video.error) invalidateLocalAsset(source, video.src);
+      video.removeAttribute("src");
+      video.load();
+      retained?.release();
     }
-    finally { video.removeAttribute("src"); video.load(); }
   } else {
     const image = new Image();
     image.crossOrigin = "anonymous";

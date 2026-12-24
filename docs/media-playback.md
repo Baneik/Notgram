@@ -71,6 +71,12 @@ clear previews and cancel their owners so late work cannot refill another accoun
 New or uncached stickers still require an initial background preparation; sending
 an already known asset never waits for it.
 
+Chat playback and picker previews share the in-memory WebM sticker copy.
+When the video track declares alpha, normalize a redundant `ALPHA_MODE` tag
+containing literal quotes around `1` before Chromium decodes it. Leave encoded
+frames, TDLib files and exports untouched. Use a separate WebM preview key to
+avoid reusing opaque frames saved by older clients.
+
 Picker grids paint saved pixels without fetching the original file or mounting
 an animation player. Hover or keyboard focus opts the selected sticker into its
 full preview, respecting motion preferences; pack stages retain their full preview.

@@ -68,8 +68,8 @@ export function EmojiAssetVisual({ asset, autoplay, label, eager = false, previe
   const fullPath = wantsFull ? full.value : undefined;
   const rawFullSource = assetSource(visible ? fullPath : undefined);
   const rawPreviewSource = assetSource(thumbnail.value ?? asset.previewPath);
-  const fullSource = useCachedEmojiSource(rawFullSource, asset.kind === "sticker" && asset.mimeType !== "application/x-tgsticker", visible, readRevision);
-  const previewSource = useCachedEmojiSource(rawPreviewSource, true, visible, readRevision) ?? asset.previewDataUrl;
+  const fullSource = useCachedEmojiSource(rawFullSource, !animated && "image", visible, readRevision);
+  const previewSource = useCachedEmojiSource(rawPreviewSource, "image", visible, readRevision) ?? asset.previewDataUrl;
   const usableFull = fullSource && !failedSources.has(fullSource) ? fullSource : undefined;
   const usablePreview = previewSource && !failedSources.has(previewSource) ? previewSource : undefined;
   const fullReady = Boolean(usableFull && readyFullSource === usableFull);
@@ -101,7 +101,7 @@ export function EmojiAssetVisual({ asset, autoplay, label, eager = false, previe
       {asset.mimeType === "application/x-tgsticker" ? (
         <TgsSticker src={usableFull} label={label} autoplay={autoplay} onError={() => markFailed(usableFull, true)} onReady={() => setReadyFullSource(usableFull)} />
       ) : asset.mimeType === "video/webm" || asset.kind === "animation" ? (
-        <AutoplayVideo retainOnRemount={asset.kind === "sticker"} src={usableFull} muted autoplay={autoplay} loop playsInline aria-label={label} onError={() => markFailed(usableFull, true)} onReady={() => setReadyFullSource(usableFull)} />
+        <AutoplayVideo webmSticker={asset.kind === "sticker"} src={usableFull} muted autoplay={autoplay} loop playsInline aria-label={label} onError={() => markFailed(usableFull, true)} onReady={() => setReadyFullSource(usableFull)} />
       ) : <StableImage retainOnRemount={asset.kind === "sticker"} src={usableFull} alt="" draggable={false} onError={() => markFailed(usableFull, true)} onReady={() => setReadyFullSource(usableFull)} />}
     </span>}
     {(full.failed || thumbnail.failed || failedSources.size > 0) && !ready && <span className="emoji-asset-error" title={failedSources.size > 0 ? translate("贴纸暂不可用") : translate("贴纸加载失败，正在重试")}><AlertCircle size={14} /></span>}

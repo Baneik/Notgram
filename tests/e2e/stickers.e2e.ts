@@ -411,6 +411,75 @@ test("static pack tiles use thumbnails, and the selected TGS preview replaces it
   await expect(page.locator(".sticker-set-list .tgs-sticker")).toHaveCount(0);
 });
 
+test("quoted WebM alpha metadata preserves transparency and black ink in chats and picker previews", async ({ page }) => {
+  // A synthetic VP9 sticker with a transparent margin, black border, red center
+  // and a redundant ALPHA_MODE tag whose value includes literal quotes.
+  const body = readFileSync("tests/fixtures/sticker-alpha.webm");
+  let reads = 0;
+  await page.route("**/alpha.webm", route => {
+    reads++;
+    return route.fulfill({ contentType: "video/webm", body });
+  });
+  await ready(page);
+  await page.evaluate(async storePath => {
+    const { telegramStore } = await import(storePath) as StoreModule;
+    const asset: EmojiPickerAsset = { id: "alpha", kind: "sticker", fileId: 99110, fileName: "alpha.webm",
+      mimeType: "video/webm", localPath: "/alpha.webm", width: 64, height: 64 };
+    const state = telegramStore.getState();
+    const chatId = state.activeChatId!;
+    const rows = state.messages.get(chatId)!;
+    const message: Message = { ...rows.at(-1)!, id: "alpha-message", sentAt: new Date().toISOString(),
+      content: { ...asset, kind: "media", mediaType: "sticker", isDownloaded: true, sizeLabel: "1 KB" } };
+    const catalog = { recentStickers: [asset], stickerSets: [], savedAnimations: [] };
+    telegramStore.setState({
+      messages: new Map(state.messages).set(chatId, [...rows, message]),
+      getCachedEmojiPicker: () => catalog, loadEmojiPicker: async () => catalog,
+      getCachedEmojiAsset: item => item.localPath,
+    });
+  }, storePath);
+  const pixels = (element: HTMLVideoElement | HTMLImageElement) => {
+    if (element instanceof HTMLVideoElement ? element.readyState < 2 : !element.naturalWidth) return;
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 64;
+    const context = canvas.getContext("2d")!;
+    context.drawImage(element, 0, 0, 64, 64);
+    const pixel = (x: number) => context.getImageData(x, 32, 1, 1).data;
+    return { margin: pixel(2)[3], ink: pixel(16)[3], black: pixel(16)[0] < 20, red: pixel(32)[0] > 220 };
+  };
+  const expected = { margin: 0, ink: 255, black: true, red: true };
+  const video = page.locator('[data-message-id="alpha-message"] video');
+  await video.scrollIntoViewIfNeeded();
+  await expect.poll(() => video.evaluate(pixels)).toEqual(expected);
+  await page.evaluate(async storePath => {
+    const { telegramStore } = await import(storePath) as StoreModule;
+    const { prepareStickerPickerPreview } = await import("/src/media/stickerPickerPreview.ts" as string) as typeof import("../../src/media/stickerPickerPreview");
+    const asset = telegramStore.getState().getCachedEmojiPicker()!.recentStickers[0];
+    const preview = await prepareStickerPickerPreview(asset, asset.localPath!, new AbortController().signal);
+    telegramStore.setState({ getCachedStickerPickerPreview: () => preview });
+  }, storePath);
+  await page.getByRole("button", { name: "表情", exact: true }).click();
+  const visual = picker(page).locator('[data-asset-id="alpha"]');
+  await expect.poll(() => visual.locator("img").evaluate(pixels)).toEqual(expected);
+  await visual.hover();
+  await expect.poll(() => visual.locator("video").evaluate(pixels)).toEqual(expected);
+  expect(reads).toBe(1);
+});
+
+test("a WebM preview retries with fresh bytes after the file is repaired at the same path", async ({ page }) => {
+  const body = readFileSync("tests/fixtures/sticker-alpha.webm");
+  let damaged = true;
+  await page.route("**/repaired.webm", route => route.fulfill({ contentType: "video/webm", body: damaged ? body.subarray(0, 8) : body }));
+  await ready(page);
+  const prepare = () => page.evaluate(async () => {
+    const { prepareStickerPickerPreview } = await import("/src/media/stickerPickerPreview.ts" as string) as typeof import("../../src/media/stickerPickerPreview");
+    const asset: EmojiPickerAsset = { id: "repaired", kind: "sticker", fileId: 99111, fileName: "repaired.webm", mimeType: "video/webm" };
+    return prepareStickerPickerPreview(asset, "/repaired.webm", new AbortController().signal);
+  });
+  await expect(prepare()).rejects.toThrow("Sticker preview unavailable");
+  damaged = false;
+  expect(await prepare()).toMatch(/^data:image\/webp/);
+});
+
 test("real WebM stickers replace the outline and obey muted reduced-motion playback", async ({ page }) => {
   await ready(page);
   await page.evaluate(async ({ storePath, outline }) => {
