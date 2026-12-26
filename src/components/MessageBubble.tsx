@@ -45,6 +45,7 @@ import type {
 import { MessageMetadata, MessageSideMetadata } from "./MessageMetadata";
 import { MessageTextFlow, MessageTextLayoutContext } from "./MessageTextFlow";
 import { fitMediaLayout } from "../utils/mediaLayout";
+import { latestPhotoPreview } from "../media/photoPreview";
 import { isGroupFirst, type MessageGroupPosition } from "../utils/messageGrouping";
 import { TgsSticker } from "./TgsSticker";
 import { StickerPlaceholder } from "./StickerPlaceholder";
@@ -258,12 +259,6 @@ function MessageBubbleComponent({
   const mediaRetryTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const [readyStickerSource, setReadyStickerSource] = useState<string>();
   const contextReplyQuoteRef = useRef<MessageReplyQuote | undefined>(undefined);
-  const [measuredMedia, setMeasuredMedia] = useState<{
-    source: string;
-    width: number;
-    height: number;
-  }>();
-
   const content = message.content;
   const textLayoutVersion = sideTime
     ? `side:${message.isPending}:${searchQuery}`
@@ -353,6 +348,12 @@ function MessageBubbleComponent({
     ? usablePreviewSource
     : usableFullMediaSource ?? usablePreviewSource;
   const activeMediaSource = usableFullMediaSource ?? usablePreviewSource;
+  const [measuredMedia, setMeasuredMedia] = useState(() => {
+    if (!imageMediaSource || albumItem || content.kind !== "media" || content.mediaType !== "photo" ||
+      (content.width && content.height)) return;
+    const cached = latestPhotoPreview(imageMediaSource, false)?.value;
+    if (cached) return { source: imageMediaSource, width: cached.sourceWidth, height: cached.sourceHeight };
+  });
   useEffect(() => {
     const validSources = new Set([fullMediaSource, previewSource].filter((value): value is string => Boolean(value)));
     setFailedMediaSources((current) => {
@@ -403,7 +404,13 @@ function MessageBubbleComponent({
       } as CSSProperties
     : undefined;
   const rememberMediaSize = (source: string | undefined, width: number, height: number) => {
-    if (!source || width <= 0 || height <= 0) return;
+    if (!source || width <= 0 || height <= 0 || declaredMediaSize) return;
+    // Two late decodes can move an entire bottom-aligned viewport in opposite
+    // directions. Keep its reserved box (object-fit: contain) for this mount.
+    // A subsequent mount can start with the cached photo's actual dimensions.
+    if (!albumItem && content.kind === "media" &&
+      (content.mediaType === "photo" || content.mediaType === "animation" || content.mediaType === "video") &&
+      rowRef.current?.closest(".message-list:not(.is-detached)")) return;
     setMeasuredMedia((current) => current?.source === source &&
       current.width === width && current.height === height
       ? current

@@ -207,7 +207,7 @@ performance sampling stop scheduling frames and resume from current state when v
 3. Conversation switches clear the source without cloning DOM or rasterizing media. Only the hidden
    destination list is inert; the header, composer and sidebar retain their existing ownership.
    After the feedback delay, loading dots pulse until positioning completes. The list then fades
-   in using the standard duration, without waiting for media decode or a minimum loading lifetime.
+   in using the fast duration, without waiting for media decode or a minimum loading lifetime.
    Reduced motion uses static dots and an immediate reveal. Already visible in-conversation jumps
    and latest scrolling retain their existing motion owner and do not replay the entry fade.
    Explicit distant message jumps use a separate bounded,

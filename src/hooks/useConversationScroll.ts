@@ -63,6 +63,7 @@ import {
   scrollMemoryKey,
   visibleAnchor,
   restoreConversationBottom,
+  resolveConversationTailMemory,
   conversationEntryTail,
   conversationEntryTailFits,
   resolveConversationReadingAnchor,
@@ -101,7 +102,7 @@ const BOTTOM_RECONCILE_STABLE_FRAMES = 2;
 const BOTTOM_RECONCILE_MAX_VERIFICATION_PASSES = 2;
 const BOTTOM_MOTION_RECONCILE_MAX_FRAMES = 36;
 const BOTTOM_MOTION_RECONCILE_STABLE_FRAMES = BOTTOM_MOTION_RECONCILE_MAX_FRAMES + 1;
-const ANCHOR_RECONCILE_STABLE_FRAMES = 6;
+const ENTRY_STABLE_FRAMES = 2;
 const NAVIGATION_RECONCILE_STABLE_FRAMES = 6;
 const HISTORY_SNAPSHOT_MAX_MS = 750;
 const ENTRY_ANCHOR_LOAD_TIMEOUT_MS = 10_000;
@@ -124,6 +125,31 @@ const measureMountedAnchor = (
 };
 const bottomScrollTop = (element: HTMLElement) =>
   Math.max(0, element.scrollHeight - element.clientHeight);
+
+const entryLayoutPending = (list: HTMLElement) => {
+  const pending = list.querySelectorAll("[data-message-layout-pending], .message-rich-text.is-loading");
+  const loadingFonts = document.fonts.status === "loading";
+  if (!pending.length && !loadingFonts) return false;
+  const viewport = list.getBoundingClientRect();
+  const visible = (node: Element) => {
+    const bounds = node.getBoundingClientRect();
+    return bounds.bottom > viewport.top && bounds.top < viewport.bottom;
+  };
+  for (const node of pending) {
+    if (visible(node.closest("[data-message-id]") ?? node)) return true;
+  }
+  // FontFaceSet.status also includes other panels. Only wait for faces
+  // used by visible message content, including lazy math typesetting.
+  if (loadingFonts) {
+    for (const node of list.querySelectorAll("[data-message-id], .message-rich-text, .katex, .katex span")) {
+      if (!visible(node)) continue;
+      const style = getComputedStyle(node);
+      const font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+      if (!document.fonts.check(font, node.textContent ?? "")) return true;
+    }
+  }
+  return false;
+};
 
 const conversationLeadingSpace = (element: HTMLElement) => {
   const header = element.querySelector(".message-list-start-spacer")?.getBoundingClientRect();
@@ -333,6 +359,7 @@ export const useConversationScroll = ({
   const anchorCorrectionUntilRef = useRef(0);
   const userIntentUntilRef = useRef(0);
   const userInputSequenceRef = useRef(0);
+  const entryReadingTargetRef = useRef<string | undefined>(undefined);
   const trustedUserIntentUntilRef = useRef(0);
   const userScrollDirectionRef = useRef<UserScrollDirection | undefined>(undefined);
   const userScrollTopRef = useRef<number | undefined>(undefined);
@@ -433,7 +460,7 @@ export const useConversationScroll = ({
   if (entryMemoryRef.current?.identity !== entryMemoryIdentity) {
     const memory = !searchActive && !matchingLatestRequest && !matchingMessageRequest &&
       !matchingEntryRequest?.serverMessageId && currentScrollKey
-      ? conversationScrollMemory.get(currentScrollKey) : undefined;
+      ? resolveConversationTailMemory(conversationScrollMemory.get(currentScrollKey), visibleMessages) : undefined;
     // Freeze the departure checkpoint before live layout effects update memory.
     // Later arrivals in an already open conversation still follow user intent.
     entryMemoryRef.current = {
@@ -565,6 +592,7 @@ export const useConversationScroll = ({
     });
   }, [currentScrollKey, entryMemory, initialLocation.mode, initialLocationIdentity]);
   if (scrollControlRef.current.identity !== initialLocationIdentity) {
+    entryReadingTargetRef.current = undefined;
     scrollControlRef.current = {
       identity: initialLocationIdentity,
       generation: scrollControlRef.current.generation + 1,
@@ -693,9 +721,10 @@ export const useConversationScroll = ({
     // Passive corrections keep content offsets, avoiding cumulative pixel rounding.
     captureReading = captureAnchor,
   ) => {
-    const anchor = captureAnchor ? visibleAnchor(element) : undefined;
+    const preferred = entryReadingTargetRef.current;
+    const anchor = captureAnchor ? visibleAnchor(element, preferred) : undefined;
     if (captureReading && !followLatest) {
-      const reading = captureConversationReadingAnchor(element, messageItemIndexesRef.current);
+      const reading = captureConversationReadingAnchor(element, messageItemIndexesRef.current, preferred);
       readingMemoryRef.current = reading ? {
         key: element.dataset.conversationVirtuosoKey ?? "",
         generation: scrollControlRef.current.generation, scrollTop: element.scrollTop, reading,
@@ -999,6 +1028,7 @@ export const useConversationScroll = ({
     mode: "following" | "detached",
     publishPositioned = true,
   ) => {
+    entryReadingTargetRef.current = undefined;
     cancelRemovalMotion();
     if (bottomFrameRef.current !== undefined) {
       cancelAnimationFrame(bottomFrameRef.current);
@@ -1434,14 +1464,16 @@ export const useConversationScroll = ({
         : `${element.scrollHeight}:${element.scrollTop.toFixed(1)}:${actualOffset.toFixed(1)}`;
       // Measuring a short list only needs stable geometry: the browser may
       // clamp the requested anchor offset while all candidate rows still fit.
-      if (actualOffset !== undefined && (measuring || Math.abs(actualOffset - expectedOffset) <= 1)) {
+      const delta = actualOffset === undefined ? undefined : actualOffset - expectedOffset;
+      if (delta !== undefined && (measuring || Math.abs(delta) <= 1 ||
+        (delta < 0 ? element.scrollTop <= 0.5 : distanceFromBottom(element) <= BOTTOM_WHEEL_GUARD_PX))) {
         stableFrames = signature === previousSignature ? stableFrames + 1 : 1;
       } else {
         stableFrames = 0;
       }
       previousSignature = signature;
       remainingFrames -= 1;
-      if (stableFrames >= ANCHOR_RECONCILE_STABLE_FRAMES || remainingFrames <= 0) {
+      if (stableFrames >= ENTRY_STABLE_FRAMES || remainingFrames <= 0) {
         onSettled?.();
       } else {
         positioningAnchorFrameRef.current = requestAnimationFrame(settle);
@@ -1539,12 +1571,20 @@ export const useConversationScroll = ({
     scheduleBottomPin(undefined, request.mode);
   }, [reconcileReadingPosition, restoreAnchor, scheduleBottomPin]);
 
-  const onListLayoutCommitted = useCallback(() => {
+  const onListLayoutCommitted = useCallback((source?: "list") => {
+    // Virtuoso can commit changed heights in a second render after the
+    // viewport boundary updates. Reconcile its final list once, synchronously.
+    if (source === "list" && scrollControlRef.current.mode === "following") {
+      layoutCommitQueuedRef.current = false;
+      reconcileListLayout();
+      return;
+    }
     if (layoutCommitQueuedRef.current) return;
     layoutCommitQueuedRef.current = true;
     // Many text rows can commit in the same React batch. Reconcile the final
     // geometry once before paint instead of forcing layout after each child.
     queueMicrotask(() => {
+      if (!layoutCommitQueuedRef.current) return;
       layoutCommitQueuedRef.current = false;
       reconcileListLayout();
     });
@@ -1644,26 +1684,22 @@ export const useConversationScroll = ({
     if (!structuralChange && (pointerActiveRef.current || middleAutoScrollRef.current ||
       performance.now() <= userIntentUntilRef.current)) return;
 
-    const bounds = element.getBoundingClientRect();
-    const row = [...element.querySelectorAll<HTMLElement>("[data-message-id]")].find((candidate) => {
-      const rect = candidate.getBoundingClientRect();
-      return candidate.dataset.messageId && messageItemIndexesRef.current.has(candidate.dataset.messageId) &&
-        rect.bottom > bounds.top + 1 && rect.top < bounds.bottom - 1;
-    });
-    if (!row?.dataset.messageId) return;
+    const preferred = entryReadingTargetRef.current;
+    const visible = visibleAnchor(element, preferred, messageItemIndexesRef.current);
+    if (!visible) return;
     const candidateOwner = contentAnchorOwnerRef.current;
     const existing = candidateOwner?.key === virtuosoKey && candidateOwner.generation === control.generation &&
       messageItemIndexesRef.current.has(candidateOwner.messageId) ? candidateOwner : undefined;
     const anchor = existing
       ? { messageId: existing.messageId, offset: existing.offset }
-      : { messageId: row.dataset.messageId, offset: row.getBoundingClientRect().top - bounds.top };
+      : visible;
     const generation = control.generation;
     const pending = pendingHistoryRestoreRef.current;
     const history = pending?.key === currentScrollKey &&
       pending.previousFirstId !== firstVisibleMessageIdRef.current &&
       visibleMessagesRef.current.length > pending.beforeCount ? pending : undefined;
     const reading = existing?.reading ?? (control.mode === "detached"
-      ? captureConversationReadingAnchor(element, messageItemIndexesRef.current) : undefined);
+      ? captureConversationReadingAnchor(element, messageItemIndexesRef.current, preferred) : undefined);
     if (reading) readingMemoryRef.current = { key: virtuosoKey, generation, scrollTop: element.scrollTop, reading };
     if (history) {
       history.anchorMessageId = anchor.messageId;
@@ -1866,8 +1902,9 @@ export const useConversationScroll = ({
     attempt();
   }, [loadOlder]);
 
+  const waitingForFirstPage = virtualItemCount === 0 && historyLoading;
   const completePositioning = useCallback((bottomAlreadySettled = false) => {
-    if (!currentScrollKey) return;
+    if (!currentScrollKey || waitingForFirstPage) return;
     if (positionedIdentityRef.current === initialLocationIdentity) return;
     const identity = initialLocationIdentity;
     if (positioningIdentityRef.current === identity) return;
@@ -1934,7 +1971,15 @@ export const useConversationScroll = ({
         }
       }
       const memory = conversationScrollMemory.get(currentScrollKey);
-      control.mode = memory?.followLatest === false ? "detached" : "following";
+      const location = initialLocationRef.current;
+      if (location.mode === "anchor" && location.targetMessageId && element &&
+        (matchingEntryRequest?.serverMessageId === location.targetMessageId || location.targetOffset !== undefined)) {
+        // Protect the actual entry row through overlapping head refreshes,
+        // including a target already visible without a navigation scroll.
+        entryReadingTargetRef.current = location.targetMessageId;
+        writeMemory(currentScrollKey, element, false, memory?.pendingNewCount ?? 0, true);
+      }
+      control.mode = conversationScrollMemory.get(currentScrollKey)?.followLatest === false ? "detached" : "following";
       publishPositionedIdentity(identity);
     };
     let attempts = 0;
@@ -1966,10 +2011,7 @@ export const useConversationScroll = ({
         // Lazy rich text/math and their fonts can resolve after row heights
         // first appear stable. Finish cold positioning against real content,
         // rather than publishing a fallback's geometry as the settled viewport.
-        if (performance.now() < contentReadyDeadline && (
-          messageListRef.current?.querySelector("[data-message-layout-pending], .message-rich-text.is-loading") ||
-          document.fonts.status === "loading"
-        )) {
+        if (performance.now() < contentReadyDeadline && entryLayoutPending(messageListRef.current)) {
           finishWhenRendered();
           return;
         }
@@ -1980,7 +2022,14 @@ export const useConversationScroll = ({
           return;
         }
         if (initialLocationRef.current.mode === "bottom") {
-          if (bottomAlreadySettled) {
+          const list = messageListRef.current;
+          const lastId = lastVisibleMessageIdRef.current;
+          // A matching measurement snapshot plus the mounted tail is enough
+          // to show a warm viewport. Keep the normal resize owner running.
+          const restoredBottom = restoreStateFrom && lastId && !entryMemoryRef.current?.fitBoundary &&
+            distanceFromBottom(list) <= BOTTOM_WHEEL_GUARD_PX &&
+            list.querySelector(`[data-message-id="${CSS.escape(lastId)}"]`);
+          if (bottomAlreadySettled || restoredBottom) {
             finishPositioning();
           } else {
             pinToBottom();
@@ -2009,7 +2058,10 @@ export const useConversationScroll = ({
   }, [
     currentScrollKey,
     initialLocationIdentity,
+    matchingEntryRequest?.serverMessageId,
     matchingMessageRequest?.loading,
+    waitingForFirstPage,
+    restoreStateFrom,
     virtuosoKey,
     pinToBottom,
     publishPositionedIdentity,
@@ -2105,12 +2157,15 @@ export const useConversationScroll = ({
     const visibleAnchorIndex = visibleAnchorRow?.dataset.messageId
       ? messageItemIndexesRef.current.get(visibleAnchorRow.dataset.messageId)
       : undefined;
+    const entry = matchingEntryRequest?.serverMessageId === messageId;
     const resolveTargetOffset = (target: HTMLElement) => {
-      if (options?.resolveTargetOffset) return options.resolveTargetOffset(target, element);
       const listBounds = element.getBoundingClientRect();
       const targetBounds = target.getBoundingClientRect();
-      return (targetBounds.top + targetBounds.bottom) / 2 -
-        (listBounds.top + listBounds.bottom) / 2;
+      const delta = options?.resolveTargetOffset ? options.resolveTargetOffset(target, element) :
+        (targetBounds.top + targetBounds.bottom - listBounds.top - listBounds.bottom) / 2;
+      if (delta === undefined) return;
+      const scale = listBounds.height / element.offsetHeight || 1;
+      return Math.max(-element.scrollTop, Math.min(distanceFromBottom(element), delta / scale));
     };
     const setControlledScrollTop = (nextTop: number) => {
       writeConversationScrollTop(element, nextTop, scrollWriter.jumpMotion);
@@ -2302,7 +2357,7 @@ export const useConversationScroll = ({
         }
         previousScrollTop = currentScrollTop;
         remainingFrames -= 1;
-        if (stableFrames < NAVIGATION_RECONCILE_STABLE_FRAMES && remainingFrames > 0) {
+        if (stableFrames < (entry ? ENTRY_STABLE_FRAMES : NAVIGATION_RECONCILE_STABLE_FRAMES) && remainingFrames > 0) {
           requestAnimationFrame(settle);
         } else requestAnimationFrame(finish);
       };
@@ -2507,6 +2562,7 @@ export const useConversationScroll = ({
     clearJumpTransition,
     currentScrollKey,
     interruptControlledPositioning,
+    matchingEntryRequest?.serverMessageId,
     navigationRequestIdentity,
     reduceMotion,
     writeMemory,
@@ -2739,7 +2795,7 @@ export const useConversationScroll = ({
   ]);
 
   useLayoutEffect(() => {
-    if (!currentScrollKey || initialLocation.mode === "pending") return;
+    if (!currentScrollKey || initialLocation.mode === "pending" || waitingForFirstPage) return;
     markConversationSwitch(
       matchingMessageRequest?.performanceTraceId ??
         matchingLatestRequest?.performanceTraceId ??
@@ -2747,11 +2803,11 @@ export const useConversationScroll = ({
       "dataReady",
       { messageCount: visibleMessages.length, blockCount: virtualItemCount },
     );
-    if (virtualItemCount === 0 && !historyLoading) completePositioning();
+    if (virtualItemCount === 0) completePositioning();
   }, [
     completePositioning,
     currentScrollKey,
-    historyLoading,
+    waitingForFirstPage,
     initialLocation.mode,
     matchingEntryRequest?.performanceTraceId,
     matchingLatestRequest?.performanceTraceId,
@@ -2909,7 +2965,7 @@ export const useConversationScroll = ({
       const current = conversationScrollMemory.get(key);
       const followLatest = current?.followLatest ??
         bottomDistance <= BOTTOM_PROXIMITY_PX;
-      const anchor = visibleAnchor(element);
+      const anchor = visibleAnchor(element, entryReadingTargetRef.current);
       const layout = conversationLayouts.get(key);
       const listBounds = element.getBoundingClientRect();
       const leadingSpace = conversationLeadingSpace(element);
@@ -2923,6 +2979,7 @@ export const useConversationScroll = ({
         followLatest,
         atBottom: bottomDistance <= BOTTOM_WHEEL_GUARD_PX,
         lastKnownMessageId: layout?.lastMessageId,
+        lastKnownRenderKey: visibleMessagesRef.current.at(-1)?.renderKey,
         pendingNewCount: followLatest ? 0 : (current?.pendingNewCount ?? 0),
         anchorMessageId: anchor?.messageId,
         anchorOffset: anchor?.offset,
@@ -3061,9 +3118,7 @@ export const useConversationScroll = ({
   useEffect(() => {
     if (!messageListElement) return;
     const preventBottomOverscroll = (event: WheelEvent) => {
-      const rawDistance = messageListElement.scrollHeight -
-        messageListElement.clientHeight - messageListElement.scrollTop;
-      if (event.deltaY > 0 && rawDistance <= BOTTOM_WHEEL_GUARD_PX && !hasNewerMessages) {
+      if (event.deltaY > 0 && !hasNewerMessages && distanceFromBottom(messageListElement) <= BOTTOM_WHEEL_GUARD_PX) {
         event.preventDefault();
       }
     };
@@ -3074,10 +3129,11 @@ export const useConversationScroll = ({
   const onWheel = (event: ReactWheelEvent<HTMLDivElement>) => {
     if (event.deltaY !== 0) cancelRemovalMotion();
     const element = event.currentTarget;
-    const rawDistance = element.scrollHeight - element.clientHeight - element.scrollTop;
+    const rawDistance = distanceFromBottom(element);
     if (event.deltaY > 0 && hasNewerMessages && onLoadNewer && !historyLoading &&
       rawDistance <= historyTriggerDistance(element)) void onLoadNewer();
     if (event.deltaY !== 0) {
+      entryReadingTargetRef.current = undefined;
       userInputSequenceRef.current++;
       anchorCorrectionUntilRef.current = 0;
       setHighlightedMessage(undefined);
@@ -3254,6 +3310,7 @@ export const useConversationScroll = ({
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (["End", "Home", "ArrowUp", "ArrowDown", "PageUp", "PageDown", " "].includes(event.key)) {
+      entryReadingTargetRef.current = undefined;
       userInputSequenceRef.current++;
       cancelRemovalMotion();
     }
@@ -3367,6 +3424,7 @@ export const useConversationScroll = ({
       current?.followLatest, bottomDistance, hasNewerMessages, direction, pointerInitiated,
     );
     if (pointerInitiated && measuredDirection) {
+      entryReadingTargetRef.current = undefined;
       setHighlightedMessage(undefined);
       if (pointerActiveRef.current) pointerScrolledRef.current = true;
       if (contentAnchorFrameRef.current !== undefined) {

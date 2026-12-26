@@ -1051,7 +1051,7 @@ html.is-resizing-sidebar, html.is-resizing-sidebar * { cursor: col-resize !impor
 .message-list.is-history-adjusting { scrollbar-color: transparent transparent; }
 .message-list.is-entry-positioning { visibility: hidden; }
 .conversation .message-list.is-entry-ready .message-list-content {
-  animation: conversation-entry-reveal var(--motion-duration-standard) var(--motion-ease-enter) both;
+  animation: conversation-entry-reveal var(--motion-duration-fast) var(--motion-ease-enter) both;
 }
 .reduce-motion .conversation-entry-loader,
 .reduce-motion .conversation-entry-loader span,

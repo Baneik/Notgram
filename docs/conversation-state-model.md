@@ -156,6 +156,12 @@ completion before writing memory. Switching away while restoring must preserve t
 checkpoint, and a late snapshot callback cannot overwrite a newer capture. Account/topic/view
 scopes remain independent.
 
+At fractional zoom, integer scroll and viewport heights can leave a residual gap of up to
+2 CSS pixels at the reachable end. For gaps over 1 pixel, require the footer edge to be
+within 1 displayed pixel of the viewport edge before accepting that rounding. A confirmed
+send can retain the departure boundary through its stable render key. Further arrivals
+still go through the same fit check.
+
 Before capturing a settled, following viewport, reconcile any outstanding raw bottom displacement
 through the existing coordinator. A child resize or passive virtualizer correction may precede its
 observer; that transient gap must not become a detached departure checkpoint. Reading, navigation,
@@ -198,8 +204,8 @@ Bottom following has one writer: the coordinator in `useConversationScroll`.
 - User upward intent, pointer control, a detached scroll mode, or a destination generation change
   cancels the request.
 - A passive scroll displacement can arrive after a tracking request has settled. While following,
-  a raw bottom distance greater than the existing 1px rounding tolerance requests another bounded
-  settlement. Preserve this tolerance: repeatedly correcting the last pixel can create a feedback loop.
+  a bottom distance beyond the rounding tolerance requests another bounded settlement.
+  Repeatedly correcting the last pixel can create a feedback loop.
   It does not restart a pending settlement or override active user input/navigation. Passive events
   describe movement, not its author; `isTrusted` alone never establishes user intent.
 - The viewport observer, composer resize callback, message-mount callback, and Virtuoso's
@@ -280,10 +286,12 @@ quote expansion/collapse drains the affected row before the viewport owner compu
 its anchor. A child layout commit informs that owner without mirroring child state
 in the bubble or rerendering the conversation.
 
-Cold positioning waits for mounted rich-text/math fallbacks and loading fonts to
-resolve before final settlement, for at most one second. A fallback's initial height
-does not establish visual readiness. Superseding selection and user input continue
-to cancel positioning through its existing generation owner.
+Cold positioning waits up to one second for visible rich-text/math fallbacks and their fonts.
+An unrelated font download or an offscreen fallback cannot hold the first screen. A following
+timeline keeps the reserved box for media of unknown size when decoding completes. A later
+mount can use cached photo dimensions. For an unread or restored position, the target row
+takes priority over the first visible neighbor during head refresh and late measurement.
+User scrolling and a new navigation release that preference.
 
 Middle-button autoscroll outlives pointerup and the short wheel/key input timeout. Both row observers
 and total-height callbacks must yield detached anchoring for its entire lifetime, until explicit input
@@ -531,7 +539,9 @@ Their viewport-ready callback consumes one pending refresh intent, then yields a
 idle opportunity before starting it. A failed context read falls back to the available window and
 still releases refresh. New navigation/account changes discard the intent; the store rechecks both
 account and navigation generations after yielding. Empty entries still request their first page
-immediately, and connection recovery retains its existing history owner.
+immediately. A pending empty window cannot complete the presentation trace. An active cold
+head requests 30 messages and can publish an advancing batch once it has at least 20.
+Scrolling continues from the last emitted cursor. Warm recovery keeps the full request size.
 
 Entry and reconnect accept at most one refresh page, then pause any unfinished recovery until reader
 input. Independent reader cursors and resumable paused recovery remain intact. Child layout commits

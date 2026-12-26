@@ -1,5 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
 
+test.beforeEach(async ({ page }) => {
+  // The dev entry imports more modules than Chromium's default timing buffer.
+  // Keep the dependency URLs used by the in-page React/Virtuoso fixtures.
+  await page.addInitScript(() => performance.setResourceTimingBufferSize(2000));
+});
+
 const conversationFixture = async (page: Page) => {
   await page.route(/\/src\/telegram\/mockTransport\.ts(?:\?.*)?$/, async route => {
     const response = await route.fetch();

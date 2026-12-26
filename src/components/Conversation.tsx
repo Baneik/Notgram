@@ -206,7 +206,7 @@ const MessageSourceLocateButton = ({
 );
 
 interface MessageListContext {
-  onLayoutCommitted: () => void;
+  onLayoutCommitted: (source?: "list") => void;
 }
 
 // Virtuoso's default rounds every row independently. Fractional text/media
@@ -222,7 +222,7 @@ const measureMessageItem: SizeFunction = (element, field) => {
 
 const VirtualMessageListContent = forwardRef<HTMLDivElement, ListProps & { context?: MessageListContext }>(
   ({ context, ...props }, ref) => {
-    useLayoutEffect(() => { flushMessageTextMeasurements(); context?.onLayoutCommitted(); });
+    useLayoutEffect(() => { flushMessageTextMeasurements(); context?.onLayoutCommitted("list"); });
     return <MessageTextLayoutContext value={context?.onLayoutCommitted}>
       <div {...props} className="message-list-content" ref={ref} />
     </MessageTextLayoutContext>;

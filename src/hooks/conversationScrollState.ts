@@ -6,6 +6,7 @@ export interface ConversationScrollMemory {
   scrollTop: number;
   followLatest: boolean;
   lastKnownMessageId?: string;
+  lastKnownRenderKey?: string;
   pendingNewCount: number;
   anchorMessageId?: string;
   anchorOffset?: number;
@@ -14,6 +15,20 @@ export interface ConversationScrollMemory {
   nearbyAnchors?: readonly { messageId: string; offset: number }[];
   leadingSpace?: number;
 }
+
+// A send acknowledgement may replace the last ID while the chat is closed.
+// Only the store's preserved render key proves this is the same boundary.
+export const resolveConversationTailMemory = (
+  memory: ConversationScrollMemory | undefined, messages: readonly Message[],
+) => {
+  if (!memory?.lastKnownMessageId || !memory.followLatest || memory.atBottom !== true ||
+    memory.lastKnownMessageId === messages.at(-1)?.id) return memory;
+  const key = memory.lastKnownRenderKey ?? memory.lastKnownMessageId;
+  const replacement = messages.find(message => message.renderKey === key);
+  if (!replacement || replacement.id === memory.lastKnownMessageId) return memory;
+  return { ...memory, lastKnownMessageId: replacement.id,
+    anchorMessageId: memory.anchorMessageId === memory.lastKnownMessageId ? replacement.id : memory.anchorMessageId };
+};
 
 /** A following viewport and a saved reading position have different lifetimes. */
 export const restoreConversationBottom = (
@@ -268,8 +283,17 @@ export const scrollMemoryKey = (scope: string, chatId?: string) =>
 export const hasConversationScrollMemory = (scope: string, chatId: string) =>
   conversationScrollMemory.has(scrollMemoryKey(scope, chatId)!);
 
-export const distanceFromBottom = (element: HTMLElement) =>
-  Math.max(0, element.scrollHeight - element.clientHeight - element.scrollTop);
+export const distanceFromBottom = (element: HTMLElement) => {
+  const distance = Math.max(0, element.scrollHeight - element.clientHeight - element.scrollTop);
+  // At fractional zoom the two integer heights can disagree with the
+  // clamped scrollTop by more than a pixel. Only forgive that rounding
+  // when the actual footer confirms the end is in view.
+  if (distance > BOTTOM_WHEEL_GUARD_PX && distance <= 2) {
+    const end = element.querySelector(".message-list-end-sentinel")?.getBoundingClientRect();
+    if (end && Math.abs(end.bottom - element.getBoundingClientRect().bottom) <= BOTTOM_WHEEL_GUARD_PX) return 0;
+  }
+  return distance;
+};
 
 export const isMessageFullyVisible = (element: HTMLElement, target: HTMLElement) => {
   const listBounds = element.getBoundingClientRect();
@@ -278,18 +302,20 @@ export const isMessageFullyVisible = (element: HTMLElement, target: HTMLElement)
     targetBounds.bottom <= listBounds.bottom - 1;
 };
 
-export const visibleAnchor = (element: HTMLElement) => {
+export const visibleAnchor = (element: HTMLElement, preferredId?: string, retained?: ReadonlyMap<string, number>) => {
   const listBounds = element.getBoundingClientRect();
+  let first;
   for (const row of element.querySelectorAll<HTMLElement>("[data-message-id]")) {
+    const messageId = row.dataset.messageId;
+    if (!messageId || (retained && !retained.has(messageId)) || (first && messageId !== preferredId)) continue;
     const bounds = row.getBoundingClientRect();
     if (bounds.bottom > listBounds.top + 1 && bounds.top < listBounds.bottom - 1) {
-      return {
-        messageId: row.dataset.messageId,
-        offset: bounds.top - listBounds.top,
-      };
+      const anchor = { messageId, offset: bounds.top - listBounds.top };
+      if (!preferredId || messageId === preferredId) return anchor;
+      first = anchor;
     }
   }
-  return undefined;
+  return first;
 };
 
 export const appendedMessageCount = (messages: Message[], previousLastId?: string) => {

@@ -32,7 +32,7 @@ test("presentation timing waits for the list opacity entrance to finish", async 
   expect(timing.duration).toBeGreaterThanOrEqual(170);
 });
 
-const installColdUnread = async (page: Page) => {
+const installColdUnread = async (page: Page, scenario: "unread" | "edited" | "empty" | "photos" = "unread") => {
   await page.route(/\/src\/telegram\/mockTransport\.ts(?:\?.*)?$/, async route => {
     const response = await route.fetch();
     await route.fulfill({ response, body: `${await response.text()}\n{
@@ -40,17 +40,24 @@ const installColdUnread = async (page: Page) => {
       const context = MockTelegramTransport.prototype.getMessageContext;
       const history = MockTelegramTransport.prototype.loadChatHistory;
       const getMessage = MockTelegramTransport.prototype.getMessage;
-      const message = n => ({ id: "cold-" + n, chatId: "chat-mia", senderId: "u-mia", outgoing: false,
+      const scenario = ${JSON.stringify(scenario)};
+      const message = (n, refreshed = false) => ({ id: "cold-" + n, chatId: "chat-mia", senderId: "u-mia", outgoing: false,
         sentAt: new Date(1700000000000 + n * 1000).toISOString(), delivery: "read",
-        content: { kind: "text", text: "Unread context message " + n } });
+        content: scenario === "photos" && n >= 119 ? {
+          kind: "media", mediaType: "photo", fileName: n + ".png", sizeLabel: "1 KB",
+          isDownloaded: true, localPath: location.origin + "/late-" + n + ".png"
+        } : { kind: "text", text: ("Unread context message " + n + "\\n").repeat(
+          scenario === "edited" && refreshed && n === 104 ? 10 : 1) } });
       MockTelegramTransport.prototype.loadCachedSnapshot = async () => undefined;
       MockTelegramTransport.prototype.connect = async function(listener) {
         this.snapshot.messages = [...this.snapshot.messages.filter(m => m.chatId !== "chat-mia"),
           ...Array.from({ length: 105 }, (_, i) => message(i + 1))];
         this.snapshot.chats = this.snapshot.chats.map(c => c.id === "chat-mia"
-          ? { ...c, unreadCount: 1, lastReadInboxMessageId: "cold-119" } : c);
+          ? { ...c, unreadCount: scenario === "empty" || scenario === "photos" ? 0 : 1,
+            lastReadInboxMessageId: scenario === "edited" ? "cold-105" : "cold-119" } : c);
         const snapshot = await connect.call(this, listener);
-        return { ...snapshot, messages: this.snapshot.messages.filter(m => m.chatId === "chat-mia") };
+        return { ...snapshot, messages: scenario === "unread"
+          ? this.snapshot.messages.filter(m => m.chatId === "chat-mia") : [] };
       };
       MockTelegramTransport.prototype.getMessageContext = async function(chatId, messageId, limit) {
         if (chatId !== "chat-mia") return context.call(this, chatId, messageId, limit);
@@ -66,7 +73,9 @@ const installColdUnread = async (page: Page) => {
         window.coldHistoryRequests.push({ at: performance.now(),
           hidden: document.querySelector(".message-list")?.classList.contains("is-entry-positioning") });
         const from = request?.fromMessageId ? Number(request.fromMessageId.replace("cold-", "")) - 1 : 120;
-        const messages = Array.from({ length: Math.min(30, from) }, (_, i) => message(from - i));
+        if ((scenario === "edited" || scenario === "empty") && !request?.fromMessageId)
+          await new Promise(resolve => { window.releaseColdHead = resolve; });
+        const messages = Array.from({ length: Math.min(30, from) }, (_, i) => message(from - i, true));
         return { messages, messageIds: messages.map(m => m.id), loadedCount: messages.length,
           nextFromMessageId: messages.at(-1)?.id, hasMore: from > 30 };
       };
@@ -129,6 +138,92 @@ const releaseContext = (page: Page, failed = false) => page.evaluate(failed => {
 }, failed);
 const requests = (page: Page) => page.evaluate(() =>
   (window as unknown as { coldHistoryRequests: Array<{ at: number; hidden: boolean }> }).coldHistoryRequests);
+
+const releaseHead = (page: Page) => page.evaluate(() =>
+  (window as unknown as { releaseColdHead: () => void }).releaseColdHead());
+
+test("an overlapping refresh keeps the unread target still when the preceding row grows", async ({ page }) => {
+  await installColdUnread(page, "edited");
+  await openColdUnread(page);
+  await releaseContext(page);
+  await page.waitForFunction(() => "releaseColdHead" in window);
+  const target = page.locator('[data-message-id="cold-105"]');
+  const preceding = page.locator('[data-message-id="cold-104"]');
+  const height = await preceding.evaluate(node => node.getBoundingClientRect().height);
+  const top = await target.evaluate(node => node.getBoundingClientRect().top);
+  await releaseHead(page);
+  await expect.poll(() => preceding.evaluate(node => node.getBoundingClientRect().height)).toBeGreaterThan(height + 100);
+  await expect(page.locator("[data-conversation-history-snapshot]")).toHaveCount(0);
+  expect(Math.abs(await target.evaluate(node => node.getBoundingClientRect().top) - top)).toBeLessThanOrEqual(1);
+});
+
+test("a pending first page cannot complete an empty presentation", async ({ page }) => {
+  await installColdUnread(page, "empty");
+  const completed = () => page.evaluate(async () => {
+    const monitor = await import("/src/utils/performanceMonitor.ts" as string) as typeof import("../../src/utils/performanceMonitor");
+    return monitor.getPerformanceRecords().filter(record => record.event === "ui_conversation_switch")
+      .map(record => record.details.messageCount);
+  });
+  const before = await completed();
+  await page.locator('.chat-list[data-active=true] [data-chat-id="chat-mia"]').click();
+  await page.waitForFunction(() => "releaseColdHead" in window);
+  await page.waitForTimeout(150);
+  expect(await completed()).toEqual(before);
+  await releaseHead(page);
+  await expect(page.locator('[data-message-id="cold-120"]')).toBeInViewport();
+  await expect(page.locator(".message-list")).toHaveAttribute("aria-busy", "false");
+  await expect.poll(async () => (await completed()).slice(before.length)).toEqual([30]);
+});
+
+test("two late photos with opposite aspect ratios keep a following viewport still", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 1000 });
+  await installColdUnread(page, "photos");
+  const photos = new Map<number, () => void>();
+  for (const [id, width, height] of [[119, 780, 330], [120, 300, 900]]) {
+    const png = await page.evaluate(([width, height]) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      return canvas.toDataURL().split(",")[1];
+    }, [width, height]);
+    const ready = new Promise<void>(resolve => photos.set(id, resolve));
+    await page.route(`**/late-${id}.png`, async route => {
+      await ready;
+      await route.fulfill({ contentType: "image/png", body: Buffer.from(png, "base64") });
+    });
+  }
+  await page.locator('.chat-list[data-active=true] [data-chat-id="chat-mia"]').click();
+  const anchor = page.locator('[data-message-id="cold-118"]');
+  await expect(anchor).toBeInViewport();
+  await expect(page.locator(".message-list")).toHaveAttribute("aria-busy", "false");
+  const top = await anchor.evaluate(node => node.getBoundingClientRect().top);
+  for (const [id, release] of photos) {
+    release();
+    await expect.poll(() => page.locator(`[data-message-id="cold-${id}"] img`).evaluateAll(images =>
+      images.some(image => (image as HTMLImageElement).naturalWidth > 0))).toBe(true);
+    expect(Math.abs(await anchor.evaluate(node => node.getBoundingClientRect().top) - top)).toBeLessThanOrEqual(1);
+  }
+});
+
+test("an unrelated pending font does not hold the message viewport", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator(".message-list")).toHaveAttribute("aria-busy", "false");
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/offscreen.woff2", async route => { await pending; await route.abort(); });
+  try {
+    await page.evaluate(() => {
+      const unrelated = new FontFace("Offscreen", "url(/offscreen.woff2)");
+      document.fonts.add(unrelated);
+      void unrelated.load().catch(() => {});
+    });
+    await page.locator('.chat-list[data-active=true] [data-chat-id="chat-mia"]').click();
+    await expect(page.locator(".message-list")).toHaveClass(/is-entry-ready/, { timeout: 850 });
+    expect(await page.evaluate(() => document.fonts.status)).toBe("loading");
+  } finally {
+    release();
+  }
+});
 
 for (const width of [1366, 390]) {
   test(`cold unread entry clears immediately and stays interactive at ${width}px`, async ({ page }) => {

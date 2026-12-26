@@ -69,10 +69,16 @@ const contentSelector = contentClasses.map(name => `.${name}`).join(", ");
 export const captureConversationReadingAnchor = (
   list: HTMLElement,
   retainedIds: ReadonlyMap<string, number>,
+  preferredId?: string,
 ): ConversationReadingAnchor | undefined => {
   const viewport = list.getBoundingClientRect();
   const points: ReadingPoint[] = [];
-  for (const row of list.querySelectorAll<HTMLElement>(rowSelector)) {
+  const rows = list.querySelectorAll<HTMLElement>(rowSelector);
+  const preferred = preferredId && list.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(preferredId)}"]`);
+  // An entry target can be well below the first three visible rows. Keep
+  // normal neighbor fallbacks in case the target disappears or regroups.
+  for (const row of preferred ? [preferred, ...rows] : rows) {
+    if (row === preferred && points.length) continue;
     const messageId = row.dataset.messageId ?? row.dataset.captionMessageId;
     if (!messageId || !retainedIds.has(messageId)) continue;
     const bounds = row.getBoundingClientRect();

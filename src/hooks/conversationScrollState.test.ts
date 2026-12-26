@@ -3,6 +3,7 @@ import {
   captureActiveConversationScrollState,
   conversationEntryLocation,
   conversationFollowIntent,
+  distanceFromBottom,
   entryTailAction,
   isMessageFullyVisible,
   matchesVirtualMessageLayout,
@@ -11,6 +12,7 @@ import {
   resolveConversationVirtualIndex,
   commitConversationVirtualIndex,
   restoreConversationBottom,
+  resolveConversationTailMemory,
   conversationEntryTail,
   resolveConversationReadingAnchor,
   type ConversationScrollMemory,
@@ -18,6 +20,19 @@ import {
 import type { Message } from "../telegram/types";
 
 describe("conversation viewport decisions", () => {
+  it("uses the visible footer to disambiguate fractional zoom at the scroll limit", () => {
+    const list = {
+      scrollHeight: 2100, clientHeight: 540, scrollTop: 1558.4,
+      getBoundingClientRect: () => ({ bottom: 700 }),
+      querySelector: () => ({ getBoundingClientRect: () => ({ bottom: 700.9375 }) }),
+    };
+    const distance = () => distanceFromBottom(list as unknown as HTMLElement);
+    expect(distance()).toBe(0);
+    list.querySelector = () => ({ getBoundingClientRect: () => ({ bottom: 701.5 }) });
+    expect(distance()).toBeCloseTo(1.6);
+    expect(conversationFollowIntent(false, distance(), false, "down", false).followLatest).toBe(false);
+  });
+
   const options = {
     identity: "chat", indexes: new Map([["a", 0], ["b", 1]]),
     virtualItemCount: 2, searchActive: false, bottom: false,
@@ -88,6 +103,18 @@ describe("conversation reentry checkpoints", () => {
   it("retains an unloaded anchor until context recovery has finished", () => {
     expect(resolveConversationReadingAnchor(memory, messages.slice(2)))
       .toEqual({ messageId: "a", offset: -12 });
+  });
+
+  it("preserves a confirmed send as the same bottom but still measures subsequent arrivals", () => {
+    const saved = { ...memory, anchorMessageId: "c", lastKnownRenderKey: "pending" };
+    const confirmed = { ...messages[2]!, id: "confirmed", renderKey: "pending" };
+    const rows = [...messages.slice(0, 2), confirmed];
+    const resolved = resolveConversationTailMemory(saved, rows);
+    expect(resolved?.anchorMessageId).toBe("confirmed");
+    expect(restoreConversationBottom(resolved, rows)).toBe(true);
+    expect(conversationEntryTail(resolved, [...rows, messages[3]!])).toEqual([confirmed, messages[3]]);
+    expect(resolveConversationTailMemory(saved, messages.slice(0, 2))).toBe(saved);
+    expect(saved.lastKnownMessageId).toBe("c");
   });
 
   it("measures the old tail together with every arrival only for an actual saved bottom", () => {
