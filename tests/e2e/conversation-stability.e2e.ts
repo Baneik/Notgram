@@ -8,7 +8,7 @@ const ready = async (page: Page) => {
 };
 
 const validateDiagnosticRecords = (records: Array<{ event: string; details: Readonly<Record<string, number | boolean>> }>) => {
-  const native = readFileSync(new URL("../../src-tauri/src/telegram.rs", import.meta.url), "utf8");
+  const native = readFileSync(new URL("../../src-tauri/src/telegram/performance.rs", import.meta.url), "utf8");
   const allowed = new Set([...native.split("const ALLOWED_PERFORMANCE_DETAIL_FIELDS")[1]!.split("];", 1)[0]!.matchAll(/"([A-Za-z0-9]+)"/g)].map(match => match[1]));
   for (const record of records) {
     expect(Object.keys(record.details).length).toBeLessThanOrEqual(48);
