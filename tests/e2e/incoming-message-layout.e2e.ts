@@ -12,7 +12,7 @@ type ArrivalWindow = Window & {
   posterRecoveryIds: number[];
 };
 
-const seedHistory = async (page: Page) => {
+const seedHistory = async (page: Page, mediaHistory: boolean) => {
   await page.route(/\/src\/telegram\/mockTransport\.ts(?:\?.*)?$/, async route => {
     const response = await route.fetch();
     await route.fulfill({ response, body: `${await response.text()}\n{
@@ -23,7 +23,9 @@ const seedHistory = async (page: Page) => {
         const messages = Array.from({length:30}, (_,i) => ({
           id:'arrival-history-'+i,chatId:'chat-product',senderId:['u-mia','u-chen','u-jules'][Math.floor(i/3)%3],
           outgoing:i===29,sentAt:new Date(1700000000000+i*1000).toISOString(),delivery:'read',
-          content:{kind:'text',text:'Synthetic history message '+i}
+          content: ${mediaHistory} && i%3===2
+            ? {kind:'media',mediaType:'video',width:576,height:1024,fileName:'history.mp4',sizeLabel:'1 MB'}
+            : {kind:'text',text:'Synthetic history message '+i}
         }));
         this.snapshot.messages = [...this.snapshot.messages.filter(m=>m.chatId!=='chat-product'),...messages];
         this.snapshot.chats = this.snapshot.chats.map(c=>c.id==='chat-product'?{...c,unreadCount:0,lastReadInboxMessageId:'arrival-history-29'}:c);
@@ -80,9 +82,9 @@ const receiveQuote = async (page: Page, media: boolean, options: ArrivalOptions 
   }, { media, ...options });
 };
 
-const openHistory = async (page: Page, width: number, height = 900) => {
+const openHistory = async (page: Page, width: number, { height = 900, mediaHistory = false } = {}) => {
   await page.setViewportSize({ width, height });
-  await seedHistory(page);
+  await seedHistory(page, mediaHistory);
   await page.goto("/");
   if (width < 768) await page.locator('.chat-list[data-active=true] [data-chat-id="chat-product"]').click();
   const list = page.locator(".message-list");
@@ -120,7 +122,7 @@ const receiveBotVideo = async (page: Page, withStatus = false) => {
 
 test("removing the bot status above a portrait reply keeps the video and list bottom still", async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("notgram:preferences:v1", JSON.stringify({ chatFontSize: 15 })));
-  const list = await openHistory(page, 1078, 958);
+  const list = await openHistory(page, 1078, { height: 958 });
   await receiveBotVideo(page, true);
   const row = list.locator('[data-message-id="bot-video"]');
   await expect(row.locator(".photo-preview")).toBeVisible();
@@ -149,6 +151,46 @@ test("removing the bot status above a portrait reply keeps the video and list bo
   expect(Math.max(...samples.map(frame => Math.abs(frame.gap)))).toBeLessThanOrEqual(1);
   expect(Math.max(...samples.map(frame => frame.top))).toBeLessThanOrEqual(first.top + 1);
 });
+
+for (const scale of [85, 125]) {
+  test(`a portrait bot reply keeps one scroll endpoint as virtual rows recycle (${scale}%)`, async ({ page }) => {
+    await page.addInitScript(interfaceScale => {
+      localStorage.setItem("notgram:preferences:v1", JSON.stringify({ interfaceScale }));
+    }, scale);
+    const list = await openHistory(page, 1366, { mediaHistory: true });
+    const firstIndex = () => list.locator(".message-list-content > [data-index]").first().getAttribute("data-index");
+    const before = await firstIndex();
+    const finish = await list.evaluateHandle(host => {
+      const startTop = host.scrollTop;
+      const positions: number[] = [];
+      const observer = new MutationObserver(() => {
+        if (host.querySelector('[data-message-id="bot-video"]') && host.scrollTop > startTop + 1) {
+          positions.push(host.scrollTop);
+        }
+      });
+      observer.observe(host, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style"] });
+      return () => {
+        observer.disconnect();
+        return [...positions, host.scrollTop];
+      };
+    });
+    await receiveBotVideo(page);
+    const row = list.locator('[data-message-id="bot-video"]');
+    await expect(row.locator(".photo-preview")).toBeVisible();
+    await expect(row).not.toHaveClass(/is-entering|is-preparing-entrance/);
+    await expect.poll(firstIndex).not.toBe(before);
+    const positions = await finish.evaluate(stop => stop());
+    const result = await list.evaluate((host, scale) => ({
+      distance: host.scrollHeight - host.clientHeight - host.scrollTop,
+      errors: [...host.querySelectorAll<HTMLElement>(".message-list-content > [data-index]")].map(block =>
+        Math.abs(Number(block.dataset.knownSize) - block.getBoundingClientRect().height * 100 / scale)),
+    }), scale);
+    expect(positions.length).toBeGreaterThan(1);
+    expect(Math.max(...positions) - Math.min(...positions)).toBeLessThanOrEqual(1);
+    expect(Math.abs(result.distance)).toBeLessThanOrEqual(1);
+    expect(Math.max(...result.errors)).toBeLessThanOrEqual(0.05);
+  });
+}
 
 const receiveVideoWithPoster = async (page: Page, thumbnailPath?: string) => {
   await page.evaluate(async ({ embeddedPoster, posterFileId, thumbnailPath }) => {

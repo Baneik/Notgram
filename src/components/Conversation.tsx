@@ -210,7 +210,10 @@ interface MessageListContext {
 // Virtuoso's default rounds every row independently. Fractional text/media
 // heights then accumulate into a different endpoint than the rendered list.
 const measureMessageItem: SizeFunction = (element, field) => {
-  const size = element.getBoundingClientRect()[field === "offsetHeight" ? "height" : "width"];
+  // Virtuoso replaces recycled rows with padding in layout pixels. DOMRects
+  // include CSS zoom, while that padding and scrollTop do not.
+  const zoom = element.currentCSSZoom || Number(document.documentElement.style.zoom) || 1;
+  const size = element.getBoundingClientRect()[field === "offsetHeight" ? "height" : "width"] / zoom;
   recordConversationMeasurement(element, size, field === "offsetHeight");
   return size;
 };
