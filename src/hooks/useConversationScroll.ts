@@ -360,6 +360,7 @@ export const useConversationScroll = ({
   const userIntentUntilRef = useRef(0);
   const userInputSequenceRef = useRef(0);
   const entryReadingTargetRef = useRef<string | undefined>(undefined);
+  const resumeEntryFollowingRef = useRef<(() => void) | undefined>(undefined);
   const trustedUserIntentUntilRef = useRef(0);
   const userScrollDirectionRef = useRef<UserScrollDirection | undefined>(undefined);
   const userScrollTopRef = useRef<number | undefined>(undefined);
@@ -393,6 +394,8 @@ export const useConversationScroll = ({
     identity: string;
     key?: string;
     memory?: ConversationScrollMemory;
+    firstEntry: boolean;
+    unreadTarget?: string;
     bottom: boolean;
     fitBoundary?: string;
     tailState?: EntryTailState;
@@ -465,6 +468,9 @@ export const useConversationScroll = ({
     // Later arrivals in an already open conversation still follow user intent.
     entryMemoryRef.current = {
       identity: entryMemoryIdentity, key: currentScrollKey, memory,
+      firstEntry: Boolean(matchingEntryRequest && currentScrollKey && !conversationScrollMemory.has(currentScrollKey)),
+      unreadTarget: matchingEntryRequest?.serverMessageId ??
+        (memory?.clampedUnread ? memory.anchorMessageId : undefined),
       bottom: restoreConversationBottom(memory, visibleMessages),
       fitBoundary: historyWindowIsContext ? undefined : conversationEntryTail(memory, visibleMessages)?.[0].id,
     };
@@ -1528,6 +1534,7 @@ export const useConversationScroll = ({
       } else {
         contentAnchorOwnerRef.current = undefined;
         onSettled?.(settlement.timedOut);
+        resumeEntryFollowingRef.current?.();
       }
     };
     settle();
@@ -1590,7 +1597,7 @@ export const useConversationScroll = ({
     });
   }, [reconcileListLayout]);
 
-  const captureViewportBeforeUpdate = useCallback((structuralChange: boolean) => {
+  const captureViewportBeforeUpdate = useCallback((structuralChange: boolean, bannerAdded: boolean) => {
     const element = messageListRef.current;
     conversationTraceFor(element)?.record(traceKind.commitBefore, {
       structuralChange, firstItemIndex: diagnosticModelRef.current.firstItemIndex,
@@ -1693,6 +1700,12 @@ export const useConversationScroll = ({
     const anchor = existing
       ? { messageId: existing.messageId, offset: existing.offset }
       : visible;
+    // An unread entry may already be clamped to the end of its page while
+    // the head is still loading. Keep it there without following new rows.
+    const previousTop = bannerAdded && control.mode === "detached" && !liveReadingInput &&
+      preferred && preferred === entryMemory.unreadTarget &&
+      distanceFromBottom(element) <= BOTTOM_WHEEL_GUARD_PX
+      ? element.getBoundingClientRect().top : undefined;
     const generation = control.generation;
     const pending = pendingHistoryRestoreRef.current;
     const history = pending?.key === currentScrollKey &&
@@ -1719,6 +1732,11 @@ export const useConversationScroll = ({
     }
     return () => {
       if (messageListRef.current !== element || scrollControlRef.current.generation !== generation) return;
+      if (previousTop !== undefined) {
+        const shift = element.getBoundingClientRect().top - previousTop;
+        anchor.offset -= shift;
+        if (reading) reading.points = shiftReadingPoints(reading, shift);
+      }
       conversationScrollMemory.set(currentScrollKey, {
         ...memory, scrollTop: element.scrollTop, followLatest: false,
         pendingNewCount: memory?.pendingNewCount ?? 0,
@@ -1743,7 +1761,7 @@ export const useConversationScroll = ({
         }
       }, reading, structuralChange && Boolean(reading));
     };
-  }, [cancelRemovalMotion, reduceMotion, restoreAnchor, clearHistorySnapshot, currentScrollKey, initialLocationIdentity, matchingEntryRequest?.serverMessageId,
+  }, [cancelRemovalMotion, reduceMotion, restoreAnchor, clearHistorySnapshot, currentScrollKey, entryMemory.unreadTarget,
     matchingMessageRequest?.loading, liveReadingInput, reconcileBottomViewport, scheduleBottomPin, searchActive, settleContentAnchorPosition, virtuosoKey, writeMemory]);
 
   useLayoutEffect(() => {
@@ -2906,6 +2924,32 @@ export const useConversationScroll = ({
     if (entryMemory.memory && initialLocation.mode !== "pending") completePositioning();
   }, [completePositioning, entryMemory, initialLocation.mode]);
 
+  // Centering the unread cursor can clamp to the end of a context page.
+  // Only the subsequent head refresh can confirm that this is the real end.
+  // Resume following before a late pin or composer resize shortens the list.
+  useLayoutEffect(() => {
+    const target = entryMemory.unreadTarget;
+    const element = messageListRef.current;
+    if (!target || !currentScrollKey || !lastVisibleMessageId || !element ||
+      historyWindowIsContext || hasNewerMessages || positionedIdentity !== initialLocationIdentity ||
+      entryReadingTargetRef.current !== target) return;
+    const resume = () => {
+      if (messageListRef.current !== element || entryReadingTargetRef.current !== target ||
+        scrollControlRef.current.mode !== "detached" || pointerActiveRef.current || middleAutoScrollRef.current ||
+        distanceFromBottom(element) > BOTTOM_WHEEL_GUARD_PX ||
+        !element.querySelector(`[data-message-id="${CSS.escape(lastVisibleMessageId)}"]`)) return;
+      interruptControlledPositioning("following", false);
+      writeMemory(currentScrollKey, element, true, 0, false);
+    };
+    // A prepend snapshot must keep covering Virtuoso's intermediate positions.
+    // Recheck the endpoint only once the reading anchor has settled.
+    if (!contentAnchorOwnerRef.current) return resume();
+    resumeEntryFollowingRef.current = resume;
+    return () => { resumeEntryFollowingRef.current = undefined; };
+  }, [currentScrollKey, entryMemory.unreadTarget, hasNewerMessages, historyWindowIsContext, initialLocationIdentity,
+    interruptControlledPositioning, lastVisibleMessageId,
+    positionedIdentity, writeMemory]);
+
   useLayoutEffect(() => {
     if (
       !matchingEntryRequest ||
@@ -2951,7 +2995,12 @@ export const useConversationScroll = ({
       if (!element?.isConnected || element.dataset.conversationVirtuosoKey !== virtuosoKey) return;
       if (positionedIdentityRef.current !== scrollControlRef.current.identity) {
         const entry = entryMemoryRef.current;
-        if (entry?.key === key && entry.fitBoundary && entry.memory) conversationScrollMemory.set(key, entry.memory);
+        // A new list seeds working memory before the first rows mount. A
+        // cancelled entry must not turn that provisional zero into a bookmark.
+        if (entry?.key === key) {
+          if (entry.memory) conversationScrollMemory.set(key, entry.memory);
+          else if (entry.firstEntry) conversationScrollMemory.delete(key);
+        }
         return;
       }
       // A child resize or passive virtualizer correction can precede its
@@ -2966,6 +3015,9 @@ export const useConversationScroll = ({
       const followLatest = current?.followLatest ??
         bottomDistance <= BOTTOM_PROXIMITY_PX;
       const anchor = visibleAnchor(element, entryReadingTargetRef.current);
+      // A fast switch can leave after the cursor is shown but before the
+      // head refresh confirms it. User input clears the automatic target.
+      const unreadTarget = entryMemoryRef.current?.unreadTarget;
       const layout = conversationLayouts.get(key);
       const listBounds = element.getBoundingClientRect();
       const leadingSpace = conversationLeadingSpace(element);
@@ -2986,6 +3038,9 @@ export const useConversationScroll = ({
         anchorSentAt: visibleMessagesRef.current.find(message => message.id === anchor?.messageId)?.sentAt,
         nearbyAnchors,
         leadingSpace,
+        hadPinnedBanner: Boolean(element.closest(".message-list-shell.has-pinned-message-banner")),
+        clampedUnread: Boolean(unreadTarget && entryReadingTargetRef.current === unreadTarget &&
+          anchor?.messageId === unreadTarget && bottomDistance <= BOTTOM_WHEEL_GUARD_PX),
       };
       conversationScrollMemory.set(key, memory);
       const viewportWidth = element.clientWidth;
@@ -3511,6 +3566,7 @@ export const useConversationScroll = ({
     setMessageListRef,
     virtuosoRef,
     currentScrollKey,
+    hadPinnedBanner: entryMemory.memory?.hadPinnedBanner,
     positioning: Boolean(
       currentScrollKey && (
         positionedIdentity !== initialLocationIdentity ||

@@ -682,6 +682,7 @@ export function Conversation({
   const {
     messages: loadedPinnedMessages,
     loading: pinnedMessagesLoading,
+    initialLoadPending: awaitingInitialPins,
     viewOpen: pinnedViewOpen,
     openView: openPinnedView,
     closeView: closePinnedView,
@@ -1160,9 +1161,6 @@ export function Conversation({
     loadingIds: selectionLoadingIds,
     selectionMode,
   } = forwarding;
-  const pinnedBannerVisible = !pinnedViewOpen && !selectionMode &&
-    (chat?.kind === "group" || chat?.kind === "channel") &&
-    allPinnedMessages.length > 0;
   const hideDateIndicator = useCallback(() => {
     if (dateIndicatorFrameRef.current !== undefined) {
       cancelAnimationFrame(dateIndicatorFrameRef.current);
@@ -1228,6 +1226,7 @@ export function Conversation({
     setMessageListRef,
     virtuosoRef,
     currentScrollKey,
+    hadPinnedBanner = false,
     positioning,
     hideUnpositionedEntry,
     captureViewportBeforeUpdate,
@@ -1276,6 +1275,11 @@ export function Conversation({
     cachedMessageIds: pinnedViewOpen ? undefined : cachedMessageIds,
     onUserScroll: handleConversationUserScroll,
   });
+  // Restore the same viewport before measuring anchors. Only remember the
+  // slot, never the text or actions of a pin that may have been removed.
+  const pinnedBannerVisible = !pinnedViewOpen && !selectionMode &&
+    (chat?.kind === "group" || chat?.kind === "channel") &&
+    (allPinnedMessages.length > 0 || (awaitingInitialPins && hadPinnedBanner));
   const retentionState = useRef<() => HistoryRetentionViewport>(() => ({ following: true, protectedIds: [] }));
   retentionState.current = () => {
     const list = messageListRef.current;
@@ -2378,7 +2382,8 @@ export function Conversation({
           if (id) setTimeDisplay(heldTimeId === id ? undefined : { messageId: id });
         }}
       >
-        {pinnedBannerVisible && (
+        {pinnedBannerVisible && !pinnedBannerMessage && <div aria-hidden="true" />}
+        {pinnedBannerVisible && pinnedBannerMessage && (
           <PinnedMessageBanner
             messages={allPinnedMessages}
             message={pinnedBannerMessage}
@@ -2428,6 +2433,7 @@ export function Conversation({
         <ConversationViewportBoundary
           identity={virtuosoKey}
           items={visibleMessageBlocks}
+          pinnedBannerVisible={pinnedBannerVisible}
           capture={captureViewportBeforeUpdate}
         >
         <Virtuoso

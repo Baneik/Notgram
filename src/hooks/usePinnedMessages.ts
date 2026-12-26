@@ -60,7 +60,6 @@ export const usePinnedMessages = ({
       setLoadingChatId(undefined);
       return;
     }
-    setLoadedState({ chatId, messages: [] });
     void refresh(chatId);
     return () => {
       requestIdRef.current += 1;
@@ -98,6 +97,8 @@ export const usePinnedMessages = ({
 
   return {
     messages,
+    initialLoadPending: Boolean(chatId && (chatKind === "group" || chatKind === "channel") &&
+      loadedState?.chatId !== chatId),
     loading: Boolean(chatId && loadingChatId === chatId),
     viewOpen: Boolean(chatId && viewChatId === chatId),
     openView,

@@ -211,6 +211,149 @@ for (const geometry of [
   });
 }
 
+// The pin lives outside the latest page, so every new Conversation must
+// query it again. Keep that response under test control across real clicks.
+const delayedChannelPins = async (page: Page) => {
+  await page.route(/\/src\/telegram\/mockTransport\.ts(?:\?.*)?$/, async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: `${await response.text()}
+      const connectChannel = MockTelegramTransport.prototype.connect;
+      MockTelegramTransport.prototype.connect = function(listener) {
+        const chatId = "chat-release";
+        const channel = this.snapshot.chats.find(chat => chat.id === chatId);
+        Object.assign(channel, { unreadCount: 1, lastReadInboxMessageId: "post-28" });
+        const posts = Array.from({ length: 30 }, (_, i) => ({
+          id: "post-" + i, chatId, senderId: "chat:" + chatId, outgoing: false, isChannelPost: true,
+          sentAt: new Date(1700000000000 + i * 1000).toISOString(), delivery: "read",
+          content: { kind: "text", text: "Post " + i },
+        }));
+        this.snapshot.messages = [...this.snapshot.messages.filter(m => m.chatId !== chatId), ...posts];
+        this.getPinnedMessages = async id => {
+          if (id !== chatId) return [];
+          const event = await new Promise(resolve => addEventListener("resolve-pins", resolve, { once: true }));
+          if (event.detail === "removed") return [];
+          return [{ ...posts[0], id: "old-pin", isPinned: true }];
+        };
+        return connectChannel.call(this, listener);
+      };
+    ` });
+  });
+  await page.goto("/");
+  await settled(page);
+};
+const resolveChannelPins = async (page: Page) => {
+  await page.evaluate(() => window.dispatchEvent(new Event("resolve-pins")));
+  await expect(page.locator(".pinned-message-preview")).toBeVisible();
+};
+const bottomGap = (page: Page) => page.locator(".message-list").evaluate(list =>
+  list.scrollHeight - list.clientHeight - list.scrollTop);
+
+test("repeated sidebar switches preserve the end when a channel pin arrives after unread positioning", async ({ page }) => {
+  await delayedChannelPins(page);
+  const visits = [];
+  for (let cycle = 0; cycle < 4; cycle++) {
+    await select(page, "chat-chen");
+    await settled(page);
+    expect(Math.abs(await bottomGap(page))).toBeLessThanOrEqual(1);
+    await select(page, "chat-product");
+    await settled(page);
+    expect(Math.abs(await bottomGap(page))).toBeLessThanOrEqual(1);
+    await select(page, "chat-release");
+    await settled(page);
+    await expect(page.locator('[data-message-id="post-29"]')).toBeVisible();
+    await expect(page.locator(".jump-to-latest")).toHaveCount(0);
+    const before = await bottomGap(page);
+    await resolveChannelPins(page);
+    const after = await bottomGap(page);
+    visits.push({ before, after });
+  }
+  expect(visits.every(({ before, after }) => Math.abs(before) <= 1 && Math.abs(after) <= 1),
+    JSON.stringify(visits)).toBe(true);
+});
+
+const deferHeadRefresh = async (page: Page) => {
+  await page.evaluate(async path => {
+    const { telegramStore } = await import(path) as typeof import("../../src/store/telegramStore");
+    const refresh = telegramStore.getState().refreshActiveHistory;
+    telegramStore.setState({ refreshActiveHistory: async () => {
+      await new Promise(resolve => window.addEventListener("refresh-head", resolve, { once: true }));
+      await refresh();
+    } });
+  }, storePath);
+};
+
+test("a late pin keeps the clamped unread page in place before the head is confirmed", async ({ page }) => {
+  await delayedChannelPins(page);
+  await deferHeadRefresh(page);
+  await select(page, "chat-release");
+  await settled(page);
+  expect(Math.abs(await bottomGap(page))).toBeLessThanOrEqual(1);
+  await resolveChannelPins(page);
+  expect(Math.abs(await bottomGap(page))).toBeLessThanOrEqual(1);
+  await expect(page.locator(".jump-to-latest")).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event("refresh-head")));
+  await expect(page.locator(".jump-to-latest")).toHaveCount(0);
+  expect(Math.abs(await bottomGap(page))).toBeLessThanOrEqual(1);
+});
+
+test("reopening a clamped unread page before the first refresh preserves the end through a late pin", async ({ page }) => {
+  await delayedChannelPins(page);
+  await deferHeadRefresh(page);
+  await select(page, "chat-release");
+  await settled(page);
+  await expect(page.locator(".jump-to-latest")).toBeVisible();
+  expect(Math.abs(await bottomGap(page))).toBeLessThanOrEqual(1);
+  await select(page, "chat-chen");
+  await settled(page);
+  await select(page, "chat-product");
+  await settled(page);
+  await select(page, "chat-release");
+  await settled(page);
+  expect(Math.abs(await bottomGap(page))).toBeLessThanOrEqual(1);
+  await resolveChannelPins(page);
+  expect(Math.abs(await bottomGap(page))).toBeLessThanOrEqual(1);
+  await page.evaluate(() => window.dispatchEvent(new Event("refresh-head")));
+  await expect(page.locator(".jump-to-latest")).toHaveCount(0);
+  expect(Math.abs(await bottomGap(page))).toBeLessThanOrEqual(1);
+});
+
+test("a previously pinned viewport preserves a deliberate small reading gap while pins reload", async ({ page }) => {
+  await delayedChannelPins(page);
+  await select(page, "chat-release");
+  await settled(page);
+  await resolveChannelPins(page);
+  await expect.poll(() => bottomGap(page)).toBeLessThanOrEqual(1);
+  await page.locator(".message-list").hover();
+  await page.mouse.wheel(0, -19);
+  await expect.poll(() => bottomGap(page)).toBeCloseTo(19, 0);
+  const height = await page.locator(".message-list").evaluate(list => list.clientHeight);
+  await select(page, "chat-product");
+  await settled(page);
+  await select(page, "chat-release");
+  await settled(page);
+  await expect(page.locator(".pinned-message-preview")).toHaveCount(0);
+  expect(await page.locator(".message-list").evaluate(list => list.clientHeight)).toBe(height);
+  await resolveChannelPins(page);
+  expect(await bottomGap(page)).toBeCloseTo(19, 0);
+});
+
+test("the previously pinned viewport releases its reserved space when the pin was removed", async ({ page }) => {
+  await delayedChannelPins(page);
+  await select(page, "chat-release");
+  await settled(page);
+  await resolveChannelPins(page);
+  const height = await page.locator(".message-list").evaluate(list => list.clientHeight);
+  await select(page, "chat-product");
+  await settled(page);
+  await select(page, "chat-release");
+  await settled(page);
+  expect(await page.locator(".message-list").evaluate(list => list.clientHeight)).toBe(height);
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent("resolve-pins", { detail: "removed" })));
+  await expect(page.locator(".has-pinned-message-banner")).toHaveCount(0);
+  expect(await page.locator(".message-list").evaluate(list => list.clientHeight)).toBeGreaterThan(height);
+  expect(Math.abs(await bottomGap(page))).toBeLessThanOrEqual(1);
+});
+
 const suspendAnchorLoad = async (page: Page, messageId: string, deleted = false) => {
   await page.evaluate(async ({ path, messageId, deleted }) => {
     const { telegramStore } = await import(path) as typeof import("../../src/store/telegramStore");
@@ -545,6 +688,30 @@ test("a missing old tail cannot opt a saved viewport into following", async ({ p
   // Deleting a tall tail can clamp the old offset at the reachable bottom.
   await expect(page.locator(`[data-message-id="${memory.anchorMessageId}"]`)).toBeVisible();
   expect((await savedPosition(page)).followLatest).toBe(false);
+});
+
+test("switching away during first unread positioning does not save a provisional scroll position", async ({ page }) => {
+  await delayedChannelPins(page);
+  await page.evaluate(() => {
+    const observer = new MutationObserver(() => {
+      if (!document.querySelector('.message-list.is-entry-positioning [data-message-id="post-28"]')) return;
+      observer.disconnect();
+      document.querySelector<HTMLElement>('.chat-list[data-active=true] [data-chat-id="chat-chen"]')!.click();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  });
+  await select(page, "chat-release");
+  await expect(page.locator(".conversation-title strong")).toHaveText("陈默");
+  await settled(page);
+  expect(await page.evaluate(async path => {
+    const state = await import(path) as typeof import("../../src/hooks/conversationScrollState");
+    return state.hasConversationScrollMemory("default", "chat-release");
+  }, memoryPath)).toBe(false);
+  await select(page, "chat-release");
+  await settled(page);
+  await expect(page.locator('[data-message-id="post-29"]')).toBeInViewport();
+  await resolveChannelPins(page);
+  expect(Math.abs(await bottomGap(page))).toBeLessThanOrEqual(1);
 });
 
 test("leaving during fit measurement retains the original checkpoint", async ({ page }) => {

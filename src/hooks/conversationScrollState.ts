@@ -14,6 +14,8 @@ export interface ConversationScrollMemory {
   anchorSentAt?: string;
   nearbyAnchors?: readonly { messageId: string; offset: number }[];
   leadingSpace?: number;
+  hadPinnedBanner?: boolean;
+  clampedUnread?: boolean;
 }
 
 // A send acknowledgement may replace the last ID while the chat is closed.
