@@ -7,7 +7,7 @@ export type MessageGroupPosition = "single" | "first" | "middle" | "last";
 // A pause is measured between neighbours, including across sender changes.
 // Album tiles belong to one visual message even when uploads take a while.
 export const startsTimeSegment = (left: Message, right: Message) =>
-  Date.parse(right.sentAt) - Date.parse(left.sentAt) >= 5 * 60_000 && !belongsToSameAlbum(left, right);
+  Date.parse(right.sentAt) - Date.parse(left.sentAt) >= 60 * 60_000 && !belongsToSameAlbum(left, right);
 
 const belongsToSameGroup = (left?: Message, right?: Message) => Boolean(
   left &&

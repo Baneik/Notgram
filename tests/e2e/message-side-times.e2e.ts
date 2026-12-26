@@ -8,10 +8,11 @@ async function openTimeline(page: Page) {
   await page.evaluate(async () => {
     const { telegramStore } = await import("/src/store/telegramStore.ts" as string) as typeof import("../../src/store/telegramStore");
     const state = telegramStore.getState();
-    const messages = [0, 60, 120, 180, 240, 539, 839, 840, 1200].map((seconds, index): Message => {
+    const times = ["04:24:00", "04:25:00", "04:26:00", "04:27:00", "04:28:00", "05:27:59", "06:27:59", "06:28:00", "07:28:00"];
+    const messages = times.map((time, index): Message => {
       const id = "timing-" + index;
       const outgoing = index >= 7;
-      const sentAt = new Date(2026, 7, 1, 4, 24, seconds).toISOString();
+      const sentAt = new Date(`2026-08-01T${time}`).toISOString();
       return { id, chatId: "chat-product", senderId: outgoing ? "self" : "u-chen", sentAt, outgoing,
         editedAt: index === 5 || index === 8 ? sentAt : undefined,
         delivery: outgoing ? "read" : "sent",
@@ -27,7 +28,7 @@ for (const width of [1366, 390]) test(`time segments and mirrored details preser
   await page.setViewportSize({ width, height: 950 });
   await openTimeline(page);
   const list = page.locator(".message-list");
-  await expect(list.locator(".message-day time")).toHaveText(["04:24", "04:37", "04:44"]);
+  await expect(list.locator(".message-day time")).toHaveText(["04:24", "06:27", "07:28"]);
   await expect(list.locator(".message-bubble .message-meta, .message-delivery-status")).toHaveCount(0);
   await page.mouse.move(0, 0);
   const toggle = page.getByRole("button", { name: "逐条时间" });
@@ -48,9 +49,10 @@ for (const width of [1366, 390]) test(`time segments and mirrored details preser
     await bubble.hover();
     await expect(meta).toHaveCSS("opacity", "1");
     await expect(meta).toContainText("已编辑");
-    await expect(meta.locator("time")).toHaveText(row === incoming ? "04:32:59" : "04:44:00");
+    await expect(meta.locator("time")).toHaveText(row === incoming ? "05:27:59" : "07:28:00");
     const [a, b] = await Promise.all([bubble.boundingBox(), meta.boundingBox()]);
     expect(row === incoming ? b!.x - a!.x - a!.width : a!.x - b!.x - b!.width).toBeGreaterThanOrEqual(5);
+    expect(a!.y + a!.height - (b!.y + b!.height)).toBeCloseTo(4, 0);
     await bubble.click();
     await page.mouse.move(0, 0);
     await expect(meta).toHaveCSS("opacity", "1");
@@ -73,6 +75,19 @@ for (const width of [1366, 390]) test(`time segments and mirrored details preser
   await page.keyboard.press("Tab");
   await outgoing.locator(".message-bubble-shell").focus();
   await expect(outgoing.locator(".message-meta")).toHaveCSS("opacity", "1");
+});
+
+test("multi-select leaves the one-hour separator between selected rows clear", async ({ page }) => {
+  await openTimeline(page);
+  await page.getByRole("button", { name: "更多操作" }).click();
+  await page.getByRole("menuitem", { name: "多选", exact: true }).click();
+  for (const index of [4, 5, 6]) {
+    const row = page.locator(`[data-message-id="timing-${index}"]`);
+    await row.click({ position: { x: 4, y: 10 } });
+    await expect(row).toHaveClass(/is-selected/);
+  }
+  await expect(page.locator('[data-message-id="timing-5"]')).toHaveClass(/joins-selection-before/);
+  await expect(page.locator('[data-message-id="timing-6"]')).not.toHaveClass(/joins-selection-before/);
 });
 
 test("a touch can reveal and dismiss a timestamp without opening message actions", async ({ browser }) => {

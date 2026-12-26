@@ -21,8 +21,8 @@ describe("message virtualization", () => {
   it("marks real pauses across senders without marking continuation blocks or channel posts", () => {
     const messages = [
       message("1"), message("2"), message("3", { senderId: "bob" }),
-      message("4", { sentAt: "2026-08-03T09:05:00+08:00" }),
-      message("5", { sentAt: "2026-08-03T09:10:01+08:00" }),
+      message("4", { sentAt: "2026-08-03T10:00:00+08:00" }),
+      message("5", { sentAt: "2026-08-03T11:00:01+08:00" }),
     ];
     const blocks = virtualizeMessageGroups(messages, 1);
     expect(blocks.map(block => block.startsAfterPause)).toEqual([false, false, false, true, true]);
@@ -79,7 +79,7 @@ describe("message virtualization", () => {
       String(index + 1),
       {
         mediaAlbumId: "album",
-        sentAt: index === 4 ? "2026-08-03T09:06:00+08:00" : "2026-08-03T09:00:00+08:00",
+        sentAt: index === 4 ? "2026-08-03T10:06:00+08:00" : "2026-08-03T09:00:00+08:00",
         content: {
           kind: "media",
           mediaType: "photo",
@@ -90,7 +90,7 @@ describe("message virtualization", () => {
     ));
     const blocks = virtualizeMessageGroups([
       ...albumMessages,
-      message("6", { sentAt: "2026-08-03T09:06:01+08:00" }),
+      message("6", { sentAt: "2026-08-03T10:06:01+08:00" }),
     ], 4);
 
     expect(blocks).toHaveLength(2);

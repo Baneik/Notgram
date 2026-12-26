@@ -241,13 +241,10 @@ test("conversation multi-select uses full message rows and album forwarding uses
   })).toBe(true);
   const adjacent = await revealVirtualMessage(page, "p-3");
   await adjacent.click({ position: { x: 4, y: Math.max(2, Math.floor((await adjacent.boundingBox())!.height / 2)) } });
-  // The 11-minute pause between p-2 and p-3 leaves their separator unselected.
+  // An 11-minute pause still belongs to the same time segment.
   await expect(adjacent).toHaveClass(/is-selected/);
-  await expect(adjacent).not.toHaveClass(/joins-selection-before/);
-  const next = await revealVirtualMessage(page, "p-file-downloading");
-  await next.click({ position: { x: 4, y: 10 } });
-  await expect(next).toHaveClass(/joins-selection-before/);
-  const selectionOverlays = await Promise.all([adjacent, next].map((row) => row.evaluate((element) => {
+  await expect(adjacent).toHaveClass(/joins-selection-before/);
+  const selectionOverlays = await Promise.all([first, adjacent].map((row) => row.evaluate((element) => {
     const bounds = element.getBoundingClientRect();
     const overlay = getComputedStyle(element, "::after");
     return {
@@ -256,7 +253,6 @@ test("conversation multi-select uses full message rows and album forwarding uses
     };
   })));
   expect(Math.abs(selectionOverlays[0].bottom - selectionOverlays[1].top)).toBeLessThanOrEqual(0.5);
-  await next.click({ position: { x: 4, y: 10 } });
   await adjacent.click({ position: { x: 4, y: Math.max(2, Math.floor((await adjacent.boundingBox())!.height / 2)) } });
   const second = await revealVirtualMessage(page, "p-4");
   await second.click({ position: { x: 4, y: Math.max(2, Math.floor((await second.boundingBox())!.height / 2)) } });

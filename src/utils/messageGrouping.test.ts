@@ -45,11 +45,11 @@ describe("message grouping", () => {
       .toEqual(["first", "middle", "last"]);
   });
 
-  it("starts a new sender group at a five minute pause", () => {
+  it("starts a new sender group only after a full hour of inactivity on the same day", () => {
     const messages = [
       message("1", "mia", localIso(1, 9, 0)),
-      message("2", "mia", localIso(1, 9, 4, 59)),
-      message("3", "mia", localIso(1, 9, 9, 59)),
+      message("2", "mia", localIso(1, 9, 59, 59)),
+      message("3", "mia", localIso(1, 10, 59, 59)),
     ];
     expect(groupConsecutiveMessages(messages).map(group => group.length)).toEqual([2, 1]);
     expect(messages.map((_, index) => messageGroupPosition(messages, index))).toEqual(["first", "last", "single"]);

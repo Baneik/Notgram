@@ -45,7 +45,7 @@ button.message-channel-author:hover, button.message-channel-author:focus-visible
 /* Only the minimum space for one clock competes with the bubble. The rest
  * uses the empty side of the row, even while the timestamp is hidden. */
 .message-side {
-  flex: 1 0 64px; min-width: 0; align-self: center; container: message-side / inline-size;
+  flex: 1 0 64px; min-width: 0; align-self: flex-end; margin-bottom: 4px; container: message-side / inline-size;
   display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; padding-inline-start: 10px;
   color: color-mix(in srgb, var(--ink) 70%, var(--chat-canvas)); user-select: none; pointer-events: none;
 }
@@ -55,7 +55,6 @@ button.message-channel-author:hover, button.message-channel-author:focus-visible
 .message-side > :is(svg, .message-delivery-status) { flex: none; order: -1; }
 .is-outgoing > .message-side > :is(svg, .message-delivery-status) { order: 1; }
 .message-side .message-retry { pointer-events: auto; }
-.message-bubble-shell:has(.message-sender-row) + .message-side { margin-top: 18px; }
 .message-side > .message-meta {
   margin: 0; gap: 6px; white-space: nowrap; line-height: 15px; color: inherit;
   font-variant-numeric: tabular-nums; visibility: hidden; opacity: 0;

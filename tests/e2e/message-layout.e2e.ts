@@ -421,6 +421,7 @@ test("media cards preserve media width while giving captions a stable reading wi
         captionLastLineRight: captionLastLine?.right,
         metaLeft: metaBounds.left,
         metaRight: metaBounds.right,
+        metaBottomGap: shellBounds.bottom - metaBounds.bottom,
         captionFlowHeight: element.querySelector<HTMLElement>(".photo-caption-flow")?.getBoundingClientRect().height,
         horizontalLetterbox: (previewBounds.width - image.naturalWidth * scale) / 2,
         verticalLetterbox: (previewBounds.height - image.naturalHeight * scale) / 2,
@@ -432,6 +433,7 @@ test("media cards preserve media width while giving captions a stable reading wi
   const tall = await geometryFor("m-tall-caption");
   expect(tall).toBeDefined();
   expect(tall?.shellWidth).toBeCloseTo(320, 0);
+  expect(tall?.metaBottomGap).toBeCloseTo(4, 0);
   expect(Math.abs((tall?.shellWidth ?? 0) - (tall?.previewWidth ?? 1))).toBeLessThanOrEqual(1);
   expect(tall?.captionHeight).toBeLessThan(50);
   expect(tall?.horizontalLetterbox).toBeGreaterThan(50);
@@ -485,11 +487,13 @@ test("media cards preserve media width while giving captions a stable reading wi
   const outgoingCaption = page.locator('[data-message-id="m-tall-caption-outgoing"] .photo-caption-flow');
   await expect(outgoingCaption.locator(".message-meta")).toHaveCount(0);
   expect(outgoingTall!.metaRight).toBeLessThan(outgoingTall!.shellLeft);
+  expect(outgoingTall!.metaBottomGap).toBeCloseTo(4, 0);
 
   await page.setViewportSize({ width: 360, height: 760 });
   const narrowTall = await geometryFor("m-tall-caption");
   expect(narrowTall).toBeDefined();
   expect(narrowTall!.previewWidth).toBeLessThan(320);
+  expect(narrowTall!.metaBottomGap).toBeCloseTo(4, 0);
   expect(narrowTall!.previewWidth / narrowTall!.previewHeight).toBeCloseTo(320 / 420, 2);
 });
 
