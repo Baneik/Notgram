@@ -92,7 +92,7 @@ $executableVersion = (Get-Item -LiteralPath $executable).VersionInfo.ProductVers
 if ($executableVersion -ne $version) {
     throw "Release executable version is $executableVersion; expected $version. Rebuild before publishing."
 }
-$tdlib = & (Join-Path $PSScriptRoot "verify-tdlib.ps1") -RuntimeDirectory $runtimeSource | ConvertFrom-Json
+$tdlib = & (Join-Path $PSScriptRoot "verify-tdlib.ps1") -RuntimeDirectory $runtimeSource -RequirePinnedHashes:(-not $AllowDirty) | ConvertFrom-Json
 
 if ($usingDefaultDestination -and (Test-Path -LiteralPath $resolvedDestinationRoot)) {
     $resolvedDefaultDestination = [System.IO.Path]::GetFullPath($defaultDestinationRoot)

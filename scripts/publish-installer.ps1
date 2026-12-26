@@ -79,7 +79,7 @@ if ((Test-Path -LiteralPath $artifactDirectory)) {
     $resolvedInstallerPath
 )
 
-$tdlib = & (Join-Path $PSScriptRoot "verify-tdlib.ps1") -RuntimeDirectory $runtimeDirectory | ConvertFrom-Json
+$tdlib = & (Join-Path $PSScriptRoot "verify-tdlib.ps1") -RuntimeDirectory $runtimeDirectory -RequirePinnedHashes | ConvertFrom-Json
 New-Item -ItemType Directory -Path $artifactDirectory -Force | Out-Null
 $publishedInstaller = Join-Path $artifactDirectory "Notgram-$version-windows-x64-setup.exe"
 Copy-Item -LiteralPath $resolvedInstallerPath -Destination $publishedInstaller

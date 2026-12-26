@@ -31,7 +31,10 @@ function Get-Sha256 {
     }
 }
 
-if ($metadata.commit -notmatch '^[0-9a-f]{40}$') {
+if ($metadata.version -notmatch '^\d+\.\d+\.\d+$' -or $metadata.schemaSha256 -cnotmatch '^[0-9a-f]{64}$') {
+    throw "Invalid TDLib version or schema SHA-256."
+}
+if ($metadata.commit -cnotmatch '^[0-9a-f]{40}$') {
     throw "TDLib metadata must pin a full lowercase Git commit."
 }
 if ($metadata.vcpkgBaseline -ne $vcpkgManifest.'builtin-baseline') {
@@ -69,7 +72,9 @@ foreach ($runtime in $metadata.runtime) {
 
 [ordered]@{
     repository = $metadata.repository
+    version = $metadata.version
     commit = $metadata.commit
+    schemaSha256 = $metadata.schemaSha256
     vcpkgBaseline = $metadata.vcpkgBaseline
     runtime = $verifiedFiles
 } | ConvertTo-Json -Depth 5

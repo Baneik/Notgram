@@ -98,7 +98,9 @@ try {
     $runtimeMetadata = [ordered]@{
         schemaVersion = 1
         repository = $metadata.repository
+        version = $metadata.version
         commit = $metadata.commit
+        schemaSha256 = $metadata.schemaSha256
         vcpkgBaseline = $metadata.vcpkgBaseline
         target = $metadata.prebuilt.target
         runtime = $metadata.runtime

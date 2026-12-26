@@ -53,6 +53,13 @@ if (-not $Force) {
     }
 }
 
+if (-not $ArchivePath -and -not $prebuilt.url) {
+    $ArchivePath = Join-Path $repositoryRoot "artifacts\tdlib\$($prebuilt.asset)"
+    if (-not (Test-Path -LiteralPath $ArchivePath -PathType Leaf)) {
+        throw "This TDLib archive has not been published. Use npm run tdlib:build or provide -ArchivePath with the pinned ZIP."
+    }
+}
+
 $temporaryRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("notgram-tdlib-" + [guid]::NewGuid().ToString("N"))
 $downloadedArchive = Join-Path $temporaryRoot $prebuilt.asset
 $extractedDirectory = Join-Path $temporaryRoot "extracted"

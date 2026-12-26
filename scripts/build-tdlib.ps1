@@ -7,8 +7,6 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
-$sourceDirectory = Join-Path $repositoryRoot "vendor\tdlib-src"
-$buildDirectory = Join-Path $repositoryRoot "vendor\tdlib-build\cmake"
 $installRoot = Join-Path $repositoryRoot "vendor\tdlib-install"
 $vcpkgInstalled = Join-Path $installRoot "vcpkg_installed"
 $tdlibInstall = Join-Path $installRoot "tdlib"
@@ -18,6 +16,11 @@ $manifestDirectory = Join-Path $PSScriptRoot "tdlib"
 $tdlibMetadata = Get-Content -LiteralPath (Join-Path $manifestDirectory "version.json") -Raw | ConvertFrom-Json
 $tdlibCommit = $tdlibMetadata.commit
 $tdlibRepository = $tdlibMetadata.repository
+if ($tdlibCommit -cnotmatch '^[0-9a-f]{40}$') { throw "Invalid TDLib commit." }
+# Keep previous checkouts and their CMake caches intact across upgrades.
+$workDirectory = Join-Path $repositoryRoot "vendor\tdlib-build\$($tdlibCommit.Substring(0, 8))"
+$sourceDirectory = Join-Path $workDirectory "src"
+$buildDirectory = Join-Path $workDirectory "cmake"
 
 $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
 if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) {

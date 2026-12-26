@@ -15,14 +15,14 @@ Set `VITE_TELEGRAM_TRANSPORT=mock`, then open `http://127.0.0.1:1420`. Use `http
 
 ## Native TDLib development
 
-The native application needs a Windows x64 TDLib runtime. The fastest setup is
-to download the pinned prebuilt package from the matching GitHub Release:
+The native application uses TDLib 1.8.72 for Windows x64. The pinned ZIP is
+currently local only. If you have the archive, install it with:
 
 ```powershell
-npm run tdlib:fetch
+npm run tdlib:fetch -- -ArchivePath .\artifacts\tdlib\Notgram-TDLib-54c71aa5-windows-x64.zip
 ```
 
-The download is accepted only when the archive SHA-256 and all four runtime
+The package is accepted only when the archive SHA-256 and all four runtime
 file hashes match `scripts/tdlib/version.json`. To build the same pinned TDLib
 commit from official source instead, install Visual Studio 2022 Build Tools with
 the Desktop development with C++ workload and run:
@@ -52,7 +52,7 @@ npm run tauri dev
 
 `NOTGRAM_API_ID` and `NOTGRAM_API_HASH` are consumed by Rust and are not sent to
 the webview. `.env`, TDLib binaries, source, dependencies, and build outputs are
-ignored by Git. TDLib source revisions, prebuilt Release location, runtime
+ignored by Git. TDLib source revisions, prebuilt archive metadata, runtime
 hashes, and the vcpkg baseline are pinned in `scripts/tdlib/version.json` and
 `scripts/tdlib/vcpkg.json`.
 
@@ -137,7 +137,7 @@ npm run test:e2e  # Complete headless, muted Chromium suite
 npm run test:native-smoke -- -Profile Clean # Prepare an isolated native smoke run
 npm run check     # Frontend plus Rust formatting, lint, and tests
 npm run check:release # Full check plus a native release build
-npm run tdlib:fetch # Download and verify the pinned Windows x64 runtime
+npm run tdlib:fetch # Verify or install the pinned local Windows x64 archive
 npm run tdlib:build # Build the pinned TDLib source locally
 npm run verify:tdlib # Inspect the installed TDLib runtime and hashes
 npm run tauri dev # Native desktop shell
