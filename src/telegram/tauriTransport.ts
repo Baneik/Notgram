@@ -2159,7 +2159,7 @@ export class TauriTelegramTransport implements TelegramTransport {
     if (!request && this.exhaustedHistories.has(chatId)) {
       return { loadedCount: 0, hasMore: false, messageIds: [] };
     }
-    const key = request ? `${chatId}:${request.purpose}:${request.fromMessageId ?? "latest"}:${Math.max(1, Math.min(limit, 100))}` : chatId;
+    const key = request ? `${chatId}:${request.purpose}:${request.fromMessageId ?? "latest"}:${Math.max(1, Math.min(limit, 100))}:${request.minimumCount ?? ""}` : chatId;
     const existing = this.historyLoads.get(key);
     if (existing) return existing;
 
@@ -2492,7 +2492,9 @@ export class TauriTelegramTransport implements TelegramTransport {
     }
     const generation = this.syncGeneration;
     const raw: TdObject[] = [];
-    const result = await loadHistoryWindow({ chatId, topicId, targetCount: 100,
+    // Return each advancing TDLib batch to the recount owner. It can stop at
+    // its read boundary or yield before issuing another history request.
+    const result = await loadHistoryWindow({ chatId, topicId, targetCount: 100, minimumCount: 1,
       cursor: fromMessageId ? numericId(fromMessageId) : 0,
       knownMessages: new Map(fromMessageId ? [[fromMessageId, {}]] : []),
       request: async request => {
@@ -2567,6 +2569,7 @@ export class TauriTelegramTransport implements TelegramTransport {
     const result = await loadHistoryWindow({
       chatId,
       targetCount,
+      minimumCount: request?.minimumCount,
       direction: request?.purpose === "newer" ? "newer" : "older",
       cursor: request ? (request.fromMessageId ? numericId(request.fromMessageId) : 0) : this.historyCursors.get(chatId) ?? 0,
       // Stage the entire window: a timeout on a later TDLib page must not

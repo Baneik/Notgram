@@ -165,7 +165,7 @@ export class TauriForumTopicService {
   async loadForumTopicHistory(chatId: string, topicId: string, limit = 30, request?: HistoryPageRequest): Promise<ChatHistoryPage> {
     const generation = this.generation;
     const scope = `${chatId}:${topicId}`;
-    const key = request ? `${scope}:${request.purpose}:${request.fromMessageId ?? "latest"}:${Math.max(1, Math.min(limit, 100))}` : scope;
+    const key = request ? `${scope}:${request.purpose}:${request.fromMessageId ?? "latest"}:${Math.max(1, Math.min(limit, 100))}:${request.minimumCount ?? ""}` : scope;
     if (!request && this.exhaustedHistories.has(key)) {
       return { loadedCount: 0, hasMore: false, messageIds: [] };
     }
@@ -180,6 +180,7 @@ export class TauriForumTopicService {
         direction: request?.purpose === "newer" ? "newer" : "older",
         cursor,
         targetCount: Math.max(1, Math.min(limit, 100)),
+        minimumCount: request?.minimumCount,
         knownMessages: new Map(cursor ? [[String(cursor), {}]] : []),
         request: async (request) => {
           const response = await this.context.request(request);

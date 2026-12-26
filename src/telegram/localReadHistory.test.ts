@@ -133,6 +133,26 @@ it.each(["viewMessages", "toggleChatIsMarkedAsUnread"])("preserves newer updates
   } });
 });
 
+it.each([undefined, "12"])("releases a cold head after a useful short response and resumes at its cursor (topic %s)", async topicId => {
+  const { transport, requests } = await connect(request => {
+    const start = Number(request.from_message_id) || 100;
+    const size = Math.min(22, Number(request.limit));
+    return { "@type": "messages", messages: Array.from({ length: size }, (_, i) => rawMessage(start - i, Boolean(topicId))) };
+  });
+  const load = (options: import("./types").HistoryPageRequest) => topicId
+    ? transport.loadForumTopicHistory("7", topicId, 30, options)
+    : transport.loadChatHistory("7", 30, options);
+  requests.length = 0;
+  const head = await load({ purpose: "refresh", minimumCount: 20 });
+  expect(requests).toHaveLength(1);
+  expect(head).toMatchObject({ nextFromMessageId: "79", stalled: false, hasMore: true });
+  expect(head.messageIds).toHaveLength(22);
+  const older = await load({ purpose: "older", fromMessageId: head.nextFromMessageId });
+  expect(requests[1]?.from_message_id).toBe(79);
+  expect(older.nextFromMessageId).toBe("49");
+  expect(new Set([...head.messageIds, ...older.messageIds]).size).toBe(52);
+});
+
 it.each([undefined, "12"])("keeps count pages out of both history windows and the message cache (topic %s)", async topicId => {
   const { transport, requests, events } = await connect(request => {
     if (request["@type"] === "getMessage") return rawMessage(Number(request.message_id), Boolean(topicId));
@@ -150,7 +170,12 @@ it.each([undefined, "12"])("keeps count pages out of both history windows and th
   requests.length = 0;
   const page = await transport.loadReadStatePage("7", topicId);
   expect(page).toMatchObject({
-    messages: [{ id: "3", topicId }, { id: "2", topicId }], hasMore: false, nextFromMessageId: "2",
+    messages: [{ id: "3", topicId }, { id: "2", topicId }], hasMore: true, nextFromMessageId: "2",
+  });
+  // The owner can stop at its boundary without paying for two empty probes.
+  expect(requests).toHaveLength(1);
+  await expect(transport.loadReadStatePage("7", topicId, page.nextFromMessageId)).resolves.toMatchObject({
+    messages: [], hasMore: false, nextFromMessageId: "2",
   });
   expect(events).toEqual([]);
   expect(requests).toEqual([0, 2, 2].map(cursor => expect.objectContaining({

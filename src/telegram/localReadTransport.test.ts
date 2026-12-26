@@ -105,6 +105,26 @@ it("keeps raw TDLib state untouched and blocks every public read entry, includin
   expect(await wrapped.getMessage("7", "1")).toMatchObject({ containsUnreadMention: false, containsUnreadReaction: false });
 });
 
+it("skips history once the server covers the local cursor and resumes on a stale boundary", async () => {
+  vi.useFakeTimers();
+  const raw = new ReadingTransport();
+  raw.rows = [message(1), message(2)];
+  raw.rawChat = chat(2);
+  const counts: number[] = [];
+  const wrapped = await open(raw, counts);
+  await wrapped.markChatRead("7");
+  const page = vi.spyOn(raw, "loadReadStatePage");
+  raw.rows.push(message(3));
+  raw.update({ unreadCount: 1, lastReadInboxMessageId: "2" });
+  await vi.runAllTimersAsync();
+  expect(counts.at(-1)).toBe(1);
+  expect(page).not.toHaveBeenCalled();
+  raw.update({ unreadCount: 3, lastReadInboxMessageId: "0" });
+  await vi.runAllTimersAsync();
+  expect(page).toHaveBeenCalledOnce();
+  expect(counts.at(-1)).toBe(1);
+});
+
 it("restores a read cursor after cache clearing and counts only offline arrivals across multiple pages", async () => {
   const raw = new ReadingTransport();
   raw.rows = Array.from({ length: 120 }, (_, id) => message(id + 1));

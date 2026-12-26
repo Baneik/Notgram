@@ -1,7 +1,7 @@
 import { ReadReceiptPolicyChanged } from "./readReceiptPolicy";
 import { LocalReadRecountQueue } from "./localReadRecountQueue";
 import { TdSessionSupersededError } from "./tdSession";
-import { atReadCursor, compareReadCursors, LocalReadState, readCursor, type LocalReadMetadata, type ReadCursor, type ReadCountSource } from "./localReadState";
+import { atReadCursor, compareReadCursors, LocalReadState, readCursor, serverCoversReadCursor, type LocalReadMetadata, type ReadCursor, type ReadCountSource } from "./localReadState";
 import type { TelegramEventListener, TelegramTransport } from "./transport";
 import type { Chat, ForumTopic, Message, TelegramEvent, TelegramSnapshot } from "./types";
 
@@ -12,7 +12,9 @@ const yieldBetweenPages = (signal: AbortSignal) => new Promise<void>(resolve => 
     signal.removeEventListener("abort", finish);
     resolve();
   };
-  const timer = setTimeout(finish, 0);
+  // Leave room for foreground history requests and cancellation between
+  // native pages, even when TDLib is serving them from local storage.
+  const timer = setTimeout(finish, 40);
   signal.addEventListener("abort", finish);
 });
 const readCountSignature = (value: ReadCountSource) => JSON.stringify([
@@ -158,7 +160,10 @@ export const withLocalReadState = (
       }
       return !signal.aborted;
     };
-    const history = state.hasReads(chatId);
+    // Once the server covers the only local cursor, project() already uses
+    // its count. Topic overrides and attention filters remain independent.
+    const history = state.hasReads(chatId) && !(scopes.length === 1 &&
+      serverCoversReadCursor(chat.lastReadInboxMessageId, rootRecord.through));
     if (history && chat.unreadCount > 0 && !await scan()) return;
     const mentions = Boolean(rootRecord.mentions?.length);
     const reactions = Boolean(rootRecord.reactions?.length);

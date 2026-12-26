@@ -1385,12 +1385,18 @@ export const createTelegramStore = (
       messages: (chatId, topicId) => (get().messages.get(chatId) ?? []).filter(message => !topicId || message.topicId === topicId),
       state: (chatId, topicId) => topicId ? get().topicHistories.get(historyScopeKey(chatId, topicId)) : get().histories.get(chatId),
       request: (chatId, topicId, request) => {
-        const traceId = request.purpose === "refresh" && !(get().messages.get(chatId)?.length)
-          ? getActiveConversationTraceId() : undefined;
+        const state = get();
+        const coldHead = request.purpose === "refresh" && !request.fromMessageId &&
+          state.activeChatId === chatId && state.activeTopicId === topicId &&
+          !state.messages.get(chatId)?.some(message => !topicId || message.topicId === topicId);
+        const traceId = coldHead ? getActiveConversationTraceId() : undefined;
         markConversationSwitch(traceId, "asyncWaitStarted");
+        // Request the usual 30, but don't hold a usable first screen for
+        // another native round trip. Warm boundary repair still needs 30.
+        const options = coldHead ? { ...request, minimumCount: 20 } : request;
         const pending = topicId
-          ? transport.loadForumTopicHistory(chatId, topicId, 30, request)
-          : transport.loadChatHistory(chatId, 30, request);
+          ? transport.loadForumTopicHistory(chatId, topicId, 30, options)
+          : transport.loadChatHistory(chatId, 30, options);
         if (traceId === undefined) return pending;
         return pending.then(page => {
           markConversationSwitch(traceId, "asyncWaitFinished", { failed: false });

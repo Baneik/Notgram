@@ -27,6 +27,9 @@ export const compareReadCursors = (left: ReadCursor, right: ReadCursor) => {
 export const readCursor = (message: Pick<Message, "id" | "sentAt">): ReadCursor => ({ id: message.id, sentAt: message.sentAt });
 export const atReadCursor = (message: Pick<Message, "id" | "sentAt">, cursor?: ReadCursor) =>
   Boolean(cursor && compareReadCursors(readCursor(message), cursor) <= 0);
+export const serverCoversReadCursor = (serverId?: string, local?: ReadCursor) =>
+  Boolean(local && serverId && /^\d+$/.test(serverId) && /^\d+$/.test(local.id) &&
+    BigInt(serverId) >= BigInt(local.id));
 export const unreadReactionSignature = (message: Message) => JSON.stringify(message.unreadReactions ?? []);
 const scopeKey = (chatId: string, topicId?: string) => JSON.stringify([chatId, topicId ?? null]);
 const validCount = (value: unknown) => value === undefined || (Number.isSafeInteger(value) && Number(value) >= 0);
@@ -135,8 +138,7 @@ export class LocalReadState {
     const localThrough = root?.through && (!record?.through || compareReadCursors(root.through, record.through) > 0)
       ? root.through : record?.through;
     const serverThrough = source.lastReadInboxMessageId;
-    const serverCaughtUp = localThrough && serverThrough && /^\d+$/.test(serverThrough) && /^\d+$/.test(localThrough.id) &&
-      BigInt(serverThrough) >= BigInt(localThrough.id);
+    const serverCaughtUp = serverCoversReadCursor(serverThrough, localThrough);
     const cursor = localThrough && !serverCaughtUp ? localThrough.id : serverThrough;
     const topicAlreadyRead = topicId && "lastMessage" in source && source.lastMessage && atReadCursor(source.lastMessage, localThrough);
     return { ...source,

@@ -7,6 +7,8 @@ interface LoadHistoryWindowOptions {
   chatId: string;
   topicId?: string;
   targetCount: number;
+  /** Older pages may yield after a useful native batch without claiming exhaustion. */
+  minimumCount?: number;
   cursor: number;
   direction?: "older" | "newer";
   knownMessages: Map<string, TdObject>;
@@ -26,6 +28,7 @@ export const loadHistoryWindow = async ({
   chatId,
   topicId,
   targetCount,
+  minimumCount = targetCount,
   cursor: initialCursor,
   direction = "older",
   knownMessages,
@@ -83,8 +86,9 @@ export const loadHistoryWindow = async ({
   let consecutiveEmptyPages = 0;
   let exhausted = false;
   const maxRequestCount = targetCount + MAX_CONSECUTIVE_STALLS + 2;
+  const minimum = Math.min(targetCount, Math.max(1, minimumCount));
 
-  while (windowCount < targetCount && requestCount < maxRequestCount) {
+  while (windowCount < minimum && requestCount < maxRequestCount) {
     requestCount += 1;
     const response = await request({
       "@type": topicId ? "getForumTopicHistory" : "getChatHistory",
@@ -142,5 +146,5 @@ export const loadHistoryWindow = async ({
     consecutiveStalls = 0;
   }
 
-  return { loadedCount, messageIds, cursor, exhausted, stalled: !exhausted && windowCount < targetCount };
+  return { loadedCount, messageIds, cursor, exhausted, stalled: !exhausted && windowCount < minimum };
 };

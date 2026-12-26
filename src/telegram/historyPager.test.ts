@@ -8,6 +8,24 @@ const load = (request: (query: TdObject) => Promise<TdObject>, cursor = 0) => lo
 });
 
 describe("history continuity", () => {
+  it.each([1, 20])("yields a useful batch without skipping a cursor or claiming exhaustion (minimum %i)", async minimumCount => {
+    const request = vi.fn(async () => ({ messages: Array.from({ length: 23 }, (_, i) => raw(100 - i)) }));
+    const result = await loadHistoryWindow({ chatId: "7", targetCount: 30, minimumCount, cursor: 100,
+      knownMessages: new Map([["100", raw(100)]]), request, emitMessage: () => {} });
+    expect(request).toHaveBeenCalledOnce();
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({ limit: 31, from_message_id: 100 }));
+    expect(result).toMatchObject({ cursor: 78, loadedCount: 22, exhausted: false, stalled: false });
+  });
+
+  it("does not yield an inclusive boundary as a new batch", async () => {
+    const request = vi.fn().mockResolvedValueOnce({ messages: [raw(100)] })
+      .mockResolvedValueOnce({ messages: [raw(100), raw(99)] });
+    const result = await loadHistoryWindow({ chatId: "7", targetCount: 100, minimumCount: 1, cursor: 100,
+      knownMessages: new Map([["100", raw(100)]]), request, emitMessage: () => {} });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(result).toMatchObject({ cursor: 99, loadedCount: 1, exhausted: false, stalled: false });
+  });
+
   it.each([undefined, "1"])("walks short newer pages back to their boundary before emitting (topic: %s)", async topicId => {
     const emitted: number[] = [];
     const queries: TdObject[] = [];

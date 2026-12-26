@@ -1376,6 +1376,8 @@ export interface StreamFileInput {
 export interface HistoryPageRequest {
   purpose: "refresh" | "older" | "newer";
   fromMessageId?: string;
+  /** A cold head may return a useful short batch and leave the rest for scrolling. */
+  minimumCount?: number;
 }
 
 export interface ChatHistoryPage {
