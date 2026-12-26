@@ -54,7 +54,7 @@ for (const captionKind of ["credited quote", "linked quote", "table", "paragraph
     if (captionKind === "credited quote") await expect(caption.locator("cite")).toHaveText("编辑部");
     if (captionKind === "linked quote") await expect(caption.locator("a")).toHaveAttribute("href", "https://example.com/");
     if (captionKind === "table") await expect(caption.locator("td").last()).toHaveText("编辑部");
-    await expect(row.locator(".message-meta")).toBeVisible();
+    await expect(row.locator(".message-side time")).toHaveCount(1);
     await expect.poll(() => row.evaluate(element => {
       const bubble = element.querySelector(".message-bubble")!.getBoundingClientRect();
       const photo = element.querySelector(".rich-media-visual")!.getBoundingClientRect();
@@ -94,7 +94,7 @@ async function showRichMessage(page: Page, tail = metrics) {
   return row;
 }
 
-test("block captions preserve padding and baseline through font and zoom changes", async ({ page }) => {
+test("block captions keep their padding and external time through font and zoom changes", async ({ page }) => {
   await openProductChat(page);
   await page.evaluate(async () => {
     const { telegramStore } = await import("/src/store/telegramStore.ts" as string) as typeof import("../../src/store/telegramStore");
@@ -114,42 +114,28 @@ test("block captions preserve padding and baseline through font and zoom changes
       element.querySelector<HTMLElement>(".message-bubble-shell")!.style.width = "400px";
       element.querySelector<HTMLElement>(".message-bubble")!.style.setProperty("--chat-font-size", "18px");
     }, zoom);
-    await expect.poll(async () => (await geometry(row, "li")).sameLine).toBe(true);
-    const captionGeometry = () => row.evaluate(element => {
+    await expectSideTime(row);
+    const padding = await row.evaluate(element => {
       const flow = element.querySelector<HTMLElement>(".photo-caption-flow")!;
-      const bounds = flow.getBoundingClientRect();
-      const scale = bounds.width / flow.offsetWidth;
-      const meta = flow.querySelector(".message-meta")!.getBoundingClientRect();
-      const range = document.createRange();
-      range.selectNodeContents(flow.querySelector("li:last-child")!);
-      const line = [...range.getClientRects()].at(-1)!;
-      return { rightGap: (bounds.right - meta.right) / scale, baseline: (meta.bottom - line.bottom) / scale };
+      return parseFloat(getComputedStyle(flow).paddingRight);
     });
-    await expect.poll(async () => (await captionGeometry()).baseline).toBeCloseTo(2.5, 0);
-    const result = await captionGeometry();
-    expect(result.rightGap).toBeCloseTo(9, 0);
-    expect(result.baseline).toBeCloseTo(2.5, 0);
-    expect((await geometry(row, "li")).overflow).toBeLessThanOrEqual(1);
+    expect(padding).toBeCloseTo(9, 0);
   }
 });
 
-async function geometry(row: Locator, tailSelector = ".rich-message-content > p:last-child") {
-  return row.evaluate((element, tailSelector) => {
-    const text = [...element.querySelectorAll(tailSelector)].at(-1)!;
-    const range = document.createRange();
-    range.selectNodeContents(text);
-    const line = [...range.getClientRects()].filter(rect => rect.width > 0).at(-1)!;
-    const meta = element.querySelector(".message-meta")!.getBoundingClientRect();
+async function expectSideTime(row: Locator) {
+  await expect(row.locator(".message-bubble .message-meta")).toHaveCount(0);
+  await expect(row.locator(".message-side time")).toHaveCount(1);
+  await expect.poll(() => row.evaluate(element => {
+    const shell = element.querySelector<HTMLElement>(".message-bubble-shell")!;
+    const bounds = shell.getBoundingClientRect();
     const bubble = element.querySelector<HTMLElement>(".message-bubble")!;
-    const bounds = bubble.getBoundingClientRect();
-    return {
-      sameLine: meta.top < line.bottom && meta.bottom > line.top,
-      gap: meta.left - line.right,
-      wrappedGap: meta.top - line.bottom,
-      contained: meta.right <= bounds.right + 0.5 && meta.left >= bounds.left,
-      overflow: bubble.scrollWidth - bubble.clientWidth,
-    };
-  }, tailSelector);
+    const meta = element.querySelector(".message-side .message-meta")!.getBoundingClientRect();
+    const area = element.getBoundingClientRect();
+    const gap = element.classList.contains("is-outgoing") ? bounds.left - meta.right : meta.left - bounds.right;
+    return gap >= 6 && meta.left >= area.left - 1 && meta.right <= area.right + 1 &&
+      meta.bottom > bounds.top && meta.top < bounds.bottom && bubble.scrollWidth <= bubble.clientWidth + 1;
+  })).toBe(true);
 }
 
 async function updateMessage(page: Page, changes: Partial<Message>) {
@@ -165,60 +151,45 @@ for (const scenario of [
   { width: 1366, zoom: "1", tail: metrics },
   { width: 574, zoom: "1", tail: metrics },
   { width: 390, zoom: "1.25", tail: "ttft:1.64s" },
-]) test(`rich paragraphs share their final line with metadata when space permits (${scenario.width}px, zoom=${scenario.zoom})`, async ({ page }, testInfo) => {
+]) test(`rich paragraph metadata stays outside during resizes (${scenario.width}px, zoom=${scenario.zoom})`, async ({ page }, testInfo) => {
   await page.setViewportSize({ width: scenario.width, height: 900 });
   const row = await showRichMessage(page, scenario.tail);
   await row.evaluate((element, zoom) => {
     document.documentElement.style.zoom = zoom;
     element.querySelector<HTMLElement>(".message-bubble-shell")!.style.width = "356px";
   }, scenario.zoom);
-  await expect.poll(async () => (await geometry(row)).sameLine).toBe(true);
-  const inline = await geometry(row);
-  expect(inline.gap).toBeGreaterThanOrEqual(7);
-  expect(inline.contained).toBe(true);
-  expect(inline.overflow).toBeLessThanOrEqual(1);
-  await row.screenshot({ path: testInfo.outputPath("inline.png") });
-
-  await row.evaluate(element => {
-    const bubble = element.querySelector<HTMLElement>(".message-bubble")!;
-    const scale = bubble.getBoundingClientRect().width / bubble.offsetWidth;
-    const range = document.createRange();
-    range.selectNodeContents(element.querySelector(".rich-message-content > p:last-child")!);
-    const textWidth = range.getBoundingClientRect().width / scale;
-    const metaWidth = element.querySelector(".message-meta")!.getBoundingClientRect().width / scale;
-    element.querySelector<HTMLElement>(".message-bubble-shell")!.style.width = `${textWidth + metaWidth + 18}px`;
-  });
-  await expect.poll(async () => (await geometry(row)).sameLine).toBe(false);
-  const wrapped = await geometry(row);
-  expect(wrapped.wrappedGap).toBeGreaterThanOrEqual(1);
-  expect(wrapped.contained).toBe(true);
-  expect(wrapped.overflow).toBeLessThanOrEqual(1);
-
-  await row.evaluate(element => { element.querySelector<HTMLElement>(".message-bubble-shell")!.style.width = "356px"; });
-  await expect.poll(async () => (await geometry(row)).sameLine).toBe(true);
+  await expectSideTime(row);
+  await row.locator(".message-bubble-shell").hover();
+  await expect(row.locator(".message-side .message-meta")).toBeVisible();
+  await row.screenshot({ path: testInfo.outputPath("side-time.png") });
+  for (const width of [205, 356]) {
+    await row.evaluate((element, width) => { element.querySelector<HTMLElement>(".message-bubble-shell")!.style.width = width + "px"; }, width);
+    await expectSideTime(row);
+  }
 });
 
-test("rich metadata reflows after delivery changes and moves once into a reaction footer", async ({ page }) => {
+test("rich metadata switches sides with direction and stays outside the reaction footer", async ({ page }) => {
   const row = await showRichMessage(page);
   await row.evaluate(element => { element.querySelector<HTMLElement>(".message-bubble-shell")!.style.width = "330px"; });
-  await expect.poll(async () => (await geometry(row)).sameLine).toBe(true);
+  await expectSideTime(row);
   await updateMessage(page, { outgoing: true, delivery: "read", editedAt: "2026-10-01T02:00:00Z" });
   await expect(row.locator(".message-meta")).toHaveAttribute("data-context", "outgoing");
-  await expect.poll(async () => (await geometry(row)).sameLine).toBe(false);
-  expect((await geometry(row)).wrappedGap).toBeGreaterThanOrEqual(1);
+  await expectSideTime(row);
+  await expect(row.locator(".message-side")).toContainText("已编辑");
   await updateMessage(page, { outgoing: false, editedAt: undefined, interaction: {
     viewCount: 0, forwardCount: 0, replyCount: 0,
     reactions: [{ type: { kind: "emoji", emoji: "👍" }, totalCount: 1, chosen: false, recentSenderIds: [] }],
   } });
   await expect(row.locator(".message-meta")).toHaveCount(1);
-  await expect(row.locator(".message-reaction-footer .message-meta")).toBeVisible();
+  await expect(row.locator(".message-reaction-footer")).toBeVisible();
+  await expectSideTime(row);
   await updateMessage(page, { interaction: undefined });
   await expect(row.locator(".message-reaction-footer")).toHaveCount(0);
-  await expect.poll(async () => (await geometry(row)).sameLine).toBe(true);
+  await expectSideTime(row);
 });
 
 for (const ending of ["preformatted", "divider", "streaming", "rtl", "quote", "table", "math"] as const) {
-  test(`rich ${ending} endings retain a separate metadata row`, async ({ page }) => {
+  test(`rich ${ending} endings keep metadata outside the bubble`, async ({ page }) => {
     const row = await showRichMessage(page);
     const content = await page.evaluate(async () => {
       const { telegramStore } = await import("/src/store/telegramStore.ts" as string) as typeof import("../../src/store/telegramStore");
@@ -240,11 +211,7 @@ for (const ending of ["preformatted", "divider", "streaming", "rtl", "quote", "t
     if (ending === "math") content.blocks[content.blocks.length - 1] = { kind: "mathematicalExpression", expression: "x^2" };
     await updateMessage(page, { content });
     await expect(row.locator(".message-meta")).toHaveCount(1);
-    await expect.poll(() => row.evaluate(element => {
-      const tail = element.querySelector(".rich-message-content")!.lastElementChild!.getBoundingClientRect();
-      const meta = element.querySelector(".message-meta")!.getBoundingClientRect();
-      return meta.top - tail.bottom;
-    })).toBeGreaterThanOrEqual(0);
+    await expectSideTime(row);
   });
 }
 
@@ -268,27 +235,19 @@ for (const format of ["rich", "markdown"] as const) {
     const resize = async (width: number) => row.evaluate((element, width) => {
       element.querySelector<HTMLElement>(".message-bubble-shell")!.style.width = `${width}px`;
     }, width);
-    await resize(440);
-    await expect.poll(async () => (await geometry(row, selector)).sameLine).toBe(true);
-    let result = await geometry(row, selector);
-    expect(result.gap).toBeGreaterThanOrEqual(7);
-    expect(result.contained).toBe(true);
-    expect(result.overflow).toBeLessThanOrEqual(1);
-    await resize(depth === 4 ? 210 : 150);
-    await expect.poll(async () => (await geometry(row, selector)).sameLine).toBe(false);
-    result = await geometry(row, selector);
-    expect(result.wrappedGap).toBeGreaterThanOrEqual(1);
-    expect(result.contained).toBe(true);
-    expect(result.overflow).toBeLessThanOrEqual(1);
-    await resize(440);
-    await expect.poll(async () => (await geometry(row, selector)).sameLine).toBe(true);
+    for (const width of [440, depth === 4 ? 210 : 150, 440]) {
+      await resize(width);
+      await expectSideTime(row);
+      await expect(row.locator(selector).last()).toBeVisible();
+    }
     await updateMessage(page, { interaction: {
       viewCount: 0, forwardCount: 0, replyCount: 0,
       reactions: [{ type: { kind: "emoji", emoji: "👍" }, totalCount: 1, chosen: false, recentSenderIds: [] }],
     } });
     await expect(row.locator(".message-meta")).toHaveCount(1);
-    await expect(row.locator(".message-reaction-footer .message-meta")).toBeVisible();
+    await expect(row.locator(".message-reaction-footer")).toBeVisible();
+    await expectSideTime(row);
     await updateMessage(page, { interaction: undefined });
-    await expect.poll(async () => (await geometry(row, selector)).sameLine).toBe(true);
+    await expectSideTime(row);
   });
 }

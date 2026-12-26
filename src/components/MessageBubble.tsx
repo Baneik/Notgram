@@ -21,6 +21,7 @@ import {
   memo,
   useEffect,
   useContext,
+  useId,
   useLayoutEffect,
   useCallback,
   useRef,
@@ -41,7 +42,7 @@ import type {
   StickerPreviewTarget,
   User,
 } from "../telegram/types";
-import { MessageMetadata } from "./MessageMetadata";
+import { MessageMetadata, MessageSideMetadata } from "./MessageMetadata";
 import { MessageTextFlow, MessageTextLayoutContext } from "./MessageTextFlow";
 import { fitMediaLayout } from "../utils/mediaLayout";
 import { isGroupFirst, type MessageGroupPosition } from "../utils/messageGrouping";
@@ -101,6 +102,7 @@ export interface MessageBubbleProps {
   senderProfileAvailable: boolean;
   channelAuthor?: string;
   showChannelMetadata?: boolean;
+  sideTime?: "auto" | "open";
   channelPost?: boolean;
   channelDiscussionAction?: ReactNode;
   serviceMembers?: ServicePerson[];
@@ -186,6 +188,7 @@ function MessageBubbleComponent({
   senderProfileAvailable,
   channelAuthor,
   showChannelMetadata = false,
+  sideTime,
   channelPost: channelPostRequested = false,
   channelDiscussionAction,
   serviceMembers,
@@ -243,6 +246,7 @@ function MessageBubbleComponent({
   blockedReactionSenderIds = new Set(),
 }: MessageBubbleProps) {
   useTranslation();
+  const timeDescriptionId = useId();
   const entranceKindRef = useRef<MessageEntrance | undefined>(undefined);
   const entranceCleanupRef = useRef<(() => void) | undefined>(undefined);
   const rowRef = useRef<HTMLElement | null>(null);
@@ -261,7 +265,9 @@ function MessageBubbleComponent({
   }>();
 
   const content = message.content;
-  const textLayoutVersion = `${message.sentAt}:${message.editedAt}:${message.delivery}:${message.isPinned}:${message.outgoing}:${message.isPending}:${searchQuery}`;
+  const textLayoutVersion = sideTime
+    ? `side:${message.isPending}:${searchQuery}`
+    : `${message.sentAt}:${message.editedAt}:${message.delivery}:${message.isPinned}:${message.outgoing}:${message.isPending}:${searchQuery}`;
   const developerMode = usePreferencesStore((state) => state.developerMode);
   const collapseQuote = useCallback(
     (
@@ -691,7 +697,7 @@ function MessageBubbleComponent({
 
   const selectionDisabled = selectionLimitReached && !selected;
 
-  const messageMeta = isService ? null : albumItem && (channelPost || sharedAlbumMetadata) ? (
+  const messageMeta = isService || sideTime ? null : albumItem && (channelPost || sharedAlbumMetadata) ? (
     (message.delivery === "failed" || message.delivery === "sending") ? (
       <span className="media-album-item-delivery">
         <MessageDeliveryStatus messages={[message]} channelPost={channelPost} onRetry={onRetry} />
@@ -795,6 +801,7 @@ function MessageBubbleComponent({
           }
         }}
         tabIndex={!locallyConcealed && (!selectionMode || albumItem) && !isService ? 0 : undefined}
+        aria-describedby={sideTime && !isService ? timeDescriptionId : undefined}
         onPointerDown={(event) => {
           contextReplyQuoteRef.current = event.button === 2
             ? selectedReplyQuoteFor(event.currentTarget)
@@ -915,7 +922,7 @@ function MessageBubbleComponent({
             </MessageTextFlow>
           ) : content.kind === "rich" ? (
             <MessageTextFlow
-              forceWrapped={channelPost || content.isRtl || !content.isFull}
+              forceWrapped={!sideTime && (channelPost || content.isRtl || !content.isFull)}
               layoutSource={content}
               layoutVersion={textLayoutVersion}
             >
@@ -1288,6 +1295,7 @@ function MessageBubbleComponent({
         )}
         {cornerAction}
       </div>
+      {sideTime && !isService && <MessageSideMetadata id={timeDescriptionId} message={message} onRetry={onRetry} open={sideTime === "open"} />}
     </article>
   );
 }

@@ -853,6 +853,7 @@ export const en = {
   "已离开": "has been left",
   "已缓存 · {{value0}}": "Cached ·{{value0}}",
   "已编辑": "Edited",
+  "逐条时间": "Message times",
   "已置顶": "Pinned",
   "已请求关闭内容保护": "Requested to close Content Protection",
   "已转发": "Forwarded",

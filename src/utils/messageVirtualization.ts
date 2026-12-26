@@ -3,6 +3,7 @@ import { localDateKey } from "./formatters";
 import {
   groupConsecutiveMessages,
   messageGroupPosition,
+  startsTimeSegment,
   type MessageGroupPosition,
 } from "./messageGrouping";
 import { belongsToSameAlbum, segmentMediaAlbums, type MediaAlbumSegment } from "./mediaAlbums";
@@ -19,6 +20,7 @@ export interface VirtualMessageBlock {
   segments: MediaAlbumSegment[];
   positions: ReadonlyMap<string, MessageGroupPosition>;
   startsNewDay: boolean;
+  startsAfterPause?: boolean;
   continuesBefore: boolean;
   continuesAfter: boolean;
 }
@@ -122,16 +124,15 @@ export const virtualizeMessageGroups = (
     return chunks.map(({ id, segments }, chunkIndex) => {
       const chunkMessages = segments.flatMap(segmentMessages);
       const firstMessage = chunkMessages[0]!;
+      const previous = groups[groupIndex - 1]?.at(-1);
       return {
         id,
         firstMessage,
         messages: chunkMessages,
         segments,
         positions,
-        startsNewDay: chunkIndex === 0 && (
-          groupIndex === 0 ||
-          localDateKey(groups[groupIndex - 1]![0]!.sentAt) !== localDateKey(firstMessage.sentAt)
-        ),
+        startsNewDay: chunkIndex === 0 && (!previous || localDateKey(previous.sentAt) !== localDateKey(firstMessage.sentAt)),
+        startsAfterPause: groupAdjacentMessages && chunkIndex === 0 && !!previous && startsTimeSegment(previous, firstMessage),
         continuesBefore: chunkIndex > 0,
         continuesAfter: chunkIndex < chunks.length - 1,
       };

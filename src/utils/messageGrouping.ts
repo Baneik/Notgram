@@ -1,13 +1,13 @@
 import type { Message } from "../telegram/types";
+import { localDateKey } from "./formatters";
+import { belongsToSameAlbum } from "./mediaAlbums";
 
 export type MessageGroupPosition = "single" | "first" | "middle" | "last";
 
-const localDay = (isoDate: string) => {
-  const date = new Date(isoDate);
-  return Number.isNaN(date.getTime())
-    ? isoDate
-    : `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
-};
+// A pause is measured between neighbours, including across sender changes.
+// Album tiles belong to one visual message even when uploads take a while.
+export const startsTimeSegment = (left: Message, right: Message) =>
+  Date.parse(right.sentAt) - Date.parse(left.sentAt) >= 5 * 60_000 && !belongsToSameAlbum(left, right);
 
 const belongsToSameGroup = (left?: Message, right?: Message) => Boolean(
   left &&
@@ -18,7 +18,8 @@ const belongsToSameGroup = (left?: Message, right?: Message) => Boolean(
   right.content.kind !== "unsupported" &&
   left.senderId === right.senderId &&
   left.outgoing === right.outgoing &&
-  localDay(left.sentAt) === localDay(right.sentAt),
+  localDateKey(left.sentAt) === localDateKey(right.sentAt) &&
+  !startsTimeSegment(left, right),
 );
 
 export const groupConsecutiveMessages = (messages: Message[]): Message[][] =>

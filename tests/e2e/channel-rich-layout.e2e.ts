@@ -72,7 +72,9 @@ for (const scenario of [
         const bounds = bubble.getBoundingClientRect();
         const scale = bounds.width / bubble.offsetWidth;
         const first = element.firstElementChild!.getBoundingClientRect();
-        const last = element.lastElementChild!.getBoundingClientRect();
+        // Channel posts retain their timestamp inside the flow or reaction footer.
+        const flow = element.closest(".message-text-flow")!;
+        const last = flow.lastElementChild!.getBoundingClientRect();
         const sender = bubble.querySelector<HTMLElement>(".message-sender")!.getBoundingClientRect();
         const blocks = [...element.children].map(block => block.getBoundingClientRect());
         return {
@@ -80,7 +82,7 @@ for (const scenario of [
           leftInset: (first.left - bounds.left) / scale,
           rightInset: (bounds.right - first.right) / scale,
           senderAlignment: (first.left - sender.left) / scale,
-          bottomInset: (element.getBoundingClientRect().bottom - last.bottom) / scale,
+          bottomInset: (flow.getBoundingClientRect().bottom - last.bottom) / scale,
           blocksContained: blocks.every(block => block.left >= first.left - 0.5 && block.right <= first.right + 0.5),
           overflow: element.scrollWidth - element.clientWidth,
           viewportContained: bounds.left >= 0 && bounds.right <= innerWidth + 0.5,
@@ -98,8 +100,9 @@ for (const scenario of [
       await rich.locator("p").first().scrollIntoViewIfNeeded();
       await expect(rich.locator("p").first()).toBeVisible();
       await page.screenshot({ path: testInfo.outputPath("rich-post-top.png") });
-      await row.locator(".message-meta").scrollIntoViewIfNeeded();
-      await expect(row.locator(".message-meta")).toBeVisible();
+      const metadata = row.locator(reactions ? ".message-reaction-footer > .message-meta" : ".message-text-flow > .message-meta");
+      await metadata.scrollIntoViewIfNeeded();
+      await expect(metadata).toBeVisible();
       await expect(row.locator(".message-reactions")).toHaveCount(reactions ? 1 : 0);
       await page.screenshot({ path: testInfo.outputPath("rich-post-footer.png") });
     });

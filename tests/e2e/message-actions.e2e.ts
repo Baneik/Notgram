@@ -241,8 +241,13 @@ test("conversation multi-select uses full message rows and album forwarding uses
   })).toBe(true);
   const adjacent = await revealVirtualMessage(page, "p-3");
   await adjacent.click({ position: { x: 4, y: Math.max(2, Math.floor((await adjacent.boundingBox())!.height / 2)) } });
-  await expect(adjacent).toHaveClass(/joins-selection-before/);
-  const selectionOverlays = await Promise.all([first, adjacent].map((row) => row.evaluate((element) => {
+  // The 11-minute pause between p-2 and p-3 leaves their separator unselected.
+  await expect(adjacent).toHaveClass(/is-selected/);
+  await expect(adjacent).not.toHaveClass(/joins-selection-before/);
+  const next = await revealVirtualMessage(page, "p-file-downloading");
+  await next.click({ position: { x: 4, y: 10 } });
+  await expect(next).toHaveClass(/joins-selection-before/);
+  const selectionOverlays = await Promise.all([adjacent, next].map((row) => row.evaluate((element) => {
     const bounds = element.getBoundingClientRect();
     const overlay = getComputedStyle(element, "::after");
     return {
@@ -251,6 +256,7 @@ test("conversation multi-select uses full message rows and album forwarding uses
     };
   })));
   expect(Math.abs(selectionOverlays[0].bottom - selectionOverlays[1].top)).toBeLessThanOrEqual(0.5);
+  await next.click({ position: { x: 4, y: 10 } });
   await adjacent.click({ position: { x: 4, y: Math.max(2, Math.floor((await adjacent.boundingBox())!.height / 2)) } });
   const second = await revealVirtualMessage(page, "p-4");
   await second.click({ position: { x: 4, y: Math.max(2, Math.floor((await second.boundingBox())!.height / 2)) } });
@@ -295,12 +301,14 @@ test("message reactions stay in the bubble and reveal the reacting users", async
   expect(await footer.evaluate((element) => element.parentElement?.classList.contains("message-bubble")))
     .toBe(true);
   await expect(bubble.locator(".message-text-flow .message-meta")).toHaveCount(0);
-  await expect(footer.locator(":scope > .message-meta")).toHaveCount(1);
+  await expect(footer.locator(":scope > .message-meta")).toHaveCount(0);
+  await bubble.hover();
+  await expect(message.locator(".message-side .message-meta")).toBeVisible();
   const layout = await Promise.all([
     bubble.boundingBox(),
     reactions.boundingBox(),
     reactions.locator(":scope > button").first().boundingBox(),
-    footer.locator(":scope > .message-meta").boundingBox(),
+    message.locator(".message-side .message-meta").boundingBox(),
   ]);
   expect(layout[0]).not.toBeNull();
   expect(layout[1]).not.toBeNull();
@@ -309,9 +317,7 @@ test("message reactions stay in the bubble and reveal the reacting users", async
   expect(layout[1]!.x).toBeGreaterThanOrEqual(layout[0]!.x);
   expect(layout[1]!.x + layout[1]!.width).toBeLessThanOrEqual(layout[0]!.x + layout[0]!.width + 1);
   expect(layout[2]!.height).toBe(28);
-  // Metadata is inset from the bottom of the last reaction row, even when chips wrap.
-  expect(layout[1]!.y + layout[1]!.height - (layout[3]!.y + layout[3]!.height)).toBeCloseTo(3, 0);
-  expect(layout[3]!.x).toBeGreaterThanOrEqual(layout[1]!.x + layout[1]!.width);
+  expect(layout[3]!.x >= layout[0]!.x + layout[0]!.width || layout[3]!.x + layout[3]!.width <= layout[0]!.x).toBe(true);
   const reactionStyle = await footer.evaluate((element) => ({
     borderTopStyle: getComputedStyle(element).borderTopStyle,
     emojiSize: getComputedStyle(element.querySelector(".message-reaction-emoji")!).fontSize,

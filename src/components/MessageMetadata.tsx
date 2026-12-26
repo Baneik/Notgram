@@ -15,6 +15,26 @@ interface MessageMetadataProps {
   onRetry: (messageId: string, chatId?: string) => Promise<void>;
 }
 
+/** Ordinary conversations keep the timestamp out of the bubble's intrinsic
+ * width. Actionable delivery states remain available even when time is hidden. */
+export function MessageSideMetadata({ id, message, onRetry, open, album = false }: Pick<MessageMetadataProps, "message" | "onRetry"> & {
+  id?: string;
+  open: boolean;
+  album?: boolean;
+}) {
+  return (
+    <div className="message-side" data-time-open={open || undefined} data-time-id={message.id}>
+      <span id={id} className="message-meta" data-context={message.outgoing ? "outgoing" : "incoming"}>
+        <time dateTime={message.sentAt}>{formatMessageTime(message.sentAt)}</time>
+        {message.editedAt && <span className="message-edited">{translate("已编辑")}</span>}
+      </span>
+      {message.isPinned && <Pin size={13} strokeWidth={2} aria-label={translate("已置顶")} />}
+      {!album && (message.delivery === "sending" || message.delivery === "failed") &&
+        <MessageDeliveryStatus messages={[message]} onRetry={onRetry} />}
+    </div>
+  );
+}
+
 /** Owns metadata semantics and color; hosts control only placement and spacing. */
 export function MessageMetadata({ message, channelPost, showChannelMetadata, channelAuthor, onOpenAuthor, deliveryMessages, onRetry }: MessageMetadataProps) {
   const context = channelPost ? "channel" : message.outgoing ? "outgoing" : "incoming";

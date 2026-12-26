@@ -37,7 +37,7 @@ interface WidthCheck {
 // Limit the intrinsic size but fill a bubble widened by its sender or reply.
 const fittedWidth = (width?: number): CSSProperties => width === undefined ? {} : { minWidth: "100%", maxWidth: `${width}px` };
 
-const checkBubbleWidth = (text: HTMLElement, lastLine: DOMRect, meta: DOMRect, wrapped: boolean,
+const checkBubbleWidth = (text: HTMLElement, lastLine: DOMRect, meta: DOMRect | undefined, wrapped: boolean,
   getProbe: () => HTMLElement, accept: (width: number, clientWidth: number) => void): WidthCheck | undefined => {
   const lines = [...text.getClientRects()];
   if (lines.length < 2 || lines[0].top >= lastLine.top || text.querySelector(metadataBoundary)) return;
@@ -46,7 +46,7 @@ const checkBubbleWidth = (text: HTMLElement, lastLine: DOMRect, meta: DOMRect, w
   const zoom = flow.currentCSSZoom || Number(document.documentElement.style.zoom) || 1;
   // Pre-wrap can report the space at a soft break as a separate fragment.
   // Fit the widest fragment, reserving the inline gap only on the final line.
-  const tail = wrapped ? meta.width : lastLine.right - box.left + 8 * zoom + meta.width;
+  const tail = !meta ? 0 : wrapped ? meta.width : lastLine.right - box.left + 8 * zoom + meta.width;
   const needed = lines.reduce((max, line) => Math.max(max, line.width), tail);
   const target = Math.ceil(needed / zoom);
   if (target * zoom >= box.width) return;
@@ -176,7 +176,8 @@ export function MessageTextFlow({ children, className = "", style, largeEmoji = 
         return;
       }
       let probe: HTMLElement | undefined;
-      const fixedLayout = !meta ? inlineLayout : text.querySelector(".rich-blockquote.is-collapsed")
+      const fitText = source !== flow && !blockLayout && textStyle.direction === "ltr";
+      const fixedLayout = !meta && !fitText ? inlineLayout : meta && text.querySelector(".rich-blockquote.is-collapsed")
         ? { wrapped: true, offset: 0 } : undefined;
       let probeFlow: HTMLElement | undefined;
       const prepareProbe = () => {
@@ -207,7 +208,7 @@ export function MessageTextFlow({ children, className = "", style, largeEmoji = 
         read: checks => {
           if (fixedLayout) return fixedLayout;
           const measuredText = probeFlow?.querySelector<HTMLElement>(".message-rich-text") ?? text;
-          const measuredMeta = probeFlow?.querySelector<HTMLElement>(".message-meta") ?? meta!;
+          const measuredMeta = probeFlow?.querySelector<HTMLElement>(".message-meta") ?? meta;
           const range = document.createRange();
           const tail = blockLayout ? trailingText(measuredText) : measuredText;
           if (!tail) return { wrapped: true, offset: 0 };
@@ -219,8 +220,8 @@ export function MessageTextFlow({ children, className = "", style, largeEmoji = 
               (rect.top === lastLine.top && rect.left > lastLine.left))) lastLine = rect;
           }
           if (!lastLine) return inlineLayout;
-          const bounds = measuredMeta.getBoundingClientRect();
-          if (blockLayout) {
+          const bounds = measuredMeta?.getBoundingClientRect();
+          if (blockLayout && bounds) {
             const measuredFlow = measuredText.parentElement!;
             const flowBounds = measuredFlow.getBoundingClientRect();
             const scale = flowBounds.width / measuredFlow.offsetWidth;
@@ -231,11 +232,11 @@ export function MessageTextFlow({ children, className = "", style, largeEmoji = 
             return { wrapped, overlaid: !wrapped, inset: Number.parseFloat(flowStyle.paddingRight),
               offset: wrapped ? 0 : (flowBounds.bottom - lastLine.bottom) / scale - INLINE_META_LOWERING_PX };
           }
-          const transform = getComputedStyle(measuredMeta).transform;
+          const transform = measuredMeta ? getComputedStyle(measuredMeta).transform : "none";
           const translatedY = transform === "none" ? 0 : new DOMMatrixReadOnly(transform).m42;
-          const wrapped = bounds.top - translatedY > lastLine.top + 4;
-          const result: TextLayout = { wrapped, offset: wrapped ? 0 : lastLine.bottom - (bounds.bottom - translatedY) + INLINE_META_LOWERING_PX };
-          if (source !== flow && textStyle.direction === "ltr" && text.nextElementSibling === meta) {
+          const wrapped = !!bounds && bounds.top - translatedY > lastLine.top + 4;
+          const result: TextLayout = { wrapped, offset: !bounds || wrapped ? 0 : lastLine.bottom - (bounds.bottom - translatedY) + INLINE_META_LOWERING_PX };
+          if (fitText && text.nextElementSibling === meta) {
             const check = checkBubbleWidth(measuredText, lastLine, bounds, wrapped, prepareProbe, (width, fitted) => {
               result.width = width;
               flowWidth = fitted;

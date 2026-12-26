@@ -68,7 +68,8 @@ test("text geometry invalidates when content, typography and metadata change", a
   });
   await expect(row.locator(".message-rich-text")).toHaveText("而且现在服务端已有自动重试的能力了，加一个异常匹配的事情");
   await row.evaluate(element => { element.closest<HTMLElement>(".message-group")!.style.width = "648px"; });
-  await expect(row.locator(".message-text-flow")).toHaveClass(/is-meta-wrapped/);
+  await expect(row.locator(".message-text-flow .message-meta")).toHaveCount(0);
+  await expect(row.locator(".message-side")).toContainText("已编辑");
   await row.evaluate(element => { element.closest<HTMLElement>(".message-group")!.style.width = "900px"; });
   await expect(row.locator(".message-text-flow")).not.toHaveClass(/is-meta-wrapped/);
   await row.evaluate(element => { element.closest<HTMLElement>(".message-group")!.style.fontSize = "20px";
@@ -76,8 +77,8 @@ test("text geometry invalidates when content, typography and metadata change", a
   const geometry = await row.evaluate(element => {
     const meta = element.querySelector(".message-meta")!.getBoundingClientRect();
     const bubble = element.querySelector(".message-bubble")!.getBoundingClientRect();
-    return { bottom: bubble.bottom - meta.bottom, right: bubble.right - meta.right };
+    return { bottom: bubble.bottom - meta.bottom, gap: bubble.left - meta.right };
   });
   expect(geometry.bottom).toBeGreaterThanOrEqual(-1);
-  expect(geometry.right).toBeGreaterThanOrEqual(0);
+  expect(geometry.gap).toBeGreaterThanOrEqual(8);
 });

@@ -1330,6 +1330,13 @@ html.is-resizing-sidebar, html.is-resizing-sidebar * { cursor: col-resize !impor
 .is-incoming.group-single .message-bubble:not(.is-photo)::after { left: -4px; clip-path: polygon(100% 0, 100% 100%, 0 100%); }
 .is-outgoing.group-last .message-bubble:not(.is-photo)::after,
 .is-outgoing.group-single .message-bubble:not(.is-photo)::after { right: -4px; clip-path: polygon(0 0, 100% 100%, 0 100%); }
+.message-row:has(> .message-side) .message-bubble.is-textual { border-radius: 11px; }
+.message-row:has(> .message-side) .message-bubble.is-textual::after { display: none; }
+.message-row:has(> .message-side) .message-bubble.is-textual > .message-sender-row:first-child { padding-top: 2px; }
+.message-row.is-incoming:has(> .message-side):is(.group-first, .group-middle) .is-textual { border-bottom-left-radius: 4px; }
+.message-row.is-incoming:has(> .message-side):is(.group-last, .group-middle) .is-textual { border-top-left-radius: 4px; }
+.message-row.is-outgoing:has(> .message-side):is(.group-first, .group-middle) .is-textual { border-bottom-right-radius: 4px; }
+.message-row.is-outgoing:has(> .message-side):is(.group-last, .group-middle) .is-textual { border-top-right-radius: 4px; }
 .message-row.is-service { justify-content: center; margin: 5px 0; }
 .message-row.is-service .message-bubble-shell { max-width: min(82%, 560px); }
 .conversation-notice,

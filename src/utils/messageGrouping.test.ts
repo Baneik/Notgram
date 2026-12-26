@@ -37,12 +37,22 @@ describe("message grouping", () => {
   it("marks consecutive messages from one sender as first, middle, and last", () => {
     const messages = [
       message("1", "mia", localIso(1, 9, 18, 1)),
-      message("2", "mia", localIso(1, 11, 32, 2)),
-      message("3", "mia", localIso(1, 18, 45, 3)),
+      message("2", "mia", localIso(1, 9, 22, 2)),
+      message("3", "mia", localIso(1, 9, 26, 3)),
     ];
 
     expect(messages.map((_, index) => messageGroupPosition(messages, index)))
       .toEqual(["first", "middle", "last"]);
+  });
+
+  it("starts a new sender group at a five minute pause", () => {
+    const messages = [
+      message("1", "mia", localIso(1, 9, 0)),
+      message("2", "mia", localIso(1, 9, 4, 59)),
+      message("3", "mia", localIso(1, 9, 9, 59)),
+    ];
+    expect(groupConsecutiveMessages(messages).map(group => group.length)).toEqual([2, 1]);
+    expect(messages.map((_, index) => messageGroupPosition(messages, index))).toEqual(["first", "last", "single"]);
   });
 
   it("breaks groups when sender, direction, or local date changes", () => {

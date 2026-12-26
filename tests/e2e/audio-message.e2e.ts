@@ -186,7 +186,8 @@ for (const theme of ["notgram-light", "notgram-dark"]) {
         await expect(player.locator(".playback-rate")).toHaveCount(0);
         await expect(player.getByRole("button", { name: "下载 语音消息", exact: true })).toBeVisible();
         await expect(row.locator(".message-meta")).toHaveCount(1);
-        await expect(player.locator(".voice-player-meta .message-meta")).toBeVisible();
+        await expect(player.locator(".voice-player-meta .message-meta")).toHaveCount(0);
+        await expect(row.locator(".message-side time")).toHaveCount(1);
         expect(await row.locator(".message-bubble").evaluate(element => element.getBoundingClientRect().height /
           (Number(getComputedStyle(document.documentElement).zoom) || 1))).toBeLessThanOrEqual(56);
         await expect(player.locator(".voice-waveform path").first()).toHaveAttribute("d", /v(?!4(?: |$))/);

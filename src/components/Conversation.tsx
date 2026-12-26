@@ -12,7 +12,7 @@ import { discussionHistoryKey, historyScopeKey } from "../telegram/conversationT
 import { useChannelDiscussionHistory } from "../hooks/useChannelDiscussionHistory";
 import { DiscussionErrorBoundary } from "./DiscussionErrorBoundary";
 import { administratorLabelAccess, canPostToChannel } from "../telegram/chatManagement";
-import { MessageMetadata } from "./MessageMetadata";
+import { MessageMetadata, MessageSideMetadata } from "./MessageMetadata";
 import { MessageReactions } from "./MessageReactions";
 import { MessageTextFlow, MessageTextLayoutContext, flushMessageTextMeasurements } from "./MessageTextFlow";
 import { translate } from "../i18n";
@@ -25,6 +25,7 @@ import {
   ArrowDown,
   ArrowUpRight,
   AtSign,
+  Clock3,
   ChevronRight,
   Heart,
   ChevronLeft,
@@ -43,6 +44,7 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useId,
   useState,
   type CSSProperties,
   type SyntheticEvent,
@@ -80,7 +82,7 @@ import {
   sortChatsByConversationActivity,
 } from "../store/conversationActivity";
 import { useStableVisibility } from "../hooks/useStableVisibility";
-import { formatMessageDay, formatUnreadCount, localDateKey } from "../utils/formatters";
+import { formatMessageDay, formatMessageMinute, formatUnreadCount, localDateKey } from "../utils/formatters";
 import { observeLayout } from "../utils/layoutObservation";
 import { writeConversationScrollTop, traceConversationIndexScroll, conversationScrollWriter, recordConversationMeasurement } from "../utils/conversationTrace";
 import { Avatar } from "./Avatar";
@@ -837,6 +839,28 @@ export function Conversation({
   const focusComposer = composerFocus.request;
 
   const projectionIdentity = `${activeAccountId}:${conversationIdentity}:${pinnedViewOpen}`;
+  const albumTimePrefix = useId();
+  const [timeDisplay, setTimeDisplay] = useState<"all" | { messageId: string }>();
+  const showAllTimes = timeDisplay === "all";
+  const heldTimeId = timeDisplay !== "all" ? timeDisplay?.messageId : undefined;
+  useEffect(() => setTimeDisplay(undefined), [projectionIdentity]);
+  useEffect(() => {
+    if (!timeDisplay) return;
+    const dismiss = (event: KeyboardEvent | PointerEvent) => {
+      if (event instanceof KeyboardEvent) {
+        if (event.key !== "Escape") return;
+      } else if (event.target instanceof Element && event.target.closest(".message-time-toggle, .message-bubble-shell, .media-album")) {
+        return;
+      }
+      setTimeDisplay(undefined);
+    };
+    document.addEventListener("keydown", dismiss);
+    document.addEventListener("pointerdown", dismiss);
+    return () => {
+      document.removeEventListener("keydown", dismiss);
+      document.removeEventListener("pointerdown", dismiss);
+    };
+  }, [timeDisplay]);
   const committedProjection = useRef<{ identity: string; blocks: VirtualMessageBlock[] } | undefined>(undefined);
   const messageProjection = useMemo(() => {
     const startedAt = isPerformanceMonitoringEnabled() ? performance.now() : undefined;
@@ -1902,6 +1926,7 @@ export function Conversation({
   }
 
   const isChannelConversation = chat.kind === "channel";
+  const sideTimesEnabled = !isChannelConversation && !pinnedViewOpen;
   const canPostChannel = canPostToChannel(chat);
   const { replyChatId, replyMessageId } = renderedDiscussion ?? {};
   const sendDiscussionComment = async (
@@ -2277,6 +2302,19 @@ export function Conversation({
               </span>
             </button>
             <div className="conversation-actions">
+              {sideTimesEnabled && (
+                <button
+                  className="message-time-toggle"
+                  type="button"
+                  aria-pressed={showAllTimes}
+                  aria-label={translate("逐条时间")}
+                  title={translate("逐条时间")}
+                  onClick={() => setTimeDisplay(showAllTimes ? undefined : "all")}
+                >
+                  <Clock3 size={15} aria-hidden="true" />
+                  <span>{translate("逐条时间")}</span>
+                </button>
+              )}
               <button
                 ref={chatMenuButtonRef}
                 className={`icon-button ${chatMenuOpen ? "is-active" : ""}`}
@@ -2328,7 +2366,18 @@ export function Conversation({
         />
       )}
 
-      <div inert={Boolean(discussionPost)} className={`message-list-shell ${positioning ? "is-positioning" : ""} ${pinnedViewOpen ? "pinned-message-view" : ""} ${pinnedBannerVisible ? "has-pinned-message-banner" : ""}`}>
+      <div inert={Boolean(discussionPost)} className={`message-list-shell ${positioning ? "is-positioning" : ""} ${pinnedViewOpen ? "pinned-message-view" : ""} ${pinnedBannerVisible ? "has-pinned-message-banner" : ""}`}
+        data-side-times={sideTimesEnabled ? showAllTimes ? "all" : "auto" : undefined}
+        onClick={event => {
+          if (!sideTimesEnabled || selectionMode || event.defaultPrevented || !(event.target instanceof Element)) return;
+          if (event.target.closest("button, a, input, textarea, select, video, audio, [role='button']") ||
+            !window.getSelection()?.isCollapsed) return;
+          const surface = event.target.closest(".media-album") ?? event.target.closest(".message-bubble-shell");
+          const side = surface?.nextElementSibling;
+          const id = side instanceof HTMLElement ? side.dataset.timeId : undefined;
+          if (id) setTimeDisplay(heldTimeId === id ? undefined : { messageId: id });
+        }}
+      >
         {pinnedBannerVisible && (
           <PinnedMessageBanner
             messages={allPinnedMessages}
@@ -2452,8 +2501,12 @@ export function Conversation({
               : realSenderAvatar;
             return (
               <Fragment key={groupModel.id}>
-              {startsNewDay && (
-                <div className="message-day conversation-notice" data-removal-surface={`day:${localDateKey(firstMessage.sentAt)}`}>{formatMessageDay(firstMessage.sentAt)}</div>
+              {(startsNewDay || (sideTimesEnabled && groupModel.startsAfterPause)) && (
+                <div className="message-day conversation-notice"
+                  data-removal-surface={startsNewDay ? `day:${localDateKey(firstMessage.sentAt)}` : `pause:${firstMessage.id}`}>
+                  {startsNewDay && <span>{formatMessageDay(firstMessage.sentAt)}</span>}
+                  {sideTimesEnabled && <time dateTime={firstMessage.sentAt}>{formatMessageMinute(firstMessage.sentAt)}</time>}
+                </div>
               )}
               <div
                 className={`message-group ${firstMessage.outgoing ? "is-outgoing" : "is-incoming"} ${groupModel.continuesBefore ? "continues-before" : ""} ${groupModel.continuesAfter ? "continues-after" : ""} ${groupModel.id === visibleMessageBlocks.at(-1)?.id ? "is-last-visible" : ""}`}
@@ -2571,10 +2624,12 @@ export function Conversation({
                       const selectionHighlighted = selected || selectionPending;
                       const joinsSelectionBefore = selectionHighlighted && Boolean(
                         previousMessage &&
+                        !(sideTimesEnabled && groupModel.startsAfterPause && message === firstMessage) &&
                         localDateKey(previousMessage.sentAt) === localDateKey(message.sentAt) &&
                         (selectedMessageIds.has(previousMessage.id) || selectionLoadingIds.has(previousMessage.id)),
                       );
                       const isChannelPost = isChannelConversation && message.isChannelPost === true;
+                      const showChannelMetadata = displaysChannelMetadata(message);
                       const bubble = <RichMessageBubble
                         key={message.renderKey ?? message.id}
                         message={message}
@@ -2591,7 +2646,9 @@ export function Conversation({
                           (!blockedUser || blockedGroupRevealed)
                         }
                         channelAuthor={channelAuthorFor(message)}
-                        showChannelMetadata={displaysChannelMetadata(message)}
+                        showChannelMetadata={showChannelMetadata}
+                        sideTime={sideTimesEnabled && !albumItem && !showChannelMetadata
+                          ? heldTimeId === message.id ? "open" : "auto" : undefined}
                         channelPost={isChannelPost}
                         channelDiscussionAction={albumItem ? undefined : renderDiscussionAction(message)}
                         serviceMembers={message.content.kind === "service" ? servicePersonIds(message.content).map((userId) => {
@@ -2683,6 +2740,7 @@ export function Conversation({
                     const albumRows = layoutMediaAlbum(segment.messages);
                     const captionMessage = mediaAlbumCaptionMessage(segment.messages);
                     const albumMetadataMessage = mediaAlbumMetadataMessage(segment.messages)!;
+                    const albumTimeId = sideTimesEnabled ? `${albumTimePrefix}-${segment.albumId}` : undefined;
                     const albumSelected = segment.messages.every(message => selectedMessageIds.has(message.id));
                     const albumPartiallySelected = !albumSelected && segment.messages.some(message => selectedMessageIds.has(message.id));
                     const toggleAlbumSelection = (event: SyntheticEvent) => {
@@ -2730,19 +2788,20 @@ export function Conversation({
                             collapseExpandedQuote(captionMessage.id, collapse, pointerY, anchor)}
                           onExpandQuote={expandCollapsedQuote}
                         />
-                        {!isChannelConversation && !hasAlbumReactionFooter && (
+                        {!sideTimesEnabled && !isChannelConversation && !hasAlbumReactionFooter && (
                           <MessageMetadata message={albumMetadataMessage}
                             deliveryMessages={segment.messages} onRetry={onRetryMessage} />
                         )}
                       </MessageTextFlow>
                     ) : null;
-                    return (
+                    const album = (
                       <div
                         className={`media-album ${isChannelConversation ? "is-channel-album" : ""} ${!isChannelConversation && firstMessage.outgoing ? "is-outgoing" : "is-incoming"} ${albumSelected ? "is-selected" : ""} ${albumPartiallySelected ? "is-partially-selected" : ""}`}
                         data-media-album-id={segment.albumId}
                         key={`album:${segment.albumId}`}
                         role="group"
                         aria-label={translate("{{value0}} 项媒体相册", { value0: segment.messages.length })}
+                        aria-describedby={albumTimeId}
                         tabIndex={selectionMode ? 0 : undefined}
                         onClickCapture={toggleAlbumSelection}
                         onContextMenuCapture={(event) => {
@@ -2802,7 +2861,7 @@ export function Conversation({
                                     "--media-album-tile-weight": item.weight,
                                   } as CSSProperties}
                                 >
-                                  {renderBubble(item.message, true, Boolean(albumCaption) || hasAlbumReactionFooter)}
+                                  {renderBubble(item.message, true, sideTimesEnabled || Boolean(albumCaption) || hasAlbumReactionFooter)}
                                 </div>
                               ))}
                             </div>
@@ -2830,14 +2889,20 @@ export function Conversation({
                                 ))}
                               </div>
                             )}
-                            <MessageMetadata message={albumMetadataMessage} channelPost={isChannelConversation} showChannelMetadata={isChannelConversation}
+                            {!sideTimesEnabled && <MessageMetadata message={albumMetadataMessage} channelPost={isChannelConversation} showChannelMetadata={isChannelConversation}
                               deliveryMessages={segment.messages}
-                              channelAuthor={channelAuthorFor(albumMetadataMessage)} onRetry={onRetryMessage} />
+                              channelAuthor={channelAuthorFor(albumMetadataMessage)} onRetry={onRetryMessage} />}
                           </div>
                         )}
                         {isChannelConversation && albumDiscussionPost ? renderDiscussionAction(albumDiscussionPost) : null}
                       </div>
                     );
+                    return sideTimesEnabled ? (
+                      <div className={`message-album-row ${firstMessage.outgoing ? "is-outgoing" : "is-incoming"}`} key={`album:${segment.albumId}`}>
+                        {album}
+                        <MessageSideMetadata id={albumTimeId} message={albumMetadataMessage} album onRetry={onRetryMessage} open={heldTimeId === albumMetadataMessage.id} />
+                      </div>
+                    ) : album;
                   })}
                 </div>
               </div>

@@ -284,120 +284,47 @@ test("long quotes collapse under the pointer without intermediate viewport movem
   await expect(page.getByRole("button", { name: /^返回跳转前位置/ })).toHaveCount(0);
 });
 
-test("text message time releases reserved inline space when it wraps", async ({ page }) => {
+test("editing a text message only changes its external timestamp", async ({ page }) => {
   await page.goto("/");
-  const shortMessage = page.locator('[data-message-id="p-rich-entities"]');
-  await expect(shortMessage.locator('.message-rich-text[data-rich-text="entities"]')).toBeVisible();
-  const shortGeometry = await shortMessage.evaluate((element) => {
-    const text = element.querySelector<HTMLElement>(".message-rich-text");
-    const meta = element.querySelector<HTMLElement>(".message-meta");
-    const shell = element.querySelector<HTMLElement>(".message-bubble-shell");
-    const bubble = element.querySelector<HTMLElement>(".message-bubble");
-    const stack = element.closest<HTMLElement>(".message-group-stack");
-    if (!text || !meta || !shell || !bubble || !stack) return undefined;
-    const range = document.createRange();
-    range.selectNodeContents(text);
-    const lastLine = [...range.getClientRects()].at(-1);
-    const metaBounds = meta.getBoundingClientRect();
-    return {
-      lastLineTop: lastLine?.top,
-      lastLineBottom: lastLine?.bottom,
-      lastLineRight: lastLine?.right,
-      metaTop: metaBounds.top,
-      metaBottom: metaBounds.bottom,
-      metaLeft: metaBounds.left,
-      metaRight: metaBounds.right,
-      bubbleRight: bubble.getBoundingClientRect().right,
-      shellWidth: shell.getBoundingClientRect().width,
-      stackWidth: stack.getBoundingClientRect().width,
-    };
-  });
-  expect(shortGeometry).toBeTruthy();
-  expect(shortGeometry!.metaBottom - shortGeometry!.lastLineBottom!).toBeGreaterThanOrEqual(2);
-  expect(shortGeometry!.metaBottom - shortGeometry!.lastLineBottom!).toBeLessThanOrEqual(3);
-  expect(shortGeometry!.metaLeft).toBeGreaterThan(shortGeometry!.lastLineRight!);
-  expect(Math.abs(shortGeometry!.metaRight - (shortGeometry!.bubbleRight - 10))).toBeLessThanOrEqual(1);
-  expect(shortGeometry!.shellWidth).toBeLessThanOrEqual(Math.min(shortGeometry!.stackWidth * 0.74, 720) + 1);
-
-  await page.evaluate(async (storePath) => {
-    const { telegramStore } = await import(storePath);
-    const state = telegramStore.getState() as {
-      messages: Map<string, Array<Record<string, unknown>>>;
-    };
-    const messages = new Map(state.messages);
-    messages.set("chat-product", (messages.get("chat-product") ?? []).map((message) => (
-      message.id === "p-rich-entities"
-        ? {
-            ...message,
-            senderId: "self",
-            outgoing: true,
-            editedAt: "2026-08-01T09:49:00+08:00",
-            delivery: "read",
-            content: {
-              kind: "text",
-              text: "而且现在服务端已有自动重试的能力了，加一个异常匹配的事情",
-            },
-          }
-        : message
-    )));
+  const row = page.locator('[data-message-id="p-rich-entities"]');
+  await expect(row.locator(".message-rich-text")).toBeVisible();
+  await page.evaluate(async () => {
+    const { telegramStore } = await import("/src/store/telegramStore.ts" as string) as typeof import("../../src/store/telegramStore");
+    const messages = new Map(telegramStore.getState().messages);
+    messages.set("chat-product", messages.get("chat-product")!.map(message => message.id === "p-rich-entities"
+      ? { ...message, senderId: "self", outgoing: true, editedAt: undefined, delivery: "sent",
+          content: { kind: "text", text: "而且现在服务端已有自动重试的能力了，加一个异常匹配的事情" } }
+      : message));
     telegramStore.setState({ messages });
-  }, "/src/store/telegramStore.ts");
-
-  const longMessage = shortMessage;
-  // Changing sender/outgoing state can move the message into another group.
-  // Wait for that commit before resizing the group used by the wrap assertion.
-  await expect(longMessage.locator(".message-rich-text")).toHaveText("而且现在服务端已有自动重试的能力了，加一个异常匹配的事情");
-  await longMessage.evaluate((element) => {
-    const group = element.closest<HTMLElement>(".message-group");
-    if (group) group.style.width = "648px";
   });
-  await expect(longMessage.locator(".message-text-flow")).toHaveClass(/is-meta-wrapped/);
-  await expect(longMessage.locator(".message-bubble")).toHaveCSS("padding-bottom", "0px");
-  await expect(longMessage.locator(".message-meta")).toHaveCSS("float", "none");
-  const releasedGeometry = await longMessage.locator(".message-bubble-shell").evaluate((shell) => {
-    const text = shell.querySelector<HTMLElement>(".message-rich-text");
-    const meta = shell.querySelector<HTMLElement>(".message-meta");
-    const bubble = shell.querySelector<HTMLElement>(".message-bubble");
-    const flow = shell.querySelector<HTMLElement>(".message-text-flow");
-    if (!text || !meta || !bubble || !flow) return undefined;
+  await expect(row.locator(".message-rich-text")).toContainText("自动重试");
+  const geometry = () => row.evaluate(element => {
+    const bubble = element.querySelector(".message-bubble")!.getBoundingClientRect();
+    const meta = element.querySelector(".message-meta")!.getBoundingClientRect();
     const range = document.createRange();
-    range.selectNodeContents(text);
-    const lastLine = [...range.getClientRects()].filter((rect) => rect.width > 0).at(-1);
-    if (!lastLine) return undefined;
-    const flowBounds = flow.getBoundingClientRect();
-    const flowStyle = getComputedStyle(flow);
-    const metaBounds = meta.getBoundingClientRect();
-    return {
-      availableInlineSpace: flowBounds.right - Number.parseFloat(flowStyle.paddingRight) - lastLine.right,
-      textWidth: lastLine.width,
-      metaWidth: metaBounds.width,
-      metaRight: metaBounds.right,
-      bubbleWidth: bubble.getBoundingClientRect().width,
-      bubbleRight: bubble.getBoundingClientRect().right,
-      metaTop: metaBounds.top,
-      lastLineBottom: lastLine.bottom,
-      lineHeight: Number.parseFloat(getComputedStyle(text).lineHeight),
-    };
+    range.selectNodeContents(element.querySelector(".message-rich-text")!);
+    return { width: bubble.width, height: bubble.height, padding: bubble.width - range.getBoundingClientRect().width,
+      gap: bubble.left - meta.right };
   });
-  expect(releasedGeometry).toBeTruthy();
-  expect(Math.abs(releasedGeometry!.bubbleWidth - releasedGeometry!.textWidth - 20)).toBeLessThanOrEqual(1);
-  expect(releasedGeometry!.availableInlineSpace).toBeLessThan(releasedGeometry!.metaWidth + 8);
-  expect(Math.abs(releasedGeometry!.metaRight - (releasedGeometry!.bubbleRight - 10))).toBeLessThanOrEqual(1);
-  const wrappedGap = releasedGeometry!.metaTop - releasedGeometry!.lastLineBottom;
-  expect(wrappedGap).toBeGreaterThanOrEqual(1);
-  expect(wrappedGap).toBeLessThan(releasedGeometry!.lineHeight * 0.4);
-
-  await longMessage.evaluate((element) => {
-    const group = element.closest<HTMLElement>(".message-group");
-    if (group) group.style.width = "900px";
+  await row.evaluate(element => { element.closest<HTMLElement>(".message-group")!.style.width = "648px"; });
+  const before = await geometry();
+  expect(before.padding).toBeCloseTo(20, 0);
+  await page.evaluate(async () => {
+    const { telegramStore } = await import("/src/store/telegramStore.ts" as string) as typeof import("../../src/store/telegramStore");
+    const messages = new Map(telegramStore.getState().messages);
+    messages.set("chat-product", messages.get("chat-product")!.map(message => message.id === "p-rich-entities"
+      ? { ...message, editedAt: message.sentAt, delivery: "read" } : message));
+    telegramStore.setState({ messages });
   });
-  await expect(longMessage.locator(".message-text-flow")).not.toHaveClass(/is-meta-wrapped/);
-  await expect(longMessage.locator(".message-meta")).toHaveCSS("float", "right");
+  await expect(row.locator(".message-side")).toContainText("已编辑");
+  await expect(row.locator(".message-text-flow .message-meta")).toHaveCount(0);
+  expect(await geometry()).toEqual(before);
+  expect(before.gap).toBeGreaterThanOrEqual(8);
 });
 
 for (const { prefix, word, scale, widest } of [
   { prefix: "布局".repeat(13), word: "WebDAV", scale: 100, widest: "first line" },
-  { prefix: "布局".repeat(8), word: "ABCDEFGHIJKLMNOPQRSTUVWXYZ", scale: 125, widest: "last line with time" },
+  { prefix: "布局".repeat(7), word: "ABCDEFGHIJKLMNOPQRSTUVWXYZ", scale: 125, widest: "last line" },
 ]) test(`wrapped text bubbles fit the ${widest} without changing breaks at ${scale}%`, async ({ page }) => {
   await page.goto("/");
   const row = page.locator('[data-message-id="p-rich-entities"]');
@@ -431,12 +358,11 @@ for (const { prefix, word, scale, widest } of [
     const lineHeight = parseFloat(getComputedStyle(text.parentElement!).lineHeight);
     return {
       firstGap: (bubble.right - first.right) / zoom - 10,
-      lastGap: (meta.left - last.right) / zoom,
+      lastGap: (bubble.right - last.right) / zoom - 10,
       right: element.getBoundingClientRect().right - bubble.right,
       lines: element.querySelector(".message-text-flow")!.getBoundingClientRect().height / zoom / lineHeight,
       wordOffset: (last.top - first.top) / zoom / lineHeight,
-      timeRight: (bubble.right - meta.right) / zoom,
-      baseline: (meta.bottom - last.bottom) / zoom,
+      timeGap: (bubble.left - meta.right) / zoom,
     };
   }, { split: prefix.length, zoom: scale / 100 });
 
@@ -446,16 +372,14 @@ for (const { prefix, word, scale, widest } of [
     await expect.poll(async () => (await geometry()).lines).toBeCloseTo(lines, 1);
     if (lines === 2) await expect.poll(async () => {
       const result = await geometry();
-      return widest === "first line" ? result.firstGap : result.lastGap - 8;
+      return widest === "first line" ? result.firstGap : result.lastGap;
     }).toBeLessThanOrEqual(1);
     const result = await geometry();
     expect(result.firstGap).toBeGreaterThanOrEqual(-0.1);
-    expect(result.lastGap).toBeGreaterThanOrEqual(7.9);
+    expect(result.lastGap).toBeGreaterThanOrEqual(-0.1);
     expect(result.right).toBeCloseTo(0, 1);
     expect(result.wordOffset).toBeCloseTo(lines - 1, 1);
-    expect(result.timeRight).toBeCloseTo(10, 1);
-    expect(result.baseline).toBeGreaterThan(0);
-    expect(result.baseline).toBeLessThan(4);
+    expect(result.timeGap).toBeCloseTo(10, 1);
   }
 });
 
@@ -492,10 +416,9 @@ test("media cards preserve media width while giving captions a stable reading wi
         previewWidth: previewBounds.width,
         previewHeight: previewBounds.height,
         captionHeight: caption.getBoundingClientRect().height,
-        captionLastLineBottom: captionLastLine?.bottom,
+        shellLeft: shellBounds.left,
+        shellRight: shellBounds.right,
         captionLastLineRight: captionLastLine?.right,
-        metaTop: metaBounds.top,
-        metaBottom: metaBounds.bottom,
         metaLeft: metaBounds.left,
         metaRight: metaBounds.right,
         captionFlowHeight: element.querySelector<HTMLElement>(".photo-caption-flow")?.getBoundingClientRect().height,
@@ -522,9 +445,9 @@ test("media cards preserve media width while giving captions a stable reading wi
   expect(wide?.horizontalLetterbox).toBeLessThanOrEqual(1);
   expect(wide?.verticalLetterbox).toBeLessThanOrEqual(1);
   expect(wide?.objectFit).toBe("contain");
-  expect(wide?.captionLastLineBottom).toBeDefined();
+  expect(wide?.shellRight).toBeDefined();
   expect(wide?.captionLastLineRight).toBeDefined();
-  expect(Math.abs(wide!.metaBottom! - wide!.captionLastLineBottom!)).toBeLessThan(5);
+  expect(wide!.metaLeft).toBeGreaterThan(wide!.shellRight);
   expect(wide!.metaLeft!).toBeGreaterThan(wide!.captionLastLineRight!);
   expect(wide!.captionFlowHeight!).toBeLessThan(32);
 
@@ -560,8 +483,8 @@ test("media cards preserve media width while giving captions a stable reading wi
   expect(Math.abs(outgoingTall!.shellWidth - tall!.shellWidth)).toBeLessThanOrEqual(1);
   expect(Math.abs(outgoingTall!.previewHeight - tall!.previewHeight)).toBeLessThanOrEqual(1);
   const outgoingCaption = page.locator('[data-message-id="m-tall-caption-outgoing"] .photo-caption-flow');
-  await expect(outgoingCaption).toHaveClass(/is-meta-wrapped/);
-  await expect(outgoingCaption.locator(".message-meta")).toHaveCSS("float", "none");
+  await expect(outgoingCaption.locator(".message-meta")).toHaveCount(0);
+  expect(outgoingTall!.metaRight).toBeLessThan(outgoingTall!.shellLeft);
 
   await page.setViewportSize({ width: 360, height: 760 });
   const narrowTall = await geometryFor("m-tall-caption");
@@ -707,7 +630,8 @@ test("saved and direct messages align to the conversation edges", async ({ page 
   const savedMessage = page.locator('[data-message-id="s-2"]');
   await expect(savedMessage).toBeVisible();
   await expect(savedMessage).toHaveClass(/is-outgoing/);
-  await expect(savedMessage.locator(".message-delivery-status")).toHaveAttribute("data-delivery", "read");
+  await expect(savedMessage.locator(".message-delivery-status")).toHaveCount(0);
+  await expect(savedMessage.locator(".message-side time")).toHaveCount(1);
   const savedChat = page.locator('.chat-list[data-active=true] [data-chat-id="chat-saved"]');
   await expect(savedChat.locator(".avatar-icon")).toBeVisible();
   await expect(savedChat.locator(".avatar img, .chat-preview svg")).toHaveCount(0);

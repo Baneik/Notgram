@@ -46,6 +46,8 @@ export const formatChatTime = (isoDate: string) => {
   return dateFormatter("chatDay").format(date);
 };
 
+export const formatMessageMinute = (isoDate: string) => dateFormatter("chatTime").format(new Date(isoDate));
+
 export const formatMessageTime = (isoDate: string) => {
   const formatter = dateFormatter("messageTime");
   const cached = messageTimes.get(isoDate);

@@ -20,3 +20,59 @@ button.message-channel-author:hover, button.message-channel-author:focus-visible
 .message-retry { width: 17px; height: 17px; padding: 0; display: inline-grid; place-items: center; color: var(--color-status-danger); background: transparent; border: 0; border-radius: 50%; cursor: pointer; }
 .message-retry:disabled { cursor: default; }
 .media-album-item-delivery { position: absolute; z-index: 4; right: 5px; bottom: 5px; display: inline-flex; padding: 2px 5px; color: var(--color-on-media); background: var(--color-overlay); border-radius: 8px; }
+
+.message-time-toggle {
+  display: inline-flex; align-items: center; align-self: center; gap: 5px;
+  padding: 6px 9px; margin-right: 6px; font-size: 12px; line-height: 16px; white-space: nowrap;
+  color: var(--muted); background: transparent; border: 1px solid var(--line); border-radius: 8px; cursor: pointer;
+}
+.message-time-toggle:hover { color: var(--ink); background: var(--color-bg-control-hover); }
+.message-time-toggle[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); border-color: currentColor; }
+@media (max-width: 520px) {
+  .message-time-toggle { width: 34px; height: 34px; justify-content: center; margin: 0; }
+  .message-time-toggle span { display: none; }
+}
+
+.message-day time { font-variant-numeric: tabular-nums; }
+.message-day time:not(:only-child) { margin-inline-start: 8px; }
+[data-side-times] :is(.conversation-notice, .message-row.is-service .message-bubble) {
+  background: color-mix(in srgb, var(--ink) 7%, var(--chat-canvas));
+  color: color-mix(in srgb, var(--ink) 74%, var(--chat-canvas)); font-weight: 500; font-size: 12px;
+}
+.message-album-row { display: flex; min-width: 0; }
+.message-album-row > .media-album { min-width: 0; }
+
+/* Only the minimum space for one clock competes with the bubble. The rest
+ * uses the empty side of the row, even while the timestamp is hidden. */
+.message-side {
+  flex: 1 0 64px; min-width: 0; align-self: center; container: message-side / inline-size;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; padding-inline-start: 10px;
+  color: color-mix(in srgb, var(--ink) 70%, var(--chat-canvas)); user-select: none; pointer-events: none;
+}
+.is-outgoing > .message-side {
+  order: -1; justify-content: flex-end; padding-inline: 0 10px;
+}
+.message-side > :is(svg, .message-delivery-status) { flex: none; order: -1; }
+.is-outgoing > .message-side > :is(svg, .message-delivery-status) { order: 1; }
+.message-side .message-retry { pointer-events: auto; }
+.message-bubble-shell:has(.message-sender-row) + .message-side { margin-top: 18px; }
+.message-side > .message-meta {
+  margin: 0; gap: 6px; white-space: nowrap; line-height: 15px; color: inherit;
+  font-variant-numeric: tabular-nums; visibility: hidden; opacity: 0;
+  transition: opacity var(--motion-duration-fast) var(--motion-ease-standard);
+}
+.message-side .message-edited { display: inline-flex; align-items: center; gap: 6px; }
+.message-side .message-edited::before { content: ""; width: 3px; height: 3px; border-radius: 50%; background: currentColor; opacity: .7; }
+@container message-side (max-width: 120px) {
+  .message-side > .message-meta { flex-direction: column; gap: 0; align-items: flex-start; }
+  .is-outgoing > .message-side > .message-meta { align-items: flex-end; }
+  .message-side .message-edited::before { display: none; }
+}
+[data-side-times="all"] .message-side > .message-meta,
+.message-side[data-time-open] > .message-meta,
+:is(.message-bubble-shell, .media-album):is(:focus-visible, :has(:focus-visible)) + .message-side > .message-meta {
+  visibility: visible; opacity: 1;
+}
+@media (hover: hover) {
+  :is(.message-bubble-shell, .media-album):hover + .message-side > .message-meta { visibility: visible; opacity: 1; }
+}

@@ -70,9 +70,8 @@ const geometry = (message: Locator) => message.evaluate(element => {
     flowHeight: flowBounds.height,
     bubbleHeight: bubbleBounds.height,
     metaBottomGap: bubbleBounds.bottom - metaBounds.bottom,
-    metaGlyphDelta: metaBounds.bottom - glyph.bottom,
-    horizontalGap: metaBounds.left - glyph.right,
-    metaRightGap: bubbleBounds.right - metaBounds.right,
+    horizontalGap: element.classList.contains("is-outgoing")
+      ? bubbleBounds.left - metaBounds.right : metaBounds.left - bubbleBounds.right,
     metaTop: metaBounds.top,
     textBottom: glyph.bottom,
   };
@@ -93,14 +92,12 @@ for (const mode of ["markdown", "entities"] as const) {
         expect(Math.abs(actual.flowHeight - reference.flowHeight)).toBeLessThanOrEqual(1);
         expect(Math.abs(actual.bubbleHeight - reference.bubbleHeight)).toBeLessThanOrEqual(1);
         expect(Math.abs(actual.metaBottomGap - reference.metaBottomGap)).toBeLessThanOrEqual(1);
-        expect(actual.metaGlyphDelta).toBeGreaterThanOrEqual(2);
-        expect(actual.metaGlyphDelta).toBeLessThanOrEqual(3);
         expect(actual.horizontalGap).toBeGreaterThanOrEqual(7);
       }
     });
   }
 
-  test(`single emoji enlarges the glyph and keeps time inside the bubble (${mode})`, async ({ page }) => {
+  test(`single emoji enlarges the glyph and keeps time outside the bubble (${mode})`, async ({ page }) => {
     await page.goto("/");
     await expect(page.locator(".message-list")).toHaveAttribute("aria-busy", "false");
     await showMessages(page, ["😂", "👩🏽‍💻", "❤️", "🇨🇳", "1️⃣"], mode);
@@ -116,8 +113,6 @@ for (const mode of ["markdown", "entities"] as const) {
         expect(actual.flowHeight).toBeLessThanOrEqual(fontSize * 2.35 * 1.08 + 1);
         expect(actual.metaBottomGap).toBeGreaterThanOrEqual(4);
         expect(actual.horizontalGap).toBeGreaterThanOrEqual(7);
-        expect(actual.metaRightGap).toBeGreaterThanOrEqual(9);
-        expect(actual.metaRightGap).toBeLessThanOrEqual(11);
       }
     }
   });

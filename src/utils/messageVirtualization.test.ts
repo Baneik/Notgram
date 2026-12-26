@@ -18,6 +18,19 @@ const message = (id: string, overrides: Partial<Message> = {}): Message => ({
 });
 
 describe("message virtualization", () => {
+  it("marks real pauses across senders without marking continuation blocks or channel posts", () => {
+    const messages = [
+      message("1"), message("2"), message("3", { senderId: "bob" }),
+      message("4", { sentAt: "2026-08-03T09:05:00+08:00" }),
+      message("5", { sentAt: "2026-08-03T09:10:01+08:00" }),
+    ];
+    const blocks = virtualizeMessageGroups(messages, 1);
+    expect(blocks.map(block => block.startsAfterPause)).toEqual([false, false, false, true, true]);
+    expect(virtualizeMessageGroups(messages, 1, false).some(block => block.startsAfterPause)).toBe(false);
+    const prepended = virtualizeMessageGroups([message("0"), ...messages], 1, true, blocks);
+    expect(prepended.filter(block => block.startsAfterPause).map(block => block.id)).toEqual(["4", "5"]);
+  });
+
   it("inserts sponsored entries without changing message block identities", () => {
     const sponsored = {
       id: "sponsored-1",
@@ -61,11 +74,12 @@ describe("message virtualization", () => {
     expect(blocks[2]?.positions.get("11")).toBe("last");
   });
 
-  it("keeps an album atomic even when it exceeds the block target", () => {
+  it("keeps an album atomic across a long upload and the block limit", () => {
     const albumMessages = Array.from({ length: 5 }, (_, index) => message(
       String(index + 1),
       {
         mediaAlbumId: "album",
+        sentAt: index === 4 ? "2026-08-03T09:06:00+08:00" : "2026-08-03T09:00:00+08:00",
         content: {
           kind: "media",
           mediaType: "photo",
@@ -76,7 +90,7 @@ describe("message virtualization", () => {
     ));
     const blocks = virtualizeMessageGroups([
       ...albumMessages,
-      message("6"),
+      message("6", { sentAt: "2026-08-03T09:06:01+08:00" }),
     ], 4);
 
     expect(blocks).toHaveLength(2);

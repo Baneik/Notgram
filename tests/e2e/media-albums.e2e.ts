@@ -46,8 +46,8 @@ for (const forwarded of [false, true]) {
 
       await expect(footer.locator(".message-reactions > button")).toHaveCount(2);
       await expect(album.locator(".media-album-grid .message-reactions")).toHaveCount(0);
-      await expect(album.locator("time")).toHaveCount(1);
-      await expect(footer).toContainText("已编辑");
+      await expect(album.locator("time")).toHaveCount(0);
+      await expect(album.locator("..").locator(".message-side")).toContainText("已编辑");
       for (const { width, theme } of [{ width: 1100, theme: "notgram-light" }, { width: 390, theme: "notgram-dark" }] as const) {
         await page.setViewportSize({ width, height: 900 });
         await page.evaluate(async theme => {
@@ -59,8 +59,8 @@ for (const forwarded of [false, true]) {
           const bounds = element.getBoundingClientRect();
           const grid = element.querySelector(".media-album-grid")!.getBoundingClientRect();
           const footer = element.querySelector(".media-album-footer")!.getBoundingClientRect();
-          const meta = element.querySelector(".media-album-footer .message-meta")!.getBoundingClientRect();
-          return footer.bottom <= bounds.bottom + 1 && meta.bottom <= footer.bottom &&
+          const meta = element.parentElement!.querySelector(".message-side .message-meta")!.getBoundingClientRect();
+          return footer.bottom <= bounds.bottom + 1 && (meta.right <= bounds.left || meta.left >= bounds.right) &&
             [...element.querySelectorAll(".message-reactions > button")].every(button => {
             const chip = button.getBoundingClientRect();
             const overlapsMeta = chip.left < meta.right && chip.right > meta.left && chip.top < meta.bottom && chip.bottom > meta.top;
@@ -93,7 +93,7 @@ for (const forwarded of [false, true]) {
       telegramStore.setState({ messages });
     });
     await expect(footer).toHaveCount(0);
-    await expect(album.locator(".media-album-caption time")).toBeVisible();
+    await expect(album.locator("..").locator(".message-side time")).toHaveCount(1);
     await expect(album.locator(".media-album-grid time")).toHaveCount(0);
   });
 }
@@ -123,7 +123,7 @@ test("album captions follow the sole owner, placement, and live content updates"
       }, { ownerId, above });
       await expect(caption).toHaveAttribute("data-caption-message-id", ownerId);
       await expect(caption.locator(".message-rich-text")).toHaveText("相册描述\n第二行完整显示");
-      await expect(caption.locator("time")).toBeVisible();
+      await expect(album.locator("..").locator(".message-side time")).toHaveCount(1);
       await expect(album.locator(".media-album-grid time")).toHaveCount(0);
       await expect(caption.locator("strong")).toHaveText("相册描述");
       await expect(album.locator(".photo-caption")).toHaveCount(0);
@@ -187,8 +187,8 @@ test("sent album captions can be edited, removed, and owned by a later item", as
   const album = page.locator(".media-album.is-outgoing").last();
   const caption = album.locator(".media-album-caption");
   await expect(caption.locator(".message-rich-text")).toHaveText("整组说明");
-  await expect(caption.locator("time")).toBeVisible();
-  await expect(caption.locator(".message-delivery-status")).toBeVisible();
+  await expect(album.locator("..").locator(".message-side time")).toHaveCount(1);
+  await expect(caption.locator(".message-delivery-status")).toHaveCount(0);
   await caption.click({ button: "right" });
   await chooseMessageMenuItem(page, "编辑");
   await expect(composer).toHaveJSProperty("value", "整组说明");
@@ -204,7 +204,7 @@ test("sent album captions can be edited, removed, and owned by a later item", as
   await composer.press("Enter");
   await expect(caption).toHaveAttribute("data-caption-message-id", secondId!);
   await expect(caption.locator(".message-rich-text")).toHaveText("第二项承载的说明");
-  await expect(caption.locator("time")).toBeVisible();
+  await expect(album.locator("..").locator(".message-side time")).toHaveCount(1);
   await expect(album.locator(".media-album-grid time")).toHaveCount(0);
   await caption.focus();
   await caption.press("Shift+F10");
@@ -244,7 +244,7 @@ test("photo albums stay compact while keeping captions in the media viewer", asy
   await expect(squareRow).toHaveClass(/group-last/);
   await expect(album.locator(".media-album-grid")).toHaveCSS("gap", "2px");
   await expect(album.locator(".media-album-grid")).toHaveCSS("background-color", "rgb(200, 212, 215)");
-  const albumTime = squareRow.locator(".message-meta");
+  const albumTime = album.locator("..").locator(".message-side .message-meta");
   await expect(albumTime).toHaveCSS("opacity", "0");
   await page.locator(".message-list").evaluate((element) => {
     element.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -1 }));

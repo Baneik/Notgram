@@ -282,7 +282,8 @@ for (const width of [1366, 390]) {
       });
       const row = page.locator('[data-message-id="arrival-target"]');
       await expect(row.locator(".rich-blockquote")).toHaveAttribute("data-quote-state", "collapsed");
-      await expect(row.locator(".message-text-flow")).toHaveClass(/is-meta-wrapped/);
+      await expect(row.locator(".message-text-flow .message-meta")).toHaveCount(0);
+      await expect(row.locator(".message-side time")).toHaveCount(1);
       await expect.poll(() => list.evaluate(e => e.scrollHeight - e.clientHeight - e.scrollTop)).toBeLessThanOrEqual(1);
       await page.waitForTimeout(400);
       const result = await list.evaluate(element => ({
@@ -302,6 +303,8 @@ for (const width of [1366, 390]) {
     await list.hover();
     await page.mouse.wheel(0, -180);
     await expect(page.locator(".jump-to-latest")).toBeVisible();
+    // The button can respond to wheel intent before Chromium applies the scroll.
+    await expect.poll(() => list.evaluate(e => e.scrollHeight - e.clientHeight - e.scrollTop)).toBeCloseTo(180, 0);
     const anchor = await list.evaluate(element => {
       const row = [...element.querySelectorAll<HTMLElement>("[data-message-id]")]
         .find(row => row.getBoundingClientRect().top > element.getBoundingClientRect().top + 5)!;

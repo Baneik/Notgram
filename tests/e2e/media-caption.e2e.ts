@@ -5,7 +5,7 @@ async function captionGeometry(row: Locator) {
   return row.evaluate(element => {
     const bubble = element.querySelector<HTMLElement>(".message-bubble")!;
     const flow = element.querySelector<HTMLElement>(".photo-caption-flow")!;
-    const meta = flow.querySelector<HTMLElement>(".message-meta")!;
+    const meta = element.querySelector<HTMLElement>(".message-side .message-meta")!;
     const text = flow.querySelector<HTMLElement>(".message-rich-text")!;
     const range = document.createRange();
     range.selectNodeContents(text);
@@ -18,15 +18,17 @@ async function captionGeometry(row: Locator) {
     return {
       internalScroll,
       textBottomGap: bottom - textBottom,
-      metaBottomGap: bottom - meta.getBoundingClientRect().bottom,
+      metaGap: element.classList.contains("is-outgoing")
+        ? bubble.getBoundingClientRect().left - meta.getBoundingClientRect().right
+        : meta.getBoundingClientRect().left - bubble.getBoundingClientRect().right,
       height: flow.getBoundingClientRect().height,
     };
   });
 }
 
 async function expectContainedCaption(row: Locator) {
-  await expect(row.locator(".photo-caption-flow .message-meta")).toBeVisible();
-  await expect.poll(async () => (await captionGeometry(row)).metaBottomGap).toBeGreaterThanOrEqual(2);
+  await expect(row.locator(".photo-caption-flow .message-meta")).toHaveCount(0);
+  await expect.poll(async () => (await captionGeometry(row)).metaGap).toBeGreaterThanOrEqual(6);
   const geometry = await captionGeometry(row);
   expect(geometry.textBottomGap).toBeGreaterThanOrEqual(2);
   expect(geometry.internalScroll).toBe(0);
@@ -60,7 +62,7 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
     await pastePhoto(page);
     await composer.press("Enter");
     const photo = page.locator(".message-row.is-outgoing", { hasText: "图片说明应完整显示在气泡内" }).last();
-    await expect(photo.locator("img")).toHaveAttribute("data-image-state", "ready");
+    await expect(photo.locator("img[data-photo-preview]:not([data-image-retained])")).toHaveAttribute("data-image-state", "ready");
     await expect(photo).not.toHaveClass(/is-entering|is-preparing-entrance/);
     await expectContainedCaption(photo);
     const originalHeight = (await captionGeometry(photo)).height;
@@ -124,7 +126,8 @@ for (const viewportWidth of [1280, 390]) test(`media caption clipping preserves 
           const messages = state.messages.get("chat-product")!.map(message => ({ ...message, delivery }));
           telegramStore.setState({ messages: new Map(state.messages).set("chat-product", messages) });
         }, delivery);
-        await expect(row.locator(".message-delivery-status")).toHaveAttribute("data-delivery", delivery);
+        if (delivery === "failed") await expect(row.locator(".message-delivery-status")).toHaveAttribute("data-delivery", delivery);
+        else await expect(row.locator(".message-delivery-status")).toHaveCount(0);
         await expectContainedCaption(row);
       }
     }
