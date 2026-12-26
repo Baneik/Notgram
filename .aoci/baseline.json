@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-20T00:33:55Z",
-  "updated_at": "2026-12-26T22:33:45Z",
+  "updated_at": "2026-12-26T23:16:03Z",
   "files": {
     ".env.example": {
       "role": "index",
@@ -47,9 +47,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "784cc3ad146646c609c56b9aea2ef699d35ac35f47130e7b1b947a3b92b85efa",
-      "size": 218386,
-      "normalized_sha256": "784cc3ad146646c609c56b9aea2ef699d35ac35f47130e7b1b947a3b92b85efa"
+      "sha256": "8c4c1a62cee63c7f541d0bf5abba78fd0beb53b4c87599ed03aed57be25aea93",
+      "size": 219119,
+      "normalized_sha256": "8c4c1a62cee63c7f541d0bf5abba78fd0beb53b4c87599ed03aed57be25aea93"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -1145,9 +1145,9 @@
     },
     "src/components/Conversation.tsx": {
       "role": "index",
-      "sha256": "6ed6aaa8af335cfc70270ecc6319c43d79ce4f0329552d8a0a4597c08c300079",
-      "size": 148802,
-      "normalized_sha256": "6ed6aaa8af335cfc70270ecc6319c43d79ce4f0329552d8a0a4597c08c300079"
+      "sha256": "2dbaf2a3e7946947c51ccc68c3e82066c6d4d9b34178e25f46e33e2d045c34cd",
+      "size": 149230,
+      "normalized_sha256": "2dbaf2a3e7946947c51ccc68c3e82066c6d4d9b34178e25f46e33e2d045c34cd"
     },
     "src/components/ConversationComposer.tsx": {
       "role": "index",
@@ -1175,9 +1175,9 @@
     },
     "src/components/ConversationViewportBoundary.tsx": {
       "role": "index",
-      "sha256": "2b7cec4f2ae419717fbb993af574858e56212208feca98752a9f0d6b4b496a8b",
-      "size": 1026,
-      "normalized_sha256": "2b7cec4f2ae419717fbb993af574858e56212208feca98752a9f0d6b4b496a8b"
+      "sha256": "97ebcde39306961295669813c90ad6f8eea684caf1bf0083b45c62ec4f48e255",
+      "size": 1227,
+      "normalized_sha256": "97ebcde39306961295669813c90ad6f8eea684caf1bf0083b45c62ec4f48e255"
     },
     "src/components/DesktopNotificationWindow.tsx": {
       "role": "index",
@@ -1709,9 +1709,9 @@
     },
     "src/hooks/conversationScrollState.ts": {
       "role": "index",
-      "sha256": "8c4150e68c8b0d519216e5cb708b7e87bab13b337724a009d0f0e87b01f4c499",
-      "size": 14598,
-      "normalized_sha256": "8c4150e68c8b0d519216e5cb708b7e87bab13b337724a009d0f0e87b01f4c499"
+      "sha256": "8fd6887c0028657065c7bd71a2082e0d478a937da2c7cebc8635ce446d1f60ef",
+      "size": 14654,
+      "normalized_sha256": "8fd6887c0028657065c7bd71a2082e0d478a937da2c7cebc8635ce446d1f60ef"
     },
     "src/hooks/useAppShortcuts.ts": {
       "role": "index",
@@ -1805,9 +1805,9 @@
     },
     "src/hooks/useConversationScroll.ts": {
       "role": "index",
-      "sha256": "87548be5b1eb67ab9822f94fcd69b231d1934aba0117c6d0d0715ca2085e4f40",
-      "size": 159609,
-      "normalized_sha256": "87548be5b1eb67ab9822f94fcd69b231d1934aba0117c6d0d0715ca2085e4f40"
+      "sha256": "9cea682c5ec18a55775a03664189ab2df48d86ddc436d241cedce7875740980a",
+      "size": 163092,
+      "normalized_sha256": "9cea682c5ec18a55775a03664189ab2df48d86ddc436d241cedce7875740980a"
     },
     "src/hooks/useDiscussionRead.ts": {
       "role": "index",
@@ -1907,9 +1907,9 @@
     },
     "src/hooks/usePinnedMessages.ts": {
       "role": "index",
-      "sha256": "de38e48e1ae44694e3b5c2630ef219b8ff8f71396118802a3f4d29c04b9b63e0",
-      "size": 3557,
-      "normalized_sha256": "dd041d04104ddcd91d62e0ab08dae6bd75f2fec0a00893c571bf58b573a27323"
+      "sha256": "3e120d1491497eebd6c3d0ae96e257a3eaad6edab186630013f5eb94f0c70434",
+      "size": 3537,
+      "normalized_sha256": "3e120d1491497eebd6c3d0ae96e257a3eaad6edab186630013f5eb94f0c70434"
     },
     "src/hooks/useSearchNavigation.ts": {
       "role": "index",
@@ -4523,9 +4523,9 @@
     },
     "tests/e2e/conversation-restore.e2e.ts": {
       "role": "observe",
-      "sha256": "20af40131ce9c4f0954329054a94634d760720f4ce5ea0893a164fee620cae1b",
-      "size": 34469,
-      "normalized_sha256": "f8b5659bc59eeca3a3595136b40d4d464a179d7b0b7ea4e8eb50083e5a36b117"
+      "sha256": "06e2ca9b064f622282a9e0dfd7d8a73cbfbaa9c8312c03b600b15cd24e2fecd3",
+      "size": 41938,
+      "normalized_sha256": "06e2ca9b064f622282a9e0dfd7d8a73cbfbaa9c8312c03b600b15cd24e2fecd3"
     },
     "tests/e2e/conversation-stability.e2e.ts": {
       "role": "observe",
