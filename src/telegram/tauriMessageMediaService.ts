@@ -93,6 +93,7 @@ const inputTextQuoteObject = (replyQuote?: MessageReplyQuote): TdObject | null =
   return {
     "@type": "inputTextQuote",
     text: { "@type": "formattedText", text: replyQuote.text, entities },
+    rich_texts: [],
     position: replyQuote.position,
   };
 };

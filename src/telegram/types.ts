@@ -95,7 +95,10 @@ export type ChatAdminRightKey =
   | "canManageTags"
   | "isAnonymous";
 
-export type ChatAdminRights = Record<ChatAdminRightKey, boolean>;
+export type ChatAdminRights = Record<ChatAdminRightKey, boolean> & {
+  /** Preserve the server value on edits without exposing a new grant in the UI. */
+  canSendWelcomeMessages?: boolean;
+};
 
 export type ManagedMemberStatus = "owner" | "administrator" | "member" | "restricted" | "banned" | "left";
 

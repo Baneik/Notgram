@@ -6,7 +6,7 @@ import { TauriTelegramTransport } from "./tauriTransport";
 import type { TdObject } from "./tdlibMapper";
 import type { Message } from "./types";
 import { clearPerformanceRecords, getPerformanceRecords } from "../utils/performanceMonitor";
-import { DEFAULT_CHAT_ADMIN_RIGHTS, DEFAULT_CHAT_PERMISSIONS } from "./chatManagement";
+import { DEFAULT_CHAT_ADMIN_RIGHTS, DEFAULT_CHAT_PERMISSIONS, mapChatAdminRightsFromTd } from "./chatManagement";
 
 type TestableTransport = {
   requestBroker: TdRequestBroker;
@@ -1159,6 +1159,19 @@ describe("TauriTelegramTransport startup", () => {
     expect(requests[2]).toMatchObject({ chat_id: 72, user_id: 11, tag: "值班" });
     expect(requests[3].status).toMatchObject({ "@type": "chatMemberStatusRestricted", permissions: { can_send_videos: false } });
     expect(requests[5]).toMatchObject({ chat_id: 72, slow_mode_delay: 30 });
+  });
+
+  it("round-trips welcome rights without granting them by default", async () => {
+    const transport = new TauriTelegramTransport();
+    const requests: TdObject[] = [];
+    (transport as unknown as { request: (request: TdObject) => Promise<TdObject> }).request =
+      async request => { requests.push(request); return { "@type": "ok" }; };
+    for (const rights of [mapChatAdminRightsFromTd({ can_send_welcome_messages: true }), DEFAULT_CHAT_ADMIN_RIGHTS]) {
+      await transport.setChatMemberStatus({ chatId: "72", userId: "11",
+        status: { kind: "administrator", rights: { ...rights, canDeleteMessages: true } } });
+    }
+    expect(requests[0].status).toMatchObject({ rights: { can_delete_messages: true, can_send_welcome_messages: true } });
+    expect(requests[1].status).toMatchObject({ rights: { can_send_welcome_messages: false } });
   });
 
   it("updates and clears member tags independently from member status", async () => {
@@ -2926,6 +2939,7 @@ describe("TauriTelegramTransport message operations", () => {
         message_id: 12,
         quote: {
           "@type": "inputTextQuote",
+          rich_texts: [],
           text: { "@type": "formattedText", text: "selected text", entities: [] },
           position: 4,
         },
@@ -2990,6 +3004,7 @@ describe("TauriTelegramTransport message operations", () => {
 
     expect((requests[0].reply_to as TdObject).quote).toEqual({
       "@type": "inputTextQuote",
+      rich_texts: [],
       text: {
         "@type": "formattedText",
         text: "selected text",
@@ -3039,6 +3054,7 @@ describe("TauriTelegramTransport message operations", () => {
 
     expect((requests[0].reply_to as TdObject).quote).toEqual({
       "@type": "inputTextQuote",
+      rich_texts: [],
       text: {
         "@type": "formattedText",
         text: "😀 2026",
@@ -3191,6 +3207,7 @@ describe("TauriTelegramTransport message operations", () => {
             message_id: 12,
             quote: {
               "@type": "inputTextQuote",
+              rich_texts: [],
               text: { "@type": "formattedText", text: "draft quote", entities: [] },
               position: 7,
             },
@@ -3558,6 +3575,7 @@ describe("TauriTelegramTransport message operations", () => {
       message_id: 12,
       quote: {
         "@type": "inputTextQuote",
+        rich_texts: [],
         text: { "@type": "formattedText", text: "被引用的内容", entities: [] },
         position: 3,
       },

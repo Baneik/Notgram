@@ -82,6 +82,9 @@ describe("tauri forum topic service", () => {
     });
     expect(harness.context.request).toHaveBeenCalledWith(expect.objectContaining({
       "@type": "getForumTopics",
+      icon_custom_emoji_id: "0",
+      exclude_open: false,
+      exclude_closed: false,
       limit: 100,
     }));
   });

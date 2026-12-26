@@ -211,7 +211,7 @@ const chatPermissionsObject = (value: ChatPermissions): TdObject => Object.fromE
 
 const chatAdminRightsObject = (value: ChatAdminRights): TdObject => Object.fromEntries([
   ["@type", "chatAdministratorRights"],
-  ...CHAT_ADMIN_FIELDS.map(([key, field]) => [field, value[key]]),
+  ...CHAT_ADMIN_FIELDS.map(([key, field]) => [field, value[key] === true]),
 ]);
 
 const unixDate = (value: unknown) => {
@@ -1106,7 +1106,10 @@ export class TauriTelegramTransport implements TelegramTransport {
     if (username !== undefined) await this.request({ "@type": "setSupergroupUsername", supergroup_id: numericId(supergroupId), username });
     if (input.protectedContent !== undefined) await this.request({ "@type": "toggleChatHasProtectedContent", chat_id: numericId(chatId), has_protected_content: input.protectedContent });
     if (input.historyAvailable !== undefined) await this.request({ "@type": "toggleSupergroupIsAllHistoryAvailable", supergroup_id: numericId(supergroupId), is_all_history_available: input.historyAvailable });
-    if (input.isForum !== undefined) await this.request({ "@type": "toggleSupergroupIsForum", supergroup_id: numericId(supergroupId), is_forum: input.isForum, has_forum_tabs: true });
+    if (input.isForum !== undefined) await this.request({
+      "@type": "toggleSupergroupIsForum", supergroup_id: numericId(supergroupId),
+      is_forum: input.isForum, has_forum_tabs: true, has_forum_sidebar: false,
+    });
     if (input.signMessages !== undefined || input.showMessageSender !== undefined) await this.request({ "@type": "toggleSupergroupSignMessages", supergroup_id: numericId(supergroupId), sign_messages: input.signMessages ?? (current.settings?.signMessages === true), show_message_sender: input.showMessageSender ?? (current.settings?.showMessageSender === true) });
     if (input.joinByRequest !== undefined) await this.request({ "@type": "toggleSupergroupJoinByRequest", supergroup_id: numericId(supergroupId), join_by_request: input.joinByRequest, guard_bot_user_id: 0, apply_to_invite_links: false });
     if (input.hiddenMembers !== undefined) await this.request({ "@type": "toggleSupergroupHasHiddenMembers", supergroup_id: numericId(supergroupId), has_hidden_members: input.hiddenMembers });

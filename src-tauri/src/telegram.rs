@@ -1384,6 +1384,7 @@ pub async fn telegram_send_pasted_files(
                     }
                     Ok(json!({
                         "@type": "inputTextQuote",
+                        "rich_texts": [],
                         "text": {
                             "@type": "formattedText",
                             "text": quote.text,

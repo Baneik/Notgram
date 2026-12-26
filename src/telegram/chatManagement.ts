@@ -141,6 +141,7 @@ export const CHAT_ADMIN_FIELDS = [
   ["canDeleteStories", "can_delete_stories"],
   ["canManageDirectMessages", "can_manage_direct_messages"],
   ["canManageTags", "can_manage_tags"],
+  ["canSendWelcomeMessages", "can_send_welcome_messages"],
   ["isAnonymous", "is_anonymous"],
 ] as const;
 

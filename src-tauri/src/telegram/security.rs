@@ -403,7 +403,7 @@ pub(super) fn validate_webview_tdlib_request(request: &Value) -> Result<(), Stri
         | "toggleSupergroupHasAggressiveAntiSpamEnabled" => {
             validate_nonzero_identifier(request, "supergroup_id")?;
             let fields: &[&str] = match request_type {
-                "toggleSupergroupIsForum" => &["is_forum", "has_forum_tabs"],
+                "toggleSupergroupIsForum" => &["is_forum", "has_forum_tabs", "has_forum_sidebar"],
                 "toggleSupergroupSignMessages" => &["sign_messages", "show_message_sender"],
                 "toggleSupergroupJoinByRequest" => &["join_by_request", "apply_to_invite_links"],
                 "toggleSupergroupHasHiddenMembers" => &["has_hidden_members"],
@@ -414,6 +414,9 @@ pub(super) fn validate_webview_tdlib_request(request: &Value) -> Result<(), Stri
                 .any(|field| request.get(*field).and_then(Value::as_bool).is_none())
             {
                 return Err("Supergroup setting is missing".to_string());
+            }
+            if request_type == "toggleSupergroupIsForum" && request["has_forum_sidebar"] != false {
+                return Err("Forum sidebar mode is unsupported".to_string());
             }
             if request_type == "toggleSupergroupJoinByRequest"
                 && request.get("guard_bot_user_id").and_then(Value::as_i64) != Some(0)
@@ -563,18 +566,25 @@ pub(super) fn validate_webview_tdlib_request(request: &Value) -> Result<(), Stri
         "getForumTopics" => {
             validate_nonzero_identifier(request, "chat_id")?;
             validate_profile_text(request, "query", 128, true, false)?;
+            // Unread reconciliation requires an unfiltered list, including closed topics.
+            if request["icon_custom_emoji_id"] != "0"
+                || request["exclude_open"] != false
+                || request["exclude_closed"] != false
+            {
+                return Err("Unsupported forum topic filter".to_string());
+            }
             if request
                 .get("offset_date")
                 .and_then(Value::as_i64)
-                .is_none_or(|date| date < 0)
+                .is_none_or(|date| !(0..=i32::MAX as i64).contains(&date))
                 || request
                     .get("offset_message_id")
                     .and_then(Value::as_i64)
-                    .is_none_or(|id| id < 0)
+                    .is_none_or(|id| !(0..=9_007_199_254_740_991).contains(&id))
                 || request
                     .get("offset_forum_topic_id")
                     .and_then(Value::as_i64)
-                    .is_none_or(|id| id < 0)
+                    .is_none_or(|id| !(0..=i32::MAX as i64).contains(&id))
                 || request
                     .get("limit")
                     .and_then(Value::as_i64)
@@ -1458,7 +1468,9 @@ fn validate_chat_member_status(request: &Value) -> Result<(), String> {
                 .get("can_be_edited")
                 .and_then(Value::as_bool)
                 .is_none()
-                || status.get("rights").and_then(Value::as_object).is_none()
+                || status["rights"]["can_send_welcome_messages"]
+                    .as_bool()
+                    .is_none()
             {
                 return Err("Administrator rights are missing".to_string());
             }
@@ -2051,6 +2063,37 @@ mod tests {
     }
 
     const EXTRA: &str = "00000000-0000-4000-8000-000000000000";
+
+    #[test]
+    fn forum_requests_preserve_full_lists_and_tab_navigation() {
+        let list = json!({
+            "@type": "getForumTopics", "@extra": EXTRA, "chat_id": -72, "query": "",
+            "icon_custom_emoji_id": "0", "exclude_open": false, "exclude_closed": false,
+            "offset_date": 0, "offset_message_id": 0, "offset_forum_topic_id": 0, "limit": 100
+        });
+        assert!(validate_webview_tdlib_request(&list).is_ok());
+        for (key, value) in [
+            ("icon_custom_emoji_id", json!("12")),
+            ("exclude_open", json!(true)),
+            ("exclude_closed", json!(null)),
+            ("offset_date", json!(i32::MAX as i64 + 1)),
+            ("offset_forum_topic_id", json!(i32::MAX as i64 + 1)),
+            ("offset_message_id", json!(1_i64 << 53)),
+        ] {
+            let mut invalid = list.clone();
+            invalid[key] = value;
+            assert!(validate_webview_tdlib_request(&invalid).is_err());
+        }
+        let mut toggle = json!({
+            "@type": "toggleSupergroupIsForum", "@extra": EXTRA, "supergroup_id": 72,
+            "is_forum": true, "has_forum_tabs": true, "has_forum_sidebar": false
+        });
+        assert!(validate_webview_tdlib_request(&toggle).is_ok());
+        toggle["has_forum_sidebar"] = json!(true);
+        assert!(validate_webview_tdlib_request(&toggle).is_err());
+        toggle.as_object_mut().unwrap().remove("has_forum_sidebar");
+        assert!(validate_webview_tdlib_request(&toggle).is_err());
+    }
 
     #[test]
     fn chat_view_subscriptions_require_a_valid_chat_identifier() {

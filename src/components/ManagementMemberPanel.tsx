@@ -83,7 +83,7 @@ export function ManagementMemberPanel({ chat, capabilities: c, currentUserId, co
   const startEdit = (member: ManagedChatMember) => {
     setEditing(member); setStatus(member.status === "owner" || member.status === "left" ? "member" : member.status);
     const base = c.status === "owner" ? DEFAULT_CHAT_ADMIN_RIGHTS : c.adminRights ?? DEFAULT_CHAT_ADMIN_RIGHTS;
-    setRights(member.adminRights ?? { ...base, canPromoteMembers: false, isAnonymous: false });
+    setRights(member.adminRights ?? { ...base, canPromoteMembers: false, canSendWelcomeMessages: false, isAnonymous: false });
     setPermissions(member.permissions ?? { ...DEFAULT_CHAT_PERMISSIONS, canSendBasicMessages: false });
     setDuration(member.untilDate && member.untilDate > Math.floor(Date.now() / 1000) ? -1 : 0); setTag(member.customTitle ?? ""); setDirty(false); setStatusDirty(false); setMessage("");
   };
