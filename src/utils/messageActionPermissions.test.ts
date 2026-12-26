@@ -26,6 +26,9 @@ it("keeps retained actions local and rejects unresolved, denied or removing live
   expect(canForwardMessage(live)).toBe(false);
   expect(canForwardMessage({ ...live, permissions: { ...permissions, canForward: false } })).toBe(false);
   expect(canForwardMessage({ ...live, permissions, isRemoving: true })).toBe(false);
+  expect(messageActionPermissions({ ...live, permissions, isEphemeral: true })).toMatchObject({
+    canForward: false, canReply: false, canEdit: false, canPin: false, canSave: false,
+  });
   const retained = { ...live, isLocallyDeleted: true };
   expect(canForwardMessage(retained)).toBe(true);
   expect(messageActionPermissions(retained)).toMatchObject({

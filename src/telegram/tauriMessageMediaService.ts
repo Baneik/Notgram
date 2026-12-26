@@ -368,7 +368,8 @@ export class TauriMessageMediaService {
       if (!this.context.emitMessages([requested], false).length) return undefined;
       raw = this.context.rawMessages.get(chatId)?.get(messageId) ?? requested;
     }
-    if (!this.context.mapMessage(raw)) return undefined;
+    const message = this.context.mapMessage(raw);
+    if (!message || message.isEphemeral) return undefined;
     return serializeTdObject(raw);
   }
 

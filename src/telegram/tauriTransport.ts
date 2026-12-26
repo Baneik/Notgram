@@ -8,6 +8,7 @@ import { mapChatInvitePreview, mapChatJoinResult } from "./chatJoin";
 import { telegramInviteLink } from "./telegramLinks";
 import type { JoinChatInput, JoinChatResult } from "./types";
 import { isInDeletedHistory } from "./deletedHistory";
+import { ephemeralPermissions } from "./messageLifecycle";
 import { translate } from "../i18n";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -20,6 +21,7 @@ import {
   mapTdChat,
   mapTdChatDraft,
   mapTdChatFolders,
+  isTdEphemeral,
   mapTdMessage,
   mapTdSponsoredMessages,
   messageSenderId,
@@ -2258,6 +2260,9 @@ export class TauriTelegramTransport implements TelegramTransport {
     this.assertSessionGeneration(generation);
     const chatPinPermission = await this.chatPinPermission(chatId, generation);
     this.assertSessionGeneration(generation);
+    const raw = this.rawMessages.get(chatId)?.get(messageId);
+    const ephemeral = raw && isTdEphemeral(raw) && this.mapMessage(raw);
+    if (ephemeral) return ephemeralPermissions(ephemeral, properties);
     return chatPinPermission === false
       ? { ...properties, canPin: false }
       : properties;
@@ -3034,6 +3039,10 @@ export class TauriTelegramTransport implements TelegramTransport {
   private preserveNewerMessageContent(raw: TdObject) {
     const existing = this.rawMessages.get(tdId(raw.chat_id))?.get(tdId(raw.id));
     if (!existing) return raw;
+    // Ephemeral updates (including removal) do not advance the regular edit date.
+    if (existing._notgramEphemeralUpdated && !raw._notgramEphemeralUpdated) {
+      raw = { ...raw, ephemeral_content: existing.ephemeral_content, _notgramEphemeralUpdated: true };
+    }
     if ((tdNumber(existing.edit_date) ?? 0) > (tdNumber(raw.edit_date) ?? 0)) {
       raw = { ...raw, content: existing.content, edit_date: existing.edit_date, reply_markup: existing.reply_markup };
     }
@@ -3263,6 +3272,13 @@ export class TauriTelegramTransport implements TelegramTransport {
   private mapChat(raw: TdObject) {
     raw = this.fileStates.resolve(raw);
     if (this.consumedChatSnapshots.has(raw)) raw = this.rawChats.get(tdId(raw.id)) ?? raw;
+    const last = asTdObject(raw.last_message);
+    if (last) {
+      const patch = this.pendingMessagePatches.get(`${tdId(raw.id)}:${tdId(last.id)}`);
+      const latest = this.rawMessages.get(tdId(raw.id))?.get(tdId(last.id));
+      const source = patch?._notgramEphemeralUpdated ? patch : latest;
+      if (source?._notgramEphemeralUpdated) raw = { ...raw, last_message: { ...last, ...source } };
+    }
     const rawId = tdId(raw.id);
     const canonicalId = rawId ? this.canonicalChatId(rawId) : rawId;
     const mappedRaw = rawId && canonicalId && rawId !== canonicalId
@@ -4045,8 +4061,12 @@ export class TauriTelegramTransport implements TelegramTransport {
     const messageId = tdId(messageIdValue);
     if (this.invalidatedMessageIds.has(`${chatId}:${messageId}`)) return;
     const raw = this.rawMessages.get(chatId)?.get(messageId);
+    const last = asTdObject(this.rawChats.get(chatId)?.last_message);
+    const refreshPreview = last && tdId(last.id) === messageId && (patch._notgramEphemeralUpdated ||
+      (last._notgramEphemeralUpdated && "content" in patch));
     if (raw) {
       this.emitMessage({ ...raw, ...patch });
+      if (refreshPreview) this.patchChat(chatId, { last_message: { ...raw, ...patch } });
       return;
     }
     if (!chatId || !messageId) return;
@@ -4055,6 +4075,7 @@ export class TauriTelegramTransport implements TelegramTransport {
       ...(this.pendingMessagePatches.get(key) ?? {}),
       ...patch,
     });
+    if (refreshPreview) this.patchChat(chatId, { last_message: { ...last, ...patch } });
     if (this.pendingMessagePatches.size > 2_048) {
       this.pendingMessagePatches.delete(this.pendingMessagePatches.keys().next().value!);
     }

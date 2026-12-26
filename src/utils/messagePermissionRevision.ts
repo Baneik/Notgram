@@ -13,7 +13,7 @@ export const messagePermissionRevision = (message: Message) => {
     message.id, message.chatId, message.topicId, message.messageThreadId,
     message.senderId, message.outgoing, message.sentAt, message.editedAt,
     message.delivery === "read" ? "sent" : message.delivery, message.isPending,
-    message.canSave, message.selfDestruct, message.expiresAt, message.isPinned,
+    message.canSave, message.isEphemeral, message.selfDestruct, message.expiresAt, message.isPinned,
     message.isLocallyDeleted, message.isRemoving, content.kind, body,
   ]);
 };

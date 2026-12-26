@@ -1,4 +1,5 @@
 import type { Message, MessagePermissions } from "../telegram/types";
+import { ephemeralPermissions } from "../telegram/messageLifecycle";
 import { messagePermissionRevision } from "./messagePermissionRevision";
 
 const MAX_MESSAGE_PERMISSION_SNAPSHOTS = 3;
@@ -12,7 +13,7 @@ export const messageActionPermissions = (message: Message): MessagePermissions |
     canDeleteForAllUsers: false,
     canForward: true,
     canSave: message.permissions?.canSave,
-  } : message.permissions;
+  } : message.isEphemeral && message.permissions ? ephemeralPermissions(message, message.permissions) : message.permissions;
 
 export const canForwardMessage = (message: Message) =>
   !message.isRemoving && messageActionPermissions(message)?.canForward === true;

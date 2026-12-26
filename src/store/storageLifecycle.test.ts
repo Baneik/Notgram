@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { mockSnapshot } from "../telegram/mockData";
-import { mapTdMessage } from "../telegram/tdlibMapper";
+import { mapTdChat, mapTdMessage } from "../telegram/tdlibMapper";
+import { messagePermissionRevision } from "../utils/messagePermissionRevision";
 import { messageCanBeCached, messageCanBeSaved } from "../telegram/messageLifecycle";
 import { migrateCachedSnapshot } from "./telegramStore.cache";
 import { TdRequestBroker } from "../telegram/tdRequestBroker";
@@ -8,6 +9,30 @@ import { TdRequestBroker } from "../telegram/tdRequestBroker";
 const snapshot = () => ({ ...structuredClone(mockSnapshot), version: 4, savedAt: new Date().toISOString() });
 
 describe("durable storage lifecycle", () => {
+  it("shows private replacements without retaining their content, previews or deleted copies", () => {
+    const original = { id: 20, chat_id: 10, date: 1788560000, can_be_saved: true,
+      content: { "@type": "messageText", text: { text: "public" } },
+      reply_markup: { "@type": "replyMarkupInlineKeyboard", rows: [[{ text: "original",
+        type: { "@type": "inlineKeyboardButtonTypeCopyText", text: "public" } }]] } };
+    const raw = { ...original, ephemeral_content: { "@type": "ephemeralMessageContent", can_be_saved: true,
+      content: { "@type": "messageText", text: { text: "private overlay" } } } };
+    const message = mapTdMessage(raw)!;
+    const chat = mapTdChat({ id: 10, title: "chat", type: { "@type": "chatTypePrivate", user_id: 7 }, last_message: raw })!;
+    expect(message).toMatchObject({ isEphemeral: true, content: { text: "private overlay" } });
+    expect(message.replyMarkup).toBeUndefined();
+    expect(chat).toMatchObject({ preview: "private overlay", previewCacheable: false });
+    expect(messageCanBeCached(message)).toBe(false);
+    expect(messageCanBeSaved(message)).toBe(true);
+    expect(messageCanBeSaved(mapTdMessage({ ...raw, can_be_saved: false })!)).toBe(false);
+    expect(messagePermissionRevision(message)).not.toEqual(messagePermissionRevision({ ...message, isEphemeral: undefined }));
+    const migrated = migrateCachedSnapshot({ ...snapshot(), chats: [chat], messages: [message],
+      locallyDeletedMessages: [{ ...message, isLocallyDeleted: true, locallyDeletedAt: message.sentAt }] }).snapshot;
+    expect(migrated?.messages).toEqual([]);
+    expect(migrated?.locallyDeletedMessages).toEqual([]);
+    expect(migrated?.chats[0].preview).toBe("");
+    expect(messageCanBeCached(mapTdMessage({ ...original, receiver_id: { "@type": "messageSenderUser", user_id: 7 } })!)).toBe(false);
+  });
+
   it("retains local unsent data while discarding legacy message copies with unknown expiry", () => {
     const drafts = [{ chatId: "chat-product", text: "only local", updatedAt: new Date().toISOString() }];
     const outbox = [{ id: "pending", chatId: "chat-product", text: "not sent", createdAt: new Date().toISOString(), status: "queued" }];

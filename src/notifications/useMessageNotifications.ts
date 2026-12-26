@@ -97,7 +97,7 @@ export function useMessageNotifications() {
       })) return;
       const includeSender = chat?.kind === "group" || chat?.isForum === true;
       const presentation = notificationPresentation({
-        showPreview: preferences.notificationPreview,
+        showPreview: preferences.notificationPreview && !message.isEphemeral,
         chatTitle: chat?.title,
         topicTitle: topic?.name,
         senderName: includeSender && chat

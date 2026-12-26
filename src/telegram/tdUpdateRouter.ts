@@ -153,6 +153,12 @@ export const routeTdUpdate = (update: TdObject, handlers: TdUpdateHandlers) => {
     case "updateMessageContent":
       handlers.updateMessageContent(update);
       return;
+    case "updateMessageEphemeralContent":
+      handlers.patchMessage(update.chat_id, update.message_id, {
+        ephemeral_content: update.ephemeral_content ?? null,
+        _notgramEphemeralUpdated: true,
+      });
+      return;
     case "updatePendingMessage":
       handlers.updatePendingMessage(update);
       return;

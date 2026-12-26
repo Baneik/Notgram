@@ -1030,6 +1030,8 @@ export interface MessageSendFailure {
 export interface Message {
   /** Transient TDLib correlation for the local send presentation. */
   sendingId?: number;
+  /** A private message or a per-user replacement of the original content. */
+  isEphemeral?: boolean;
   canSave?: boolean;
   selfDestruct?: boolean;
   expiresAt?: string;

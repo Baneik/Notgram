@@ -3660,6 +3660,46 @@ describe("TauriTelegramTransport message operations", () => {
     }]);
   });
 
+  it("keeps private content across edits and late pages, then restores the latest original on removal", async () => {
+    const transport = new TauriTelegramTransport();
+    const internal = transport as unknown as TestableTransport;
+    const messages: Message[] = [];
+    const previews: string[] = [];
+    internal.listener = event => {
+      if (event.type === "message.upsert") messages.push(event.message);
+      if (event.type === "chat.upsert") previews.push(event.chat.preview);
+    };
+    internal.request = async () => ({ "@type": "messageProperties", can_be_replied: true,
+      can_be_forwarded: true, can_be_edited: true, can_be_saved: true, can_be_pinned: true });
+    internal.finishInitialChatSync();
+    internal.upsertChat(rawChat(7, 1700000000));
+    const update = { "@type": "updateMessageEphemeralContent", chat_id: 7, message_id: 7,
+      ephemeral_content: { "@type": "ephemeralMessageContent", can_be_saved: false, content: rawMessage(50).content,
+        reply_markup: { "@type": "replyMarkupInlineKeyboard", rows: [[{ text: "private",
+          type: { "@type": "inlineKeyboardButtonTypeCopyText", text: "here" } }]] } } };
+    internal.handleUpdate(update);
+    expect(previews.at(-1)).toBe("message 50");
+    internal.emitMessage(rawMessage(7));
+    expect(messages.at(-1)).toMatchObject({ isEphemeral: true, canSave: false, content: { text: "message 50" },
+      replyMarkup: { rows: [[{ text: "private" }]] } });
+    await expect(transport.getRawMessage("7", "7")).resolves.toBeUndefined();
+    await expect(transport.getMessageProperties("7", "7")).resolves.toMatchObject({
+      canReply: false, canEdit: false, canForward: false, canPin: false, canSave: false,
+    });
+    internal.emitMessage(rawMessage(7));
+    expect(messages.at(-1)?.content).toMatchObject({ text: "message 50" });
+    internal.handleUpdate({ "@type": "updateMessageContent", chat_id: 7, message_id: 7, new_content: rawMessage(8).content });
+    expect(messages.at(-1)?.content).toMatchObject({ text: "message 50" });
+    internal.handleUpdate({ ...update, ephemeral_content: null });
+    expect(messages.at(-1)?.content).toMatchObject({ text: "message 8" });
+    expect(previews.at(-1)).toBe("message 8");
+    expect(messages.at(-1)?.replyMarkup).toBeUndefined();
+    expect(messages.at(-1)?.isEphemeral).toBeUndefined();
+    internal.emitMessage({ ...rawMessage(7), ephemeral_content: update.ephemeral_content });
+    expect(messages.at(-1)?.isEphemeral).toBeUndefined();
+    await expect(transport.getMessageProperties("7", "7")).resolves.toMatchObject({ canReply: true, canForward: true });
+  });
+
   it("merges separate edit and interaction updates into the known message", () => {
     const transport = new TauriTelegramTransport();
     const internal = transport as unknown as TestableTransport;

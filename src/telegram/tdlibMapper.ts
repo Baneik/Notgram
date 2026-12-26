@@ -34,6 +34,7 @@ import { deriveChatManagementCapabilitiesFromTd } from "./chatManagement";
 import { parseTdlibRemoteFileDataCenter } from "./fileDataCenter";
 import { sanitizeIdentityText } from "./identityText";
 import { savedMessagesAvatar } from "./savedMessages";
+import { messageCanBeCached } from "./messageLifecycle";
 import { asTdObject, asTdObjects, tdId, tdNumber, type TdObject } from "./tdlibValues";
 import { mapTdServiceEvent } from "./tdlibServiceMessages";
 import { presentServiceEvent, servicePartsText } from "./serviceMessages";
@@ -1274,7 +1275,9 @@ export const mapTdMessageContent = (value: unknown, includePendingUpload = false
 };
 
 export const messagePreview = (value: unknown) => {
-  const content = mapTdMessageContent(asTdObject(value)?.content ?? value);
+  const raw = asTdObject(value);
+  const overlay = asTdObject(raw?.ephemeral_content);
+  const content = mapTdMessageContent(overlay ? overlay.content : raw?.content ?? value);
   return messagePreviewText(content);
 };
 
@@ -1534,6 +1537,9 @@ const mapTdUnreadReactions = (value: unknown) => asTdObjects(value).flatMap((ent
   return [{ type, ...(senderId ? { senderId } : {}) }];
 });
 
+export const isTdEphemeral = (raw: TdObject) =>
+  Boolean(asTdObject(raw.ephemeral_content) || asTdObject(raw.receiver_id) || (tdNumber(raw.ephemeral_message_id) ?? 0) !== 0);
+
 export const mapTdMessage = (raw: TdObject, options: { isChannel?: boolean } = {}): Message | undefined => {
   const id = tdId(raw.id);
   const chatId = tdId(raw.chat_id);
@@ -1558,7 +1564,10 @@ export const mapTdMessage = (raw: TdObject, options: { isChannel?: boolean } = {
   const needDropReply = failed && sendingState.need_drop_reply === true;
   const needAnotherSender = failed && sendingState.need_another_sender === true;
   const unreadReactions = mapTdUnreadReactions(raw.unread_reactions);
-  let content = mapTdMessageContent(raw.content, raw.is_outgoing === true);
+  // The replacement owns both content and markup. An absent keyboard must hide the original.
+  const overlay = asTdObject(raw.ephemeral_content);
+  const visible = overlay ?? raw;
+  let content = mapTdMessageContent(visible.content, raw.is_outgoing === true);
   if (content.kind === "service" && content.event) {
     const event = { ...content.event,
       actorId: content.event.actorId ?? (senderId !== "unknown" ? senderId : undefined),
@@ -1572,7 +1581,9 @@ export const mapTdMessage = (raw: TdObject, options: { isChannel?: boolean } = {
     chatId,
     topicId: topicId || undefined,
     ...(messageThreadId ? { messageThreadId } : {}),
-    ...(typeof raw.can_be_saved === "boolean" ? { canSave: raw.can_be_saved } : {}),
+    ...(isTdEphemeral(raw)
+      ? { isEphemeral: true, canSave: visible.can_be_saved === true && raw.can_be_saved !== false }
+      : typeof raw.can_be_saved === "boolean" ? { canSave: raw.can_be_saved } : {}),
     ...(asTdObject(raw.self_destruct_type) ? { selfDestruct: true } : {}),
     ...(typeof raw._notgramExpiresAt === "string" ? { expiresAt: raw._notgramExpiresAt } : {}),
     mediaAlbumId: mediaAlbumId && mediaAlbumId !== "0" ? mediaAlbumId : undefined,
@@ -1605,7 +1616,7 @@ export const mapTdMessage = (raw: TdObject, options: { isChannel?: boolean } = {
     forwardInfo: mapTdForwardInfo(raw.forward_info),
     interaction: mapTdInteraction(raw.interaction_info),
     ...(typeof raw.is_pinned === "boolean" ? { isPinned: raw.is_pinned } : {}),
-    replyMarkup: mapTdReplyMarkup(raw.reply_markup),
+    replyMarkup: mapTdReplyMarkup(visible.reply_markup),
     isPending: raw.is_pending === true,
     containsUnreadMention: raw.contains_unread_mention === true,
     containsUnreadReaction: Array.isArray(raw.unread_reactions) && raw.unread_reactions.length > 0,
@@ -1840,7 +1851,7 @@ export const mapTdChat = (
     ...(memberCount !== undefined ? { memberCount } : {}),
     ...(activeUserCount !== undefined ? { activeUserCount } : {}),
     preview: lastMessage ? messagePreview(lastMessage) : translate("暂无消息"),
-    previewCacheable: lastLifecycle ? !lastLifecycle.selfDestruct && !lastLifecycle.expiresAt && lastLifecycle.canSave !== false : true,
+    previewCacheable: lastLifecycle ? messageCanBeCached(lastLifecycle) : !lastMessage || !isTdEphemeral(lastMessage),
     previewExpiresAt: lastLifecycle?.expiresAt,
     previewSenderId: lastMessage ? messageSenderId(lastMessage.sender_id) || undefined : undefined,
     updatedAt: unixDate(lastMessage?.date),

@@ -775,8 +775,10 @@ fn normalized_media_mime_type(mime_type: &str) -> String {
 
 fn collect_file_chats(value: &Value, chats: &mut HashMap<i32, HashSet<i64>>) {
     if let Some(object) = value.as_object() {
-        if object.get("@type").and_then(Value::as_str) == Some("message")
-            && let Some(chat_id) = object.get("chat_id").and_then(Value::as_i64)
+        if matches!(
+            object.get("@type").and_then(Value::as_str),
+            Some("message" | "updateMessageEphemeralContent")
+        ) && let Some(chat_id) = object.get("chat_id").and_then(Value::as_i64)
         {
             let mut files = Vec::new();
             collect_file_progress(value, &mut files);
@@ -801,8 +803,16 @@ fn collect_file_policies(
 ) {
     match value {
         Value::Object(object) => {
-            let policy = if object.get("@type").and_then(Value::as_str) == Some("message") {
-                let denied = object.get("can_be_saved").and_then(Value::as_bool) == Some(false)
+            let kind = object.get("@type").and_then(Value::as_str);
+            let can_save = object.get("can_be_saved").and_then(Value::as_bool);
+            let policy = if kind == Some("ephemeralMessageContent") {
+                // Updates may arrive without a parent message. Never lift a parent's restrictions.
+                let (denied, expiry) = inherited.unwrap_or_default();
+                Some((denied || can_save != Some(true), expiry))
+            } else if kind == Some("message") {
+                let denied = can_save == Some(false)
+                    || (object.get("receiver_id").is_some_and(Value::is_object)
+                        && can_save != Some(true))
                     || object
                         .get("self_destruct_type")
                         .is_some_and(|value| !value.is_null());
@@ -1110,6 +1120,38 @@ mod tests {
         env, fs,
         time::{SystemTime, UNIX_EPOCH},
     };
+
+    #[test]
+    fn ephemeral_media_obeys_its_own_and_inherited_export_restrictions() {
+        let registry = MediaStreamRegistry::default();
+        let overlay = |id, allowed| {
+            serde_json::json!({
+                "@type":"ephemeralMessageContent", "can_be_saved": allowed,
+                "content":{"file":{"id":id,"local":{"path":format!("{id}.jpg")}}}
+            })
+        };
+        registry.observe_update(&serde_json::json!({
+            "@type":"message", "id":1, "chat_id":20, "can_be_saved":false,
+            "ephemeral_content":overlay(1,true)
+        }));
+        for (id, allowed) in [(2, false), (3, true)] {
+            registry.observe_update(&serde_json::json!({
+                "@type":"updateMessageEphemeralContent", "chat_id":21, "message_id":id,
+                "ephemeral_content":overlay(id,allowed)
+            }));
+        }
+        assert!(
+            registry
+                .check_export(std::path::Path::new("1.jpg"))
+                .is_err()
+        );
+        assert!(
+            registry
+                .check_export(std::path::Path::new("2.jpg"))
+                .is_err()
+        );
+        assert!(registry.check_export(std::path::Path::new("3.jpg")).is_ok());
+    }
 
     #[test]
     fn restrictions_survive_file_updates_and_session_urls_are_revoked() {

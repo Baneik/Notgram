@@ -19,7 +19,7 @@ export const composerMessageTarget = (
   const matches = (message: Message) => message.chatId === scope.chatId && message.id === messageId;
   // A cache miss can be eviction or a different history window, not deletion.
   const target = messages.find(matches) ?? (snapshot && matches(snapshot) ? snapshot : undefined);
-  if (!target || (scope.topicId && target.topicId !== scope.topicId) || target.isRemoving ||
+  if (!target || target.isEphemeral || (scope.topicId && target.topicId !== scope.topicId) || target.isRemoving ||
     isLocalHiddenMessage(target, scope.hiddenUserIds)) return undefined;
   if (editing && (target.isLocallyDeleted || target.permissions?.canEdit === false ||
     !isEditableMessageContent(target.content))) return undefined;

@@ -187,7 +187,7 @@ const unreadCountBucket = (count: number) =>
   count <= 0 ? 0 : count < 10 ? 1 : count < 100 ? 2 : count < 1_000 ? 3 : 4;
 
 const canArchiveDeletedMessage = (message: Message | undefined) => Boolean(
-  message && !message.outgoing && !message.isLocallyDeleted && messageCanBeSaved(message),
+  message && !message.isEphemeral && !message.outgoing && !message.isLocallyDeleted && messageCanBeSaved(message),
 );
 
 const archiveMediaFileId = (message: Message) =>
@@ -5212,6 +5212,10 @@ export const createTelegramStore = (
           return undefined;
         }
         const sourceMessages = new Map((get().messages.get(fromChatId) ?? []).map(message => [message.id, message]));
+        if (uniqueMessageIds.some(id => sourceMessages.get(id)?.isEphemeral)) {
+          set({ operationError: translate("消息转发失败") });
+          return undefined;
+        }
         try {
           const result: ForwardMessagesResult = { forwardedCount: 0, failedMessageIds: [] };
           for (let index = 0; index < uniqueMessageIds.length;) {
