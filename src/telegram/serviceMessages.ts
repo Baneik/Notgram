@@ -9,6 +9,13 @@ export const servicePersonIds = (content: MessageContent): string[] => content.k
 const plain = (text: string): ServiceMessagePart => ({ kind: "text", text });
 export const servicePartsText = (parts: ServiceMessagePart[]) => parts.map(part => part.text).join("");
 
+const formatGramAmount = (value?: string) => {
+  if (!value || !/^-?\d{1,19}$/.test(value)) return undefined;
+  const digits = value.replace(/^-/, "").padStart(10, "0");
+  const fraction = digits.slice(-9).replace(/0+$/, "");
+  return `${value.startsWith("-") ? "-" : ""}${digits.slice(0, -9)}${fraction ? "." + fraction : ""} TON`;
+};
+
 export const formatServiceMoney = ({ currency, amount }: ServiceMessageMoney): string => {
   if (currency === "XTR") return `${new Intl.NumberFormat(currentLanguage(), { maximumFractionDigits: 9 }).format(amount)} Stars`;
   if (currency === "TON") return `${new Intl.NumberFormat(currentLanguage(), { maximumFractionDigits: 9 }).format(amount / 1e9)} TON`;
@@ -62,7 +69,7 @@ export const presentServiceEvent = (event: ServiceMessageEvent, context: Service
   const detail = (text?: string) => { if (text) details.push([plain(text)]); };
   const append = (label: string, value?: string) => value ? `${label} · ${value}` : label;
   const named = (label: string) => event.title ? `${label}：${event.title}` : label;
-  const amount = event.money ? formatServiceMoney(event.money) : undefined;
+  const amount = event.money ? formatServiceMoney(event.money) : formatGramAmount(event.gramAmount);
   const link = (label: string): ServiceMessagePart => event.target
     ? { kind: "message", ...event.target, text: context.targetSummary ? `${label}：${context.targetSummary}` : label }
     : plain(label);
@@ -73,6 +80,13 @@ export const presentServiceEvent = (event: ServiceMessageEvent, context: Service
         ? sentence(translate("{{actor}} 邀请 {{members}} 加入群聊", slots))
         : members.length ? sentence(translate("{{members}} 加入了群聊", slots)) : [plain(translate("新成员加入了群聊"))];
       break;
+    case "messageChatJoinFromCommunity": parts = actorAction(translate("通过社区加入了群聊")); break;
+    case "messageBotInvite": parts = actorAction(translate("邀请你与机器人聊天")); break;
+    case "messageUnpaidMessagesAllowedByLink": parts = actorAction(translate("使用了免付费消息链接")); break;
+    case "messageTonWalletTransfer": parts = [plain(append(translate("TON 钱包转账"), amount))]; break;
+    case "messageTonConnectRequest": parts = [plain(named(translate("TON Connect 连接请求")))]; break;
+    case "messageUpgradedGiftOnChainPurchaseOffer":
+      parts = [link(append(named(translate("礼物链上购买报价")), amount))]; break;
     case "messageChatJoinByLink": parts = event.actorId ? sentence(translate("{{actor}} 通过邀请链接加入了群聊", slots))
       : [plain(translate("有成员通过邀请链接加入了群聊"))]; break;
     case "messageChatJoinByRequest": parts = event.actorId ? sentence(translate("{{actor}} 的入群申请已通过", slots))
@@ -136,15 +150,17 @@ export const presentServiceEvent = (event: ServiceMessageEvent, context: Service
     case "messageGiftedPremium":
     case "messagePremiumGiftCode":
     case "messageGiftedStars":
+    case "messageGiftedGrams":
     case "messageGiftedTon":
     case "messageGift":
     case "messageUpgradedGift":
     case "messageRefundedUpgradedGift":
     case "messageUpgradedGiftPurchaseOffer":
     case "messageUpgradedGiftPurchaseOfferRejected": {
+      const giftedCurrency = ["messageGiftedStars", "messageGiftedTon", "messageGiftedGrams"].includes(event.type);
       const label = event.type === "messageGiftedPremium" ? translate("赠送了 Telegram Premium")
         : event.type === "messagePremiumGiftCode" ? translate("发送了 Telegram Premium 礼品码")
-          : event.type === "messageGiftedStars" || event.type === "messageGiftedTon" ? translate("赠送了 {{gift}}", { gift: amount ?? (event.type === "messageGiftedStars" ? "Stars" : "TON") })
+          : giftedCurrency ? translate("赠送了 {{gift}}", { gift: amount ?? (event.type === "messageGiftedStars" ? "Stars" : "TON") })
             : event.type === "messageUpgradedGift" ? named(translate("礼物已升级"))
               : event.type === "messageRefundedUpgradedGift" || event.isRefunded ? named(translate("礼物已退款"))
                 : event.type === "messageUpgradedGiftPurchaseOffer" ? named(translate("发起了礼物购买报价"))
@@ -154,7 +170,7 @@ export const presentServiceEvent = (event: ServiceMessageEvent, context: Service
       if (event.recipientId) details.push(sentence(translate("接收人：{{recipient}}", slots)));
       if (event.days) detail(translate("{{count}} 天 Premium", { count: event.days }));
       else if (event.months) detail(translate("{{count}} 个月 Premium", { count: event.months }));
-      if (amount && !["messageGiftedStars", "messageGiftedTon"].includes(event.type)) detail(amount);
+      if (amount && !giftedCurrency) detail(amount);
       if (event.expiresAt) detail(translate("有效期至 {{date}}", { date: dateTime(event.expiresAt) }));
       break;
     }

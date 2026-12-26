@@ -49,6 +49,13 @@ const notices: Array<[string, Record<string, unknown>, string]> = [
   ["messagePremiumGiftCode", {}, "发送了 Telegram Premium 礼品码"],
   ["messageGiftedStars", { star_count: 50 }, "赠送了 50 Stars"],
   ["messageGiftedTon", { gram_amount: 1234567890 }, "赠送了 1.23456789 TON"],
+  ["messageGiftedGrams", { gram_amount: 1234567890 }, "赠送了 1.23456789 TON"],
+  ["messageChatJoinFromCommunity", { community_id: 21 }, "通过社区加入了群聊"],
+  ["messageBotInvite", { inviter_user_id: 7 }, "Alice · 邀请你与机器人聊天"],
+  ["messageUnpaidMessagesAllowedByLink", {}, "使用了免付费消息链接"],
+  ["messageTonWalletTransfer", { amount: "-9007199254740993" }, "TON 钱包转账 · -9007199.254740993 TON"],
+  ["messageTonConnectRequest", { dapp_name: "Example" }, "TON Connect 连接请求：Example"],
+  ["messageUpgradedGiftOnChainPurchaseOffer", { gift: { title: "Gift" }, gram_amount: "1" }, "礼物链上购买报价：Gift · 0.000000001 TON"],
   ["messageGift", {}, "发送了一份礼物"],
   ["messageUpgradedGift", { gift: { title: "纪念徽章" } }, "礼物已升级：纪念徽章"],
   ["messageRefundedUpgradedGift", {}, "礼物已退款"],
@@ -100,6 +107,17 @@ const present = (raw: Record<string, unknown>) => presentServiceEvent(mapTdServi
 const shown = (raw: Record<string, unknown>) => servicePartsText(present(raw).parts);
 
 describe("service message protocol coverage", () => {
+  it("exposes only widget captions and display fields for wallet events", () => {
+    const widget = mapTdMessageContent({ "@type": "messageWidget", caption: { text: "Status" },
+      html: "<script>private</script>", chat_data: "private", public_data: "private" });
+    expect(widget).toEqual({ kind: "text", text: "小组件：Status" });
+    for (const type of ["messageTonWalletTransfer", "messageTonConnectRequest", "messageUpgradedGiftOnChainPurchaseOffer"]) {
+      const content = mapTdMessageContent({ "@type": type, peer_address: "private", transaction_id: "private",
+        comment: "private", session_id: "private", topic: "private", trace_id: "private", offer_address: "private" });
+      expect(JSON.stringify(content)).not.toContain("private");
+    }
+  });
+
   it.each(notices)("renders %s", (type, payload, expected) => {
     const raw = { "@type": type, ...payload };
     expect(mapTdMessageContent(raw).kind).toBe("service");

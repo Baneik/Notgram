@@ -1247,6 +1247,9 @@ export const mapTdMessageContent = (value: unknown, includePendingUpload = false
         includePendingUpload,
       });
     }
+    case "messageWidget":
+      // Widgets carry executable HTML and private state. Only expose the plain caption.
+      return { kind: "text", text: labeledText(translate("小组件"), content.caption) };
     case "messageGame": {
       const game = asTdObject(content.game);
       return { kind: "text", text: labeledText(translate("游戏"), game?.title), mediaPreview: { type: "game", title: textValue(game?.title) } };

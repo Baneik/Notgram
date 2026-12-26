@@ -19,6 +19,8 @@ export interface ServiceMessageEvent {
   startsAt?: number;
   expiresAt?: number;
   money?: ServiceMessageMoney;
+  /** Signed int64 in nanograms, kept as a decimal string for lossless display. */
+  gramAmount?: string;
   prize?: ServiceMessageMoney;
   months?: number;
   days?: number;

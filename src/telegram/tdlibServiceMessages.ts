@@ -57,6 +57,8 @@ export const mapTdServiceEvent = (content: TdObject): ServiceMessageEvent | unde
       return { ...event, recipientId: id(content.new_owner_user_id) };
     case "messageManagedBotCreated":
       return { ...event, memberIds: ids([content.bot_user_id]) };
+    case "messageBotInvite":
+      return { ...event, actorId: id(content.inviter_user_id) };
     case "messageUsersShared":
       return { ...event, memberIds: ids(asTdObjects(content.users).map(user => user.user_id)) };
     case "messageBasicGroupChatCreate":
@@ -117,11 +119,19 @@ export const mapTdServiceEvent = (content: TdObject): ServiceMessageEvent | unde
     case "messageGiftedPremium":
     case "messagePremiumGiftCode":
     case "messageGiftedStars":
+    case "messageGiftedGrams":
     case "messageGiftedTon":
       return { ...event, actorId: id(content.gifter_user_id) ?? sender(content.creator_id), recipientId: id(content.receiver_user_id),
         months: tdNumber(content.month_count), days: tdNumber(content.day_count),
         money: type === "messageGiftedStars" ? money("XTR", content.star_count)
-          : type === "messageGiftedTon" ? money("TON", content.gram_amount) : money(content.currency, content.amount) };
+          : type === "messageGiftedTon" || type === "messageGiftedGrams" ? money("TON", content.gram_amount) : money(content.currency, content.amount) };
+    case "messageTonWalletTransfer":
+      return { ...event, gramAmount: tdId(content.amount) };
+    case "messageTonConnectRequest":
+      return { ...event, title: text(content.dapp_name) };
+    case "messageUpgradedGiftOnChainPurchaseOffer":
+      return { ...event, title: text(asTdObject(content.gift)?.title), gramAmount: tdId(content.gram_amount),
+        target: target(content.offer_message_id) };
     case "messageGift":
     case "messageUpgradedGift":
     case "messageRefundedUpgradedGift":
@@ -178,6 +188,8 @@ export const mapTdServiceEvent = (content: TdObject): ServiceMessageEvent | unde
     case "messageWebAppDataReceived":
       return { ...event, title: text(content.button_text) };
     case "messageChatJoinByLink":
+    case "messageChatJoinFromCommunity":
+    case "messageUnpaidMessagesAllowedByLink":
     case "messageChatJoinByRequest":
     case "messageChatDeletePhoto":
     case "messageChatUpgradeTo":
