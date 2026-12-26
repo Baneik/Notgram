@@ -39,7 +39,7 @@ export const captureMessageRemoval = (
   return {
     removedIds: new Set(removed.map(row => row.dataset.messageId!)),
     anchor,
-    start(reduced: boolean) {
+    start({ reduced, followsLatest }: { reduced: boolean; followsLatest: boolean }) {
       const animations = new Map<HTMLElement, { animation: Animation; delta: number }>();
       const startedAt = performance.now();
       const refresh = () => {
@@ -50,7 +50,11 @@ export const captureMessageRemoval = (
           const previous = animations.get(element);
           const transform = previous ? getComputedStyle(element).transform : "none";
           const offset = transform === "none" ? 0 : new DOMMatrixReadOnly(transform).m42;
-          return [{ element, delta: top - element.getBoundingClientRect().top + offset, previous }];
+          const delta = top - element.getBoundingClientRect().top + offset;
+          // A surviving reply can gain a sender header above its pinned media.
+          // Translating it down would extend scrollHeight, so each pin would
+          // increase the next translation. Only animate the fall from above.
+          return [{ element, delta: followsLatest ? Math.min(0, delta) : delta, previous }];
         });
         for (const { element, delta, previous } of measurements) {
           if (previous && Math.abs(previous.delta - delta) < 0.1) continue;

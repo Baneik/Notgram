@@ -80,8 +80,8 @@ const receiveQuote = async (page: Page, media: boolean, options: ArrivalOptions 
   }, { media, ...options });
 };
 
-const openHistory = async (page: Page, width: number) => {
-  await page.setViewportSize({ width, height: 900 });
+const openHistory = async (page: Page, width: number, height = 900) => {
+  await page.setViewportSize({ width, height });
   await seedHistory(page);
   await page.goto("/");
   if (width < 768) await page.locator('.chat-list[data-active=true] [data-chat-id="chat-product"]').click();
@@ -93,6 +93,62 @@ const openHistory = async (page: Page, width: number) => {
 
 const embeddedPoster = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='23'%3E%3Crect width='40' height='23' fill='blue'/%3E%3C/svg%3E";
 const posterFileId = 9301;
+
+const receiveBotVideo = async (page: Page, withStatus = false) => {
+  await page.evaluate(({ embeddedPoster, withStatus }) => {
+    const { arrivalTransport } = window as unknown as ArrivalWindow;
+    const send = (message: Message) => {
+      arrivalTransport.snapshot.messages.push(message);
+      arrivalTransport.listener({ type: "message.upsert", message, animateEntrance: true });
+    };
+    const message: Message = {
+      id: "bot-video", chatId: "chat-product", senderId: "u-qa-bot", outgoing: false,
+      sentAt: new Date(1700000032000).toISOString(), delivery: "sent",
+      replyTo: { kind: "message", messageId: "arrival-history-29", chatId: "chat-product" },
+      content: { kind: "media", mediaType: "video", fileName: "reply.mp4", sizeLabel: "15 MB",
+        width: 576, height: 1024, duration: 110, previewDataUrl: embeddedPoster,
+        caption: "测试视频的多行说明，确认收到竖屏视频回复时底部消息保持稳定。#测试\n\n来源链接",
+        captionEntities: [{ kind: "bold", offset: 0, length: 30 },
+          { kind: "hashtag", offset: 30, length: 3 },
+          { kind: "textUrl", offset: 35, length: 4, href: "https://example.com/" }] },
+    };
+    if (withStatus) send({ ...message, id: "bot-status", sentAt: new Date(1700000031000).toISOString(),
+      replyTo: undefined, content: { kind: "text", text: "处理中…" } });
+    send(message);
+  }, { embeddedPoster, withStatus });
+};
+
+test("removing the bot status above a portrait reply keeps the video and list bottom still", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("notgram:preferences:v1", JSON.stringify({ chatFontSize: 15 })));
+  const list = await openHistory(page, 1078, 958);
+  await receiveBotVideo(page, true);
+  const row = list.locator('[data-message-id="bot-video"]');
+  await expect(row.locator(".photo-preview")).toBeVisible();
+  await expect(row).not.toHaveClass(/is-entering|is-preparing-entrance/);
+  await expect(row.locator(".message-sender-row")).toHaveCount(0);
+  const samples = await list.evaluate(async host => {
+    const read = () => ({
+      top: host.scrollTop,
+      video: host.querySelector('[data-message-id="bot-video"] .photo-preview')!.getBoundingClientRect().bottom,
+      gap: host.getBoundingClientRect().bottom - host.querySelector(".message-list-end-sentinel")!.getBoundingClientRect().bottom,
+    });
+    const frames = [read()];
+    (window as unknown as ArrivalWindow).arrivalTransport.listener({
+      type: "message.remove", chatId: "chat-product", messageId: "bot-status", source: "remote", permanent: true,
+    });
+    do {
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      frames.push(read());
+    } while (host.querySelector('[data-message-id="bot-status"]') || host.hasAttribute("data-message-removal-active"));
+    return frames;
+  });
+  await expect(row.locator(".message-sender-row")).toBeVisible();
+  const first = samples[0]!, last = samples.at(-1)!;
+  expect(first.top).toBeGreaterThan(last.top);
+  expect(Math.max(...samples.map(frame => Math.abs(frame.video - first.video)))).toBeLessThanOrEqual(1);
+  expect(Math.max(...samples.map(frame => Math.abs(frame.gap)))).toBeLessThanOrEqual(1);
+  expect(Math.max(...samples.map(frame => frame.top))).toBeLessThanOrEqual(first.top + 1);
+});
 
 const receiveVideoWithPoster = async (page: Page, thumbnailPath?: string) => {
   await page.evaluate(async ({ embeddedPoster, posterFileId, thumbnailPath }) => {

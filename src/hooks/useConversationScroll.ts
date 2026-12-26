@@ -1615,7 +1615,7 @@ export const useConversationScroll = ({
       return () => {
         if (disposed || scrollControlRef.current.generation !== generation) return;
         refresh();
-        motion = removal.start(reduceMotion);
+        motion = removal.start({ reduced: reduceMotion, followsLatest });
         const deadline = performance.now() + (reduceMotion ? 100 : motionLifecycleTiming.messageRemovalSettle);
         const settle = () => {
           if (disposed || removalRef.current !== transaction) return;
