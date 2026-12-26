@@ -19,6 +19,9 @@ try {
     npm run imports:check
     if ($LASTEXITCODE -ne 0) { throw "Import boundary check failed." }
 
+    npm run tdlib:check
+    if ($LASTEXITCODE -ne 0) { throw "TDLib schema check failed." }
+
     npm run theme:check
     if ($LASTEXITCODE -ne 0) { throw "Theme contract check failed." }
 

@@ -36,5 +36,6 @@
       "license": "zlib.txt",
       "sha256": "bf871d3b251c31daf020694270bdd2373cb2202c8c848de18ff2a7005574236f"
     }
-  ]
+  ],
+  "schemaContractSha256": "2214d8adeb926674995810e2fd3afd7e71a6127ef85ba219d5c9e4ceff5fa72e"
 }

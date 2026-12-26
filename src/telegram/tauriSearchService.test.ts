@@ -88,6 +88,7 @@ describe("tauri search service", () => {
     expect(harness.context.request).toHaveBeenNthCalledWith(1, {
       "@type": "searchChatsOnServer",
       query: "product",
+      type_filter: null,
       limit: 100,
     });
     expect(harness.context.upsertChat).toHaveBeenCalledWith({ "@type": "chat", id: "42" });

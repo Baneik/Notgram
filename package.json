@@ -30,6 +30,7 @@
     "test:native-smoke": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/native-smoke.ps1",
     "test:native-soak": "node scripts/test-native-soak.mjs",
     "tdlib:build": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-tdlib.ps1",
+    "tdlib:check": "node --test scripts/verify-tdlib-schema.test.mjs && node scripts/verify-tdlib-schema.mjs",
     "tdlib:fetch": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/fetch-tdlib.ps1",
     "tdlib:package": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/publish-tdlib-runtime.ps1",
     "verify:tdlib": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-tdlib.ps1",

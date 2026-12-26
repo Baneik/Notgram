@@ -9,6 +9,21 @@ Run `npm run tdlib:build` instead to build the pinned official TDLib source and
 populate this directory locally. Runtime files remain ignored by Git.
 Each revision gets a separate source and build tree under `vendor/tdlib-build/<short-commit>/`.
 
+## Schema compatibility
+
+`npm run tdlib:check` runs offline as part of `npm run check`. It checks the Rust
+request allowlist and literal native types, static TypeScript request fields,
+administrator rights, ephemeral update routing and MessageContent handling.
+Dynamic fields and spread arguments still need transport and Rust tests.
+
+For upgrades, pin the official commit and the LF-normalized SHA-256 of
+`td/generate/scheme/td_api.tl` in `scripts/tdlib/version.json`. With that checkout
+in the build tree, run `node scripts/verify-tdlib-schema.mjs --write` and review
+the generated declaration subset and its checksum. Regenerate when using new
+types or methods. When available, the checker compares the local source with
+the pinned hash and regenerates the subset in memory. TDLib declarations in
+`scripts/tdlib/schema.txt` are covered by [the TDLib license](licenses/TDLib-LICENSE_1_0.txt).
+
 ## Database upgrades
 
 TDLib 1.8.72 upgrades the message database from version 14 to 15 and enables

@@ -1316,7 +1316,7 @@ export class TauriTelegramTransport implements TelegramTransport {
   private async resolveBotUser(botUsername: string, lookup: ReturnType<TauriTelegramTransport["botLookup"]>) {
     const username = botUsername.replace(/^@/, "").trim();
     if (!username || !/^[A-Za-z0-9_]{5,32}$/.test(username)) throw new Error(translate("机器人用户名无效"));
-    const result = await lookup.request({ "@type": "searchPublicChats", query: username, limit: 10 });
+    const result = await lookup.request({ "@type": "searchPublicChats", query: username, type_filter: null });
     lookup.assertCurrent();
     const chatIds = Array.isArray(result.chat_ids) ? result.chat_ids.map(tdId).filter(Boolean) : [];
     for (const chatId of chatIds) {

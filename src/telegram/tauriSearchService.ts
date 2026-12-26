@@ -131,6 +131,7 @@ export class TauriSearchService {
     const result = await this.context.request({
       "@type": "searchChatsOnServer",
       query: normalized,
+      type_filter: null,
       limit: Math.max(1, Math.min(limit, 100)),
     });
     const ids = Array.isArray(result.chat_ids)
@@ -170,11 +171,13 @@ export class TauriSearchService {
       offset ? Promise.resolve(undefined) : this.context.request({
         "@type": "searchChatsOnServer",
         query: normalized,
+        type_filter: null,
         limit: 50,
       }).catch(() => undefined),
       offset ? Promise.resolve(undefined) : this.context.request({
         "@type": "searchPublicChats",
         query: normalized,
+        type_filter: null,
       }).catch(() => undefined),
     ]);
     const rawMessages = asTdObjects(found.messages);
