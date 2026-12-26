@@ -3,8 +3,8 @@ import { observeLayout } from "../utils/layoutObservation";
 import { useConversationGeometry } from "./ConversationSurface";
 
 const INLINE_META_LOWERING_PX = 2.5;
-interface TextLayout { wrapped: boolean; offset: number; overlaid?: boolean; inset?: number }
-interface CachedLayout { layout: TextLayout; fingerprint: string }
+interface TextLayout { wrapped: boolean; offset: number; overlaid?: boolean; inset?: number; width?: number }
+interface CachedLayout { layout: TextLayout; fingerprint: string; flowWidth: number }
 const layouts = new WeakMap<object, Map<string, CachedLayout>>();
 const inlineLayout: TextLayout = { wrapped: false, offset: 0 };
 
@@ -29,9 +29,47 @@ const trailingText = (root: Node): Node | null | undefined => {
   }
 };
 
+interface WidthCheck {
+  narrow: () => void;
+  verify: () => void;
+}
+
+// Limit the intrinsic size but fill a bubble widened by its sender or reply.
+const fittedWidth = (width?: number): CSSProperties => width === undefined ? {} : { minWidth: "100%", maxWidth: `${width}px` };
+
+const checkBubbleWidth = (text: HTMLElement, lastLine: DOMRect, meta: DOMRect, wrapped: boolean,
+  getProbe: () => HTMLElement, accept: (width: number, clientWidth: number) => void): WidthCheck | undefined => {
+  const lines = [...text.getClientRects()];
+  if (lines.length < 2 || lines[0].top >= lastLine.top || text.querySelector(metadataBoundary)) return;
+  const flow = text.parentElement!;
+  const box = flow.getBoundingClientRect();
+  const zoom = flow.currentCSSZoom || Number(document.documentElement.style.zoom) || 1;
+  // Pre-wrap can report the space at a soft break as a separate fragment.
+  // Fit the widest fragment, reserving the inline gap only on the final line.
+  const tail = wrapped ? meta.width : lastLine.right - box.left + 8 * zoom + meta.width;
+  const needed = lines.reduce((max, line) => Math.max(max, line.width), tail);
+  const target = Math.ceil(needed / zoom);
+  if (target * zoom >= box.width) return;
+
+  let copy: HTMLElement;
+  return {
+    narrow: () => {
+      copy = getProbe();
+      Object.assign(copy.style, fittedWidth(target));
+    },
+    verify: () => {
+      const fitted = copy.getBoundingClientRect();
+      const rects = copy.querySelector(".message-rich-text")!.getClientRects();
+      if (fitted.height !== box.height || rects.length !== lines.length ||
+          lines.some((line, i) => line.width !== rects[i].width || line.top - box.top !== rects[i].top - fitted.top)) return;
+      accept(target, copy.clientWidth);
+    },
+  };
+};
+
 interface Measurement {
   prepare: () => void;
-  read: () => TextLayout;
+  read: (checks: WidthCheck[]) => TextLayout;
   cleanup: () => void;
   commit: (layout: TextLayout) => void;
 }
@@ -48,8 +86,8 @@ export const remeasureMessageText = (root: Element) => {
   flushMessageTextMeasurements();
 };
 
-/** Read all live geometry before inserting probes, then read all probes before
- * removing any. React receives one batch after the layout reads have finished. */
+/** Batch the natural and fitted layouts separately so each pass reads all
+ * probes before the next writes. React only receives verified geometry. */
 export const flushMessageTextMeasurements = () => {
   if (measurementFrame !== undefined) cancelAnimationFrame(measurementFrame);
   measurementFrame = undefined;
@@ -57,9 +95,12 @@ export const flushMessageTextMeasurements = () => {
   pending.clear();
   const measurements = tasks.flatMap(task => task() ?? []);
   const results: TextLayout[] = [];
+  const checks: WidthCheck[] = [];
   try {
     measurements.forEach(measurement => measurement.prepare());
-    measurements.forEach(measurement => results.push(measurement.read()));
+    measurements.forEach(measurement => results.push(measurement.read(checks)));
+    checks.forEach(check => check.narrow());
+    checks.forEach(check => check.verify());
   } finally {
     measurements.forEach(measurement => measurement.cleanup());
   }
@@ -112,7 +153,7 @@ export function MessageTextFlow({ children, className = "", style, largeEmoji = 
     if (!flow || forceWrapped || largeEmoji) return;
     const commit = (next: TextLayout) => setState(current => current.key === cacheKey &&
       current.layout.wrapped === next.wrapped && current.layout.overlaid === next.overlaid &&
-      current.layout.inset === next.inset &&
+      current.layout.inset === next.inset && current.layout.width === next.width &&
       Math.abs(current.layout.offset - next.offset) < 0.25
       ? current : { key: cacheKey, layout: next });
     const measure = (): Measurement | undefined => {
@@ -127,38 +168,46 @@ export function MessageTextFlow({ children, className = "", style, largeEmoji = 
       const blockLayout = textStyle.display !== "inline";
       const groupWidth = flow.closest<HTMLElement>(".message-group")?.clientWidth;
       const quoteState = [...text.querySelectorAll<HTMLElement>(".rich-blockquote")].map(quote => quote.dataset.quoteState).join(":");
-      const fingerprint = `${cacheKey}:${width}:${groupWidth}:${flow.clientWidth}:${textStyle.font}:${textStyle.lineHeight}:${textStyle.direction}:${text.dataset.richText}:${text.innerHTML}:${quoteState}:${meta?.innerHTML ?? ""}`;
+      let flowWidth = flow.clientWidth;
+      const fingerprint = `${cacheKey}:${width}:${groupWidth}:${textStyle.font}:${textStyle.lineHeight}:${textStyle.direction}:${text.dataset.richText}:${text.innerHTML}:${quoteState}:${meta?.innerHTML ?? ""}`;
       const previous = lastMeasurement.current ?? (layoutSource ? layouts.get(layoutSource)?.get(cacheKey) : undefined);
-      if (previous?.fingerprint === fingerprint) {
+      if (previous?.fingerprint === fingerprint && previous.flowWidth === flowWidth) {
         commit(previous.layout);
         return;
       }
       let probe: HTMLElement | undefined;
       const fixedLayout = !meta ? inlineLayout : text.querySelector(".rich-blockquote.is-collapsed")
         ? { wrapped: true, offset: 0 } : undefined;
+      let probeFlow: HTMLElement | undefined;
+      const prepareProbe = () => {
+        if (probeFlow) return probeFlow;
+        // Never unwrap the live row: shortening it can clamp the user's
+        // scrollTop even when the original class is restored before paint.
+        probe = source.cloneNode(true) as HTMLElement;
+        probeFlow = source === flow ? probe : probe.querySelector<HTMLElement>(".message-text-flow")!;
+        probeFlow.classList.remove("is-meta-wrapped", "is-meta-overlaid");
+        // A wider row must be able to undo an earlier fit.
+        probeFlow.style.maxWidth = "";
+        probeFlow.style.minWidth = "";
+        // Let the browser resolve nested margins and padding without a footer row.
+        if (blockLayout) probeFlow.querySelector<HTMLElement>(".message-meta")!.style.position = "absolute";
+        probe.removeAttribute("id");
+        probe.querySelectorAll("[id]").forEach(element => element.removeAttribute("id"));
+        probe.setAttribute("aria-hidden", "true");
+        probe.inert = true;
+        Object.assign(probe.style, { position: "fixed", inset: "0 auto auto 0", width, height: "auto",
+          minHeight: "0", maxHeight: "none", margin: "0", visibility: "hidden", pointerEvents: "none" });
+        source.parentElement!.append(probe);
+        return probeFlow;
+      };
       return {
         prepare: () => {
-          if (fixedLayout || (!blockLayout && !flow.classList.contains("is-meta-wrapped"))) return;
-          // Never unwrap the live row: shortening it can clamp the user's
-          // scrollTop even when the original class is restored before paint.
-          probe = source.cloneNode(true) as HTMLElement;
-          const measuredFlow = source === flow ? probe : probe.querySelector<HTMLElement>(".message-text-flow")!;
-          measuredFlow.classList.remove("is-meta-wrapped", "is-meta-overlaid");
-          // Let the browser resolve nested margins and padding without a footer
-          // row. The live flow must never be shortened to obtain this geometry.
-          if (blockLayout) measuredFlow.querySelector<HTMLElement>(".message-meta")!.style.position = "absolute";
-          probe.removeAttribute("id");
-          probe.querySelectorAll("[id]").forEach(element => element.removeAttribute("id"));
-          probe.setAttribute("aria-hidden", "true");
-          probe.inert = true;
-          Object.assign(probe.style, { position: "fixed", inset: "0 auto auto 0", width, height: "auto",
-            minHeight: "0", maxHeight: "none", margin: "0", visibility: "hidden", pointerEvents: "none" });
-          source.parentElement!.append(probe);
+          if (!fixedLayout && (blockLayout || flow.classList.contains("is-meta-wrapped") || flow.style.maxWidth)) prepareProbe();
         },
-        read: () => {
+        read: checks => {
           if (fixedLayout) return fixedLayout;
-          const measuredText = probe?.querySelector<HTMLElement>(".message-rich-text") ?? text;
-          const measuredMeta = probe?.querySelector<HTMLElement>(".message-meta") ?? meta!;
+          const measuredText = probeFlow?.querySelector<HTMLElement>(".message-rich-text") ?? text;
+          const measuredMeta = probeFlow?.querySelector<HTMLElement>(".message-meta") ?? meta!;
           const range = document.createRange();
           const tail = blockLayout ? trailingText(measuredText) : measuredText;
           if (!tail) return { wrapped: true, offset: 0 };
@@ -185,11 +234,19 @@ export function MessageTextFlow({ children, className = "", style, largeEmoji = 
           const transform = getComputedStyle(measuredMeta).transform;
           const translatedY = transform === "none" ? 0 : new DOMMatrixReadOnly(transform).m42;
           const wrapped = bounds.top - translatedY > lastLine.top + 4;
-          return { wrapped, offset: wrapped ? 0 : lastLine.bottom - (bounds.bottom - translatedY) + INLINE_META_LOWERING_PX };
+          const result: TextLayout = { wrapped, offset: wrapped ? 0 : lastLine.bottom - (bounds.bottom - translatedY) + INLINE_META_LOWERING_PX };
+          if (source !== flow && textStyle.direction === "ltr" && text.nextElementSibling === meta) {
+            const check = checkBubbleWidth(measuredText, lastLine, bounds, wrapped, prepareProbe, (width, fitted) => {
+              result.width = width;
+              flowWidth = fitted;
+            });
+            if (check) checks.push(check);
+          }
+          return result;
         },
         cleanup: () => probe?.remove(),
         commit: next => {
-          const result = { layout: next, fingerprint };
+          const result = { layout: next, fingerprint, flowWidth };
           lastMeasurement.current = result;
           rememberLayout(layoutSource, cacheKey, result);
           commit(next);
@@ -214,7 +271,7 @@ export function MessageTextFlow({ children, className = "", style, largeEmoji = 
 
   return <div {...props} ref={textFlowRef}
     className={`message-text-flow ${className} ${largeEmoji ? "is-large-emoji" : ""} ${layout.wrapped ? "is-meta-wrapped" : ""} ${layout.overlaid ? "is-meta-overlaid" : ""}`}
-    style={{ ...style, "--message-meta-inline-offset": `${layout.offset}px`,
+    style={{ ...style, ...fittedWidth(layout.width), "--message-meta-inline-offset": `${layout.offset}px`,
       "--message-meta-inline-inset": `${layout.inset ?? 0}px` } as CSSProperties}>
     {children}
   </div>;

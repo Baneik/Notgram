@@ -395,6 +395,70 @@ test("text message time releases reserved inline space when it wraps", async ({ 
   await expect(longMessage.locator(".message-meta")).toHaveCSS("float", "right");
 });
 
+for (const { prefix, word, scale, widest } of [
+  { prefix: "布局".repeat(13), word: "WebDAV", scale: 100, widest: "first line" },
+  { prefix: "布局".repeat(8), word: "ABCDEFGHIJKLMNOPQRSTUVWXYZ", scale: 125, widest: "last line with time" },
+]) test(`wrapped text bubbles fit the ${widest} without changing breaks at ${scale}%`, async ({ page }) => {
+  await page.goto("/");
+  const row = page.locator('[data-message-id="p-rich-entities"]');
+  await expect(row.locator(".message-rich-text")).toBeVisible();
+  const text = `${prefix} ${word}`;
+  await page.evaluate(async ({ text, scale }) => {
+    const { telegramStore } = await import("/src/store/telegramStore.ts" as string) as typeof import("../../src/store/telegramStore");
+    const { preferencesStore } = await import("/src/store/preferencesStore.ts" as string) as typeof import("../../src/store/preferencesStore");
+    preferencesStore.setState({ chatFontSize: 15, interfaceScale: scale });
+    const messages = new Map(telegramStore.getState().messages);
+    messages.set("chat-product", messages.get("chat-product")!.map(message => message.id === "p-rich-entities"
+      ? { ...message, senderId: "self", outgoing: true, delivery: "read", content: { kind: "text", text } } : message));
+    telegramStore.setState({ messages });
+  }, { text, scale });
+  await expect(row.locator('.message-rich-text[data-rich-text="markdown"]')).toHaveText(text);
+  const resize = (width: number) => row.evaluate((element, width) => {
+    element.closest<HTMLElement>(".message-group")!.style.width = `${width}px`;
+  }, width);
+  const geometry = () => row.evaluate((element, { split, zoom }) => {
+    const text = element.querySelector(".message-rich-text p")!.firstChild!;
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(text, split);
+    const first = range.getBoundingClientRect();
+    range.setStart(text, split + 1);
+    range.setEnd(text, text.textContent!.length);
+    const last = range.getBoundingClientRect();
+    const host = element.querySelector(".message-bubble")!;
+    const bubble = host.getBoundingClientRect();
+    const meta = element.querySelector(".message-meta")!.getBoundingClientRect();
+    const lineHeight = parseFloat(getComputedStyle(text.parentElement!).lineHeight);
+    return {
+      firstGap: (bubble.right - first.right) / zoom - 10,
+      lastGap: (meta.left - last.right) / zoom,
+      right: element.getBoundingClientRect().right - bubble.right,
+      lines: element.querySelector(".message-text-flow")!.getBoundingClientRect().height / zoom / lineHeight,
+      wordOffset: (last.top - first.top) / zoom / lineHeight,
+      timeRight: (bubble.right - meta.right) / zoom,
+      baseline: (meta.bottom - last.bottom) / zoom,
+    };
+  }, { split: prefix.length, zoom: scale / 100 });
+
+  for (const width of [590, 900, 590]) {
+    await resize(width);
+    const lines = width === 590 ? 2 : 1;
+    await expect.poll(async () => (await geometry()).lines).toBeCloseTo(lines, 1);
+    if (lines === 2) await expect.poll(async () => {
+      const result = await geometry();
+      return widest === "first line" ? result.firstGap : result.lastGap - 8;
+    }).toBeLessThanOrEqual(1);
+    const result = await geometry();
+    expect(result.firstGap).toBeGreaterThanOrEqual(-0.1);
+    expect(result.lastGap).toBeGreaterThanOrEqual(7.9);
+    expect(result.right).toBeCloseTo(0, 1);
+    expect(result.wordOffset).toBeCloseTo(lines - 1, 1);
+    expect(result.timeRight).toBeCloseTo(10, 1);
+    expect(result.baseline).toBeGreaterThan(0);
+    expect(result.baseline).toBeLessThan(4);
+  }
+});
+
 test("media cards preserve media width while giving captions a stable reading width", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: /Mia Chen/ }).first().click();

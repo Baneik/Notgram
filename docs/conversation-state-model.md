@@ -255,8 +255,16 @@ right-to-left messages retain their dedicated metadata placement. Width,
 content and delivery changes invalidate the cached layout; probes remain
 isolated from the live scroll extent.
 
-Text metadata measurements share a phased queue: collect live geometry, insert all
-necessary probes, read all line rectangles, remove all probes, then publish results.
+Multiline text bubbles with left-to-right inline content can shrink to the widest
+rendered line, including the time and its gap when they share the final line.
+Senders and replies can still require a wider bubble. Remeasure from the full
+available row width when the layout changes so a previous fit cannot lock in a
+line break.
+
+Text metadata measurements share a phased queue. Collect live geometry and read
+the natural layout before narrowing any probes. Verify candidate widths together
+on isolated copies and keep the original width if line widths, vertical positions
+or flow height change. Remove all probes before publishing results.
 The virtual list flushes that queue once after its children commit; resize notifications
 are deduplicated by flow. Do not reintroduce per-message synchronous measurement or
 parent state updates to mirror a child's wrapped class. Bubble padding follows that

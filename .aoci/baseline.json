@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-20T00:33:55Z",
-  "updated_at": "2026-12-26T19:47:36Z",
+  "updated_at": "2026-12-26T20:24:04Z",
   "files": {
     ".env.example": {
       "role": "index",
@@ -47,9 +47,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "eafca56b0bbe4f13168cd5c53b3d8e29d13f49417d4c564ffd6116422563241f",
-      "size": 218202,
-      "normalized_sha256": "eafca56b0bbe4f13168cd5c53b3d8e29d13f49417d4c564ffd6116422563241f"
+      "sha256": "306c62444c87680df77e73435a02c0a1900c6f91ed8384a8fe5fe1ef1bdf1f79",
+      "size": 218697,
+      "normalized_sha256": "306c62444c87680df77e73435a02c0a1900c6f91ed8384a8fe5fe1ef1bdf1f79"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -89,9 +89,9 @@
     },
     "docs/conversation-state-model.md": {
       "role": "index",
-      "sha256": "2288063f05578806b0d71cb0c9f1289e133439eeb552c80143d7cfddea7e9ff0",
-      "size": 72785,
-      "normalized_sha256": "2288063f05578806b0d71cb0c9f1289e133439eeb552c80143d7cfddea7e9ff0"
+      "sha256": "f4d9bf2eab12e2d3cb6bca0671a4d3bec2df29ec3d2d71cf36150577241b093e",
+      "size": 73258,
+      "normalized_sha256": "f4d9bf2eab12e2d3cb6bca0671a4d3bec2df29ec3d2d71cf36150577241b093e"
     },
     "docs/development-pitfalls.md": {
       "role": "index",
@@ -1361,9 +1361,9 @@
     },
     "src/components/MessageTextFlow.tsx": {
       "role": "index",
-      "sha256": "5aec87c2232c093b90d9947f4dd0e01191588f8ee88ead7a323415a4ac272139",
-      "size": 12061,
-      "normalized_sha256": "5aec87c2232c093b90d9947f4dd0e01191588f8ee88ead7a323415a4ac272139"
+      "sha256": "405259a0059177b94ae56722d81e9a8a9dc35165aee420404269f0ad05675538",
+      "size": 14758,
+      "normalized_sha256": "405259a0059177b94ae56722d81e9a8a9dc35165aee420404269f0ad05675538"
     },
     "src/components/MotionPresence.tsx": {
       "role": "index",
@@ -4733,9 +4733,9 @@
     },
     "tests/e2e/message-layout.e2e.ts": {
       "role": "observe",
-      "sha256": "62e583478e4e870a48a9bd8475086e6d2c228fa7fdd2ff125a3cd67cf55d0f59",
-      "size": 49226,
-      "normalized_sha256": "62e583478e4e870a48a9bd8475086e6d2c228fa7fdd2ff125a3cd67cf55d0f59"
+      "sha256": "ea3caeed407bf5785fb611e3f5b37c2f6f5d35431b7528f1391d7fd57a749f80",
+      "size": 52824,
+      "normalized_sha256": "ea3caeed407bf5785fb611e3f5b37c2f6f5d35431b7528f1391d7fd57a749f80"
     },
     "tests/e2e/message-lifecycle.e2e.ts": {
       "role": "observe",
