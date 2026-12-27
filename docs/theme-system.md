@@ -16,7 +16,7 @@ Notgram separates a theme identity from the native `light` or `dark` color schem
 - Unread counts use a low-saturation blue-gray pair. Mentions, replies and emoji reactions share a higher-priority red pair, including muted chats. Use the same roles beside the preview and on the avatar. Keep the mention and heart symbols visible so color is an additional cue.
 - Keep both badge pairs independent of the customizable accent. In both built-in themes, maintain at least 3:1 contrast between the two badge fills and 4.5:1 between each count and its fill. System colors take precedence in forced-color mode.
 - Light and dark modes each remember a preset and the most recent custom colors. Preset swatches in `themes.css` list accent, canvas, incoming and outgoing colors in that order. Only six-digit hex colors enter the custom palette. Preserve the requested values and constrain rendered brightness for readable text.
-- Apply plain, soft gradient or dotted backgrounds only to chat surfaces and their preview. Navigation and settings keep solid backgrounds.
+- Apply plain, soft gradient or dotted backgrounds only to chat surfaces and their preview. Navigation and settings keep solid backgrounds. Keep the canvas low in chroma even for vivid custom colors. Limit the RGB channel spread to six levels in light mode and four in dark mode. Gradients and dots use neutral tones so changing the accent or a message bubble cannot tint the wallpaper.
 
 ## Adding a theme
 

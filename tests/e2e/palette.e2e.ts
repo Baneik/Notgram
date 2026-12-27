@@ -23,8 +23,12 @@ test("colors and wallpaper update across windows and restore per mode", async ({
   await expect.poll(() => themeColor(page, "--color-accent")).not.toBe(original);
   await settings.getByLabel("强调色（HEX）", { exact: true }).fill("#961642");
   await settings.getByLabel("聊天底色（HEX）", { exact: true }).fill("FFECEE");
-  await expect(chat).toHaveCSS("background-color", "rgb(255, 236, 238)");
+  await expect(chat).toHaveCSS("background-color", "rgb(245, 239, 239)");
   await expect.poll(() => themeColor(page, "--color-accent")).toBe("rgb(150, 22, 66)");
+  const wallpaper = await chat.evaluate(el => getComputedStyle(el).backgroundImage);
+  await settings.getByLabel("发送气泡（HEX）", { exact: true }).fill("#00ff00");
+  await settings.getByLabel("接收气泡（HEX）", { exact: true }).fill("#ff00ff");
+  await expect(chat).toHaveCSS("background-image", wallpaper);
   await button(settings, "点阵").click();
   await expect(chat).toHaveCSS("background-size", "18px 18px");
   await button(settings, "深色").click();
@@ -39,7 +43,9 @@ test("colors and wallpaper update across windows and restore per mode", async ({
   await button(settings, "晴海").click();
   await button(settings, "自定义").click();
   await expect(settings.getByLabel("强调色", { exact: true })).toHaveValue("#961642");
-  await expect(chat).toHaveCSS("background-color", "rgb(255, 236, 238)");
+  await expect(settings.getByLabel("聊天底色", { exact: true })).toHaveValue("#ffecee");
+  await expect(settings.getByLabel("发送气泡", { exact: true })).toHaveValue("#00ff00");
+  await expect(chat).toHaveCSS("background-color", "rgb(245, 239, 239)");
   await button(settings, "恢复配色").click();
   await expect.poll(() => themeColor(page, "--color-accent")).toBe(original);
   await expect(button(settings, "点阵")).toHaveAttribute("aria-pressed", "true");
@@ -77,6 +83,8 @@ test("titles and badge priority stay independent of presets, custom red and badg
     for (const preset of ["雾蓝", "青杉", "暖杏", "蔷薇", "晴海", "鸢尾", "自定义"]) {
       await button(page, preset).click();
       if (preset === "自定义") await page.getByLabel("强调色", { exact: true }).fill("#ff0033");
+      const rgb = (await themeColor(page, "--color-bg-canvas")).match(/\d+/g)!.map(Number);
+      expect(Math.max(...rgb) - Math.min(...rgb)).toBeLessThanOrEqual(mode === "浅色" ? 6 : 4);
       await expect(normal).toHaveCSS("background-color", regular);
       await expect(mention).toHaveCSS("background-color", alert);
       await expect(reaction).toHaveCSS("background-color", alert);

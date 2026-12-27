@@ -92,7 +92,7 @@ export function ChatPaletteSettings({ choice, background, onPalette, onBackgroun
             onChange={color => onPalette({ selected: "custom", custom: { ...colors, [field]: color } })} />
         ))}
       </div>
-      <p>{translate("浅色和深色分别保存。系统会微调过亮或过暗的颜色，确保文字清晰。")}</p>
+      <p>{translate("浅色和深色分别保存。聊天底色自动降低饱和度，配色会按文字对比度调整。")}</p>
       <div className="palette-heading"><strong>{translate("背景样式")}</strong></div>
       <div className="background-options" role="group" aria-label={translate("背景样式")}>
         {(["plain", "soft", "dots"] as const).map(style => (

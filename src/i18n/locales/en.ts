@@ -1887,7 +1887,7 @@ export const en = {
   "{{value0}}（HEX）": "{{value0}} hex color",
   "周末去看展吗？": "Gallery this weekend?",
   "好呀，周六见！": "See you Saturday!",
-  "浅色和深色分别保存。系统会微调过亮或过暗的颜色，确保文字清晰。": "Colors are saved separately for light and dark modes. Brightness adjusts for readability.",
+  "浅色和深色分别保存。聊天底色自动降低饱和度，配色会按文字对比度调整。": "Light and dark palettes are saved separately. Backgrounds are muted and colors adjusted for readability.",
   "无法转发此媒体：缺少 Telegram 文件标识": "Cannot forward this media: missing Telegram file identifier",
   "账号已切换，发送已取消": "Account changed; sending was cancelled",
   "此消息暂不支持显示，请使用 Telegram 查看": "This message is not supported yet. View it in Telegram.",

@@ -5,15 +5,17 @@
 :root,
 [data-theme="notgram-light"] {
   color-scheme: light;
-  --wallpaper-glow: #ffdbbd;
+  --wallpaper-shade: rgb(0 0 0 / 7%);
+  --wallpaper-light: rgb(255 255 255 / 68%);
+  --wallpaper-dot: rgb(0 0 0 / 12%);
   /* Accent, canvas, incoming and outgoing bubbles, in that order. */
   --palette-original: var(--base-accent) var(--base-canvas) var(--base-incoming) var(--base-outgoing);
-  --palette-lagoon: #006d8c #dfedf2 #f9fdff #c5edf6;
-  --palette-grove: #176950 #e2eee6 #fbfefa #ccecdc;
-  --palette-apricot: #a04e16 #f4e9df #fffdfa #ffe2c5;
-  --palette-rose: #ae395f #f4e5eb #fffafb #ffdae5;
-  --palette-iris: #6a44b7 #ece7f6 #fdfbff #e5dcff;
-  --base-canvas: #e5eaf4;
+  --palette-lagoon: #006d8c #e5eaeb #f9fdff #c5edf6;
+  --palette-grove: #176950 #e5ebe7 #fbfefa #ccecdc;
+  --palette-apricot: #a04e16 #edeae7 #fffdfa #ffe2c5;
+  --palette-rose: #ae395f #eee8eb #fffafb #ffdae5;
+  --palette-iris: #6a44b7 #eae8ee #fdfbff #e5dcff;
+  --base-canvas: #e7e9ed;
   --color-bg-canvas: var(--picked-canvas, var(--base-canvas));
   --color-bg-surface: #ffffff;
   --color-bg-surface-hover: #f3f6fb;
@@ -73,14 +75,16 @@
 
 [data-theme="notgram-dark"] {
   color-scheme: dark;
-  --wallpaper-glow: #4c3044;
+  --wallpaper-shade: rgb(0 0 0 / 32%);
+  --wallpaper-light: rgb(255 255 255 / 5%);
+  --wallpaper-dot: rgb(255 255 255 / 13%);
   --palette-original: var(--base-accent) var(--base-canvas) var(--base-incoming) var(--base-outgoing);
-  --palette-lagoon: #6dd5ef #101e27 #1d303b #154955;
-  --palette-grove: #79dbb3 #101e1b #20332e #1f483a;
-  --palette-apricot: #ffb779 #241b17 #352923 #553522;
-  --palette-rose: #ffa7c0 #241820 #35242e #572c40;
-  --palette-iris: #c5adff #1c182a #2e2940 #413461;
-  --base-canvas: #121620;
+  --palette-lagoon: #6dd5ef #16181a #1d303b #154955;
+  --palette-grove: #79dbb3 #151917 #20332e #1f483a;
+  --palette-apricot: #ffb779 #1d1b19 #352923 #553522;
+  --palette-rose: #ffa7c0 #1e1a1c #35242e #572c40;
+  --palette-iris: #c5adff #1b191d #2e2940 #413461;
+  --base-canvas: #151719;
   --color-bg-canvas: var(--picked-canvas, var(--base-canvas));
   --color-bg-surface: #1a202c;
   --color-bg-surface-hover: #242d3d;
@@ -144,15 +148,15 @@
   --color-text-link: var(--picked-link);
 }
 
-/* Keep the wallpaper stationary behind the scrolling conversation. */
+/* Texture changes lightness only, independent of the accent and bubble colors. */
 [data-theme] {
   --wallpaper-soft:
-    radial-gradient(ellipse 78% 80% at 0% 8%, color-mix(in srgb, var(--color-accent) 27%, transparent), transparent 88%),
-    radial-gradient(ellipse 68% 96% at 103% 96%, color-mix(in srgb, var(--color-accent) 22%, transparent), transparent 90%),
-    radial-gradient(ellipse 70% 58% at 80% 12%, color-mix(in srgb, var(--color-message-outgoing) 72%, transparent), transparent),
-    radial-gradient(ellipse 85% 78% at 12% 100%, var(--wallpaper-glow), transparent 82%),
-    linear-gradient(125deg, transparent 16%, color-mix(in srgb, var(--color-bg-surface) 55%, transparent) 52%, transparent 85%);
-  --wallpaper-dots: radial-gradient(circle, color-mix(in srgb, var(--color-accent) 26%, transparent) 1px, transparent 1.25px);
+    radial-gradient(ellipse 75% 76% at 0% 0%, var(--wallpaper-shade), transparent 88%),
+    radial-gradient(ellipse 70% 80% at 100% 96%, var(--wallpaper-shade), transparent 92%),
+    radial-gradient(ellipse 68% 64% at 82% 10%, var(--wallpaper-light), transparent),
+    radial-gradient(ellipse 64% 62% at 10% 85%, var(--wallpaper-light), transparent),
+    linear-gradient(135deg, transparent 30%, var(--wallpaper-light) 51%, transparent 74%);
+  --wallpaper-dots: radial-gradient(circle, var(--wallpaper-dot) 0.9px, transparent 1.2px);
 }
 [data-background-style="soft"] { --color-surface-texture: var(--wallpaper-soft); }
 [data-background-style="dots"] { --color-surface-texture: var(--wallpaper-dots); }

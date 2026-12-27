@@ -38,6 +38,8 @@ describe("chat colors", () => {
           const b = luminance(bubble) + 0.05;
           expect(scheme === "dark" ? a / b : b / a).toBeGreaterThanOrEqual(4.5);
         }
+        const rgb = colors.canvas.match(/[a-f\d]{2}/gi)!.map(channel => parseInt(channel, 16));
+        expect(Math.max(...rgb) - Math.min(...rgb)).toBeLessThanOrEqual(scheme === "dark" ? 4 : 6);
         expect(raw.canvas).toBe(accent);
       }
     }

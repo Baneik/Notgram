@@ -25,10 +25,24 @@ export function readPreset(id: PaletteId): ChatColors {
   return { accent, canvas, incoming, outgoing };
 }
 
+const channelsOf = (hex: string) => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+const toHex = (channels: number[]) => "#" + channels.map(c => Math.round(c).toString(16).padStart(2, "0")).join("");
+
+// Limit channel spread around the chosen shade without washing dark backgrounds
+// toward white. Keep the original picker value for future edits and backups.
+function mutedCanvas(hex: string, dark: boolean) {
+  const rgb = channelsOf(hex);
+  const spread = Math.max(...rgb) - Math.min(...rgb);
+  const limit = dark ? 4 : 6;
+  if (spread <= limit) return hex;
+  const gray = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+  return toHex(rgb.map(c => gray + (c - gray) * limit / spread));
+}
+
 // Move only out-of-range colors toward black or white. Protect foreground
 // contrast even when two independently picked colors start out identical.
 function boundLuminance(hex: string, minimum: number, maximum: number) {
-  const rgb = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+  const rgb = channelsOf(hex);
   const luminance = (channels: number[]) => {
     const [r, g, b] = channels.map(c => c / 255).map(c =>
       c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
@@ -46,15 +60,16 @@ function boundLuminance(hex: string, minimum: number, maximum: number) {
     if (lighten ? level < minimum : level > maximum) low = mid;
     else high = mid;
   }
-  return "#" + mix(high).map(c => c.toString(16).padStart(2, "0")).join("");
+  return toHex(mix(high));
 }
 
 export function readableColors(colors: ChatColors, scheme: ColorScheme): ChatColors {
   const dark = scheme === "dark";
+  const canvas = mutedCanvas(colors.canvas, dark);
   const bubble = (color: string) => dark ? boundLuminance(color, 0, 0.055) : boundLuminance(color, 0.73, 1);
   return {
     accent: dark ? boundLuminance(colors.accent, 0.44, 1) : boundLuminance(colors.accent, 0, 0.12),
-    canvas: dark ? boundLuminance(colors.canvas, 0, 0.045) : boundLuminance(colors.canvas, 0.66, 1),
+    canvas: dark ? boundLuminance(canvas, 0, 0.045) : boundLuminance(canvas, 0.66, 1),
     incoming: bubble(colors.incoming),
     outgoing: bubble(colors.outgoing),
   };
