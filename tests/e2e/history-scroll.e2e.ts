@@ -228,7 +228,12 @@ test("the first small upward wheel keeps its reading anchor through a late resiz
       .find(row => row.getBoundingClientRect().bottom <= element.getBoundingClientRect().top);
     if (!above) throw new Error("No mounted virtual row above the viewport");
     const baseline = latest.getBoundingClientRect().top;
-    const height = element.scrollHeight;
+    // The virtual prefix can be remeasured in the same frame. Verify the
+    // resized row itself and make sure no estimated space appears after the tail.
+    const height = above.getBoundingClientRect().height;
+    const bottomDistance = () => element.scrollHeight - element.clientHeight - element.scrollTop;
+    const initialDistance = bottomDistance();
+    const distanceChanges: number[] = [];
     const offsets: number[] = [];
     // Deliver a late height change after the first wheel event leaves the tail.
     await new Promise<void>(resolve => requestAnimationFrame(() => {
@@ -237,12 +242,14 @@ test("the first small upward wheel keeps its reading anchor through a late resiz
     }));
     for (let frame = 0; frame < 12; frame++) {
       offsets.push(latest.getBoundingClientRect().top - baseline);
+      distanceChanges.push(bottomDistance() - initialDistance);
       await new Promise<void>(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
     }
-    return { growth: element.scrollHeight - height, offsets };
+    return { growth: above.getBoundingClientRect().height - height, offsets, distanceChanges };
   });
-  expect(result.growth).toBeGreaterThanOrEqual(159);
+  expect(result.growth).toBeCloseTo(160, 0);
   expect(Math.max(...result.offsets.map(Math.abs)), JSON.stringify(result)).toBeLessThanOrEqual(1);
+  expect(Math.max(...result.distanceChanges.map(Math.abs)), JSON.stringify(result)).toBeLessThanOrEqual(1);
 
   await page.mouse.wheel(0, 120);
   await expect(list).not.toHaveClass(/is-detached/);
