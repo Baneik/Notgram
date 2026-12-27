@@ -77,7 +77,12 @@ export function ConversationPhoto({ source, fallback, alt, cover, onReady, onDim
 
   const previous = loaded?.source === source ? getPhotoPreview(source, loaded.size)?.url : undefined;
   const prepared = failed === source ? undefined : cached?.url ?? previous;
-  const displaySource = prepared ?? (failed === source ? source : fallback !== failedFallback ? fallback : undefined);
+  // When the original arrives, keep the decoded thumbnail node until its
+  // replacement is ready. Going back to the raw thumbnail starts another decode.
+  const thumbnail = !prepared && failed !== source && size && fallback && fallback !== source
+    ? getPhotoPreview(fallback, size)?.url : undefined;
+  const displaySource = prepared ?? (failed === source ? source
+    : fallback !== failedFallback ? thumbnail ?? fallback : undefined);
   return <span className="conversation-photo" ref={ref}>
     {displaySource && <StableImage
       retainWhileLoading
@@ -85,7 +90,7 @@ export function ConversationPhoto({ source, fallback, alt, cover, onReady, onDim
       src={displaySource}
       alt={alt}
       decoding="async"
-      data-photo-preview={prepared ? "true" : undefined}
+      data-photo-preview={prepared || thumbnail ? "true" : undefined}
       onReady={onReady}
       onLoad={event => {
         if (!prepared && displaySource === source) {
@@ -98,7 +103,10 @@ export function ConversationPhoto({ source, fallback, alt, cover, onReady, onDim
           if (size) invalidatePhotoPreview(source, size);
           setLoaded(undefined);
           setFailed(source);
-        } else setFailedFallback(fallback);
+        } else {
+          if (thumbnail && fallback && size) invalidatePhotoPreview(fallback, size);
+          setFailedFallback(fallback);
+        }
       }}
     />}
   </span>;

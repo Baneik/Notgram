@@ -27,6 +27,29 @@ const upgrade = (page: Page, source: string) => page.evaluate(async (source) => 
     }))) });
 }, source);
 
+// ConversationPhoto decodes generated previews. Match the displayed blob to
+// the requested source so an older, still visible thumbnail cannot pass.
+const expectPreview = async (page: Page, source: string) => {
+  await expect.poll(() => page.evaluate(async ({ selector, source }) => {
+    const { latestPhotoPreview } = await import("/src/media/photoPreview.ts" as string) as typeof import("../../src/media/photoPreview");
+    const expected = latestPhotoPreview(`/mock-video-poster.jpg?${source}`, false)?.value.url;
+    const displayed = document.querySelector<HTMLImageElement>(`${selector} img[data-image-state="ready"]:not([data-image-retained])`);
+    return Boolean(expected && displayed?.currentSrc === expected && getComputedStyle(displayed).opacity === "1");
+  }, { selector: rowSelector, source })).toBe(true);
+};
+
+const holdNextPreview = (page: Page) => page.evaluate(selector => {
+  const decode = HTMLImageElement.prototype.decode;
+  HTMLImageElement.prototype.decode = function () {
+    if (!this.closest(selector) || !this.currentSrc.startsWith("blob:")) return decode.call(this);
+    HTMLImageElement.prototype.decode = decode;
+    return new Promise<void>(resolve => Object.assign(window, { releaseHandoffDecode: () => resolve(decode.call(this)) }));
+  };
+}, rowSelector);
+
+const releasePreview = (page: Page) => page.evaluate(() =>
+  (window as unknown as { releaseHandoffDecode: () => void }).releaseHandoffDecode());
+
 test("thumbnail stays painted in the same node throughout a delayed original upgrade", async ({ page }) => {
   await page.route("**/mock-video-poster.jpg?original-delay", async (route) => {
     await new Promise(resolve => setTimeout(resolve, 400));
@@ -35,7 +58,7 @@ test("thumbnail stays painted in the same node throughout a delayed original upg
   await page.goto("/");
   await expect(page.locator(".message-list")).toHaveAttribute("aria-busy", "false");
   await seedPhoto(page);
-  await expect(page.locator(`${rowSelector} img`)).toHaveCSS("opacity", "1");
+  await expectPreview(page, "thumb");
   await expect(page.locator(`${rowSelector} .photo-preview`)).toBeInViewport();
   await expect.poll(() => page.locator(".message-list").evaluate(async list => {
     const positions = [];
@@ -60,9 +83,12 @@ test("thumbnail stays painted in the same node throughout a delayed original upg
     Object.assign(window, { handoffFrames: frames });
     requestAnimationFrame(sample);
   }, rowSelector);
+  await holdNextPreview(page);
   await upgrade(page, "original-delay");
+  await page.waitForFunction(() => "releaseHandoffDecode" in window);
   await expect(page.locator(`${rowSelector} img[data-image-retained]`)).toHaveCount(1);
-  await expect(page.locator(`${rowSelector} img[src$="original-delay"]`)).toHaveAttribute("data-image-state", "ready");
+  await releasePreview(page);
+  await expectPreview(page, "original-delay");
   await page.waitForTimeout(400);
   const frames = await page.evaluate(() => (window as unknown as {
     handoffFrames: Array<{ painted: boolean; oldNode: boolean; top: number; height: number }>;
@@ -80,28 +106,24 @@ test("failed and superseded upgrades cannot erase a decoded thumbnail or the fin
   await page.goto("/");
   await expect(page.locator(".message-list")).toHaveAttribute("aria-busy", "false");
   await seedPhoto(page);
-  await expect(page.locator(`${rowSelector} img`)).toHaveCSS("opacity", "1");
+  await expectPreview(page, "thumb");
   const original = await page.locator(`${rowSelector} img`).elementHandle();
+  const failed = page.waitForResponse("**/mock-video-poster.jpg?broken");
   await upgrade(page, "broken");
-  await expect(page.locator(`${rowSelector} img[src$="thumb"]`)).toHaveCSS("opacity", "1");
+  expect((await failed).status()).toBe(404);
+  await expectPreview(page, "thumb");
   expect(await original!.evaluate(node => node.isConnected)).toBe(true);
-  await page.evaluate(() => {
-    const decode = HTMLImageElement.prototype.decode;
-    HTMLImageElement.prototype.decode = function () {
-      if (this.currentSrc.endsWith("obsolete")) return new Promise<void>(resolve => Object.assign(window, { releaseHandoffDecode: resolve }));
-      return decode.call(this);
-    };
-  });
+  await holdNextPreview(page);
   await upgrade(page, "obsolete");
   await page.waitForFunction(() => "releaseHandoffDecode" in window);
   expect(await original!.evaluate(node => node.isConnected && getComputedStyle(node).opacity === "1")).toBe(true);
   await upgrade(page, "final");
-  await expect(page.locator(`${rowSelector} img[src$="final"]`)).toHaveAttribute("data-image-state", "ready");
-  await page.evaluate(() => (window as unknown as { releaseHandoffDecode: () => void }).releaseHandoffDecode());
+  await expectPreview(page, "final");
+  await releasePreview(page);
   await page.waitForTimeout(100);
   await expect(page.locator(`${rowSelector} img`)).toHaveCount(1);
   await expect(page.locator(`${rowSelector} img`)).toHaveCSS("opacity", "1");
-  await expect(page.locator(`${rowSelector} img`)).toHaveAttribute("src", /final$/);
+  await expectPreview(page, "final");
 });
 
 test("heavy image navigation never copies pixels or encodes PNG", async ({ page }) => {
