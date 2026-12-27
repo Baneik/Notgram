@@ -202,8 +202,8 @@ test("muted chats use a neutral unread badge", async ({ page }) => {
   const regularBadge = regularRow.locator(".unread-count");
 
   await expect(mutedBadge).toHaveClass(/is-muted/);
-  await expect(mutedBadge).toHaveCSS("background-color", await themeColor(page, "--color-text-secondary"));
-  await expect(regularBadge).not.toHaveCSS("background-color", await themeColor(page, "--color-text-secondary"));
+  await expect(mutedBadge).toHaveCSS("background-color", await themeColor(page, "--color-bg-control-hover"));
+  await expect(regularBadge).toHaveCSS("background-color", await themeColor(page, "--color-unread-badge"));
   await expect(page.locator(".chat-list[data-active=true] .chat-row .lucide-volume-x")).toHaveCount(0);
 });
 

@@ -580,13 +580,16 @@ for (const theme of ["notgram-light", "notgram-dark"]) {
         buttonText: ratio(token("--color-text-on-accent"), token("--color-accent")),
         administrator: ratio(token("--color-admin"), token("--color-admin-soft")),
         audio: ratio(token("--color-audio-accent"), token("--color-audio-surface")),
+        badgeSeparation: ratio(token("--color-unread-badge"), token("--color-attention-badge")),
+        unread: ratio(token("--color-unread-badge-text"), token("--color-unread-badge")),
         attention: ratio(token("--color-attention-badge-text"), token("--color-attention-badge")),
         secondaryText: ratio(token("--color-text-secondary"), token("--color-bg-surface")),
         accentText: ratio(token("--color-accent"), token("--color-bg-surface")),
       };
     });
 
-    const { canvasSurface, surfaceBorder, surfaceStrongBorder, ...textRatios } = contrast;
+    const { canvasSurface, surfaceBorder, surfaceStrongBorder, badgeSeparation, ...textRatios } = contrast;
+    expect(badgeSeparation).toBeGreaterThanOrEqual(3);
     if (theme === "notgram-light") {
       expect(canvasSurface).toBeGreaterThanOrEqual(1.2);
       expect(surfaceBorder).toBeGreaterThanOrEqual(1.45);
