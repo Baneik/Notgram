@@ -1332,21 +1332,23 @@ export function App() {
           </Profiler></ConversationSurface>
         )}
       </main>
-      {forumManagerOpen && activeChat && <ForumTopicManagerDialog
-        key={`${activeAccountId}:${activeChat.id}`}
-        chat={activeChat} topics={activeTopics} loading={forumTopicsLoading.has(activeChat.id)}
-        onClose={() => setForumManagerIdentity(undefined)}
-        onSelectTopic={topicId => {
-          const state = telegramStore.getState();
-          if (state.activeAccountId !== activeAccountId || state.activeChatId !== activeChat.id) return;
-          setForumManagerIdentity(undefined); openForumTopic(topicId);
-        }}
-        onCreateTopic={name => createForumTopic(activeChat.id, name)}
-        onEditTopic={(topicId, name) => editForumTopic(activeChat.id, topicId, name)}
-        onSetTopicClosed={(topicId, closed) => setForumTopicClosed(activeChat.id, topicId, closed)}
-        onSetTopicPinned={(topicId, pinned) => setForumTopicPinned(activeChat.id, topicId, pinned)}
-        onDeleteTopic={topicId => deleteForumTopic(activeChat.id, topicId)}
-      />}
+      <MotionPresence present={forumManagerOpen}>
+        {forumManagerOpen && activeChat ? <ForumTopicManagerDialog
+          key={`${activeAccountId}:${activeChat.id}`}
+          chat={activeChat} topics={activeTopics} loading={forumTopicsLoading.has(activeChat.id)}
+          onClose={() => setForumManagerIdentity(undefined)}
+          onSelectTopic={topicId => {
+            const state = telegramStore.getState();
+            if (state.activeAccountId !== activeAccountId || state.activeChatId !== activeChat.id) return;
+            setForumManagerIdentity(undefined); openForumTopic(topicId);
+          }}
+          onCreateTopic={name => createForumTopic(activeChat.id, name)}
+          onEditTopic={(topicId, name) => editForumTopic(activeChat.id, topicId, name)}
+          onSetTopicClosed={(topicId, closed) => setForumTopicClosed(activeChat.id, topicId, closed)}
+          onSetTopicPinned={(topicId, pinned) => setForumTopicPinned(activeChat.id, topicId, pinned)}
+          onDeleteTopic={topicId => deleteForumTopic(activeChat.id, topicId)}
+        /> : null}
+      </MotionPresence>
       {accountSwitching && (
         <div className="account-switch-overlay" role="status" aria-live="polite">
           <LoaderCircle className="spin" size={20} />

@@ -406,7 +406,10 @@ test("background visibility pauses continuous motion and resumes it on return", 
     const spinner = document.createElement("span");
     spinner.dataset.motionTestSpinner = "true";
     spinner.className = "spin";
-    document.body.append(spinner);
+    const loader = document.createElement("div");
+    loader.className = "conversation-entry-loader";
+    loader.append(document.createElement("span"));
+    document.body.append(spinner, loader);
   });
 
   await page.getByRole("button", { name: "播放 评审跟进.m4a" }).click();
@@ -426,6 +429,7 @@ test("background visibility pauses continuous motion and resumes it on return", 
   await expect(page.locator("html")).toHaveAttribute("data-motion-runtime", "paused");
   await expect(disc).toHaveCSS("animation-play-state", "paused");
   await expect(spinner).toHaveCSS("animation-play-state", "paused");
+  await expect(page.locator(".conversation-entry-loader span")).toHaveCSS("animation-play-state", "paused");
   const pausedFrame = await disc.evaluate(async element => {
     await Promise.all(element.getAnimations().map(animation => animation.ready));
     const frame = getComputedStyle(element).transform;
@@ -441,6 +445,7 @@ test("background visibility pauses continuous motion and resumes it on return", 
   ).__setMotionVisibility?.("visible"));
   await expect(page.locator("html")).toHaveAttribute("data-motion-runtime", "active");
   await expect(disc).toHaveCSS("animation-play-state", "running");
+  await expect(page.locator(".conversation-entry-loader span")).toHaveCSS("animation-play-state", "running");
   await expect.poll(angle).not.toBe(pausedFrame);
   await expect(spinner).toHaveCSS("animation-play-state", "running");
 });

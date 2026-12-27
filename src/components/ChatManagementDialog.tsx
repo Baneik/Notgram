@@ -5,6 +5,7 @@ import type { Chat, ChatEventPage, ChatManagement, ChatMemberStatusInput, ChatPe
 import { useModalFocus } from "../hooks/useModalFocus";
 import { Avatar } from "./Avatar";
 import { ConfirmActionDialog } from "./ConfirmActionDialog";
+import { MotionPresence } from "./MotionPresence";
 import { ManagementMemberPanel } from "./ManagementMemberPanel";
 import { ManagementSettingsPanel } from "./ManagementSettingsPanel";
 import { ManagementInvitesPanel, type ManagementInvitesProps } from "./ManagementInvitesPanel";
@@ -89,7 +90,9 @@ export function ChatManagementDialog(props: Props) {
           </>}
         </div></div>
     </section></div>
-    {discard && <ConfirmActionDialog title={translate("放弃未保存的修改？")} description={translate("离开此页面后，未保存的修改将被丢弃。")} confirmLabel={translate("放弃修改")} onConfirm={async () => { setDirty(false); discard(); return true; }} onClose={() => setDiscard(undefined)} />}
+    <MotionPresence present={Boolean(discard)}>
+      {discard ? <ConfirmActionDialog title={translate("放弃未保存的修改？")} description={translate("离开此页面后，未保存的修改将被丢弃。")} confirmLabel={translate("放弃修改")} onConfirm={async () => { setDirty(false); discard(); return true; }} onClose={() => setDiscard(undefined)} /> : null}
+    </MotionPresence>
   </>;
 }
 
@@ -122,6 +125,8 @@ function ManagementOwnership({ chat, management, onSearch, onTransfer, onDirtyCh
   const availability = management.ownershipTransfer;
   const reason = availability?.reason === "passwordNeeded" ? translate("需要先为 Telegram 账号启用两步验证") : availability?.reason === "passwordTooFresh" ? translate("两步验证启用时间过短") : availability?.reason === "sessionTooFresh" ? translate("当前登录会话时间过短") : translate("当前会话暂时不能转移所有权");
   return <section className="management-card management-ownership"><h3>{translate("转移所有者")}</h3><p className="management-hint">{translate("新所有者将获得完整控制权。转移需要 Telegram 两步验证密码。")}</p>{!management.capabilities.canTransferOwnership ? <p role="status">{reason}{availability?.retryAfter ? ` · ${translate("约 {{hours}} 小时后重试", { hours: Math.ceil(availability.retryAfter / 3600) })}` : ""}</p> : <><label className="management-search"><Search size={16} /><input aria-label={translate("搜索新的所有者")} value={query} maxLength={128} disabled={busy} onChange={event => setQuery(event.target.value)} placeholder={translate("搜索新的所有者")} /></label><div className="management-people">{page?.members.filter(member => (member.status === "member" || member.status === "administrator") && !member.user.isBot).map(member => <label className="management-contact-row" key={member.user.id}><input type="radio" name="ownership-candidate" checked={selected?.id === member.user.id} disabled={busy} onChange={() => setSelected(member.user)} /><Avatar avatar={member.user.avatar} size="small" /><span>{member.user.displayName}</span></label>)}</div>{loading && <p role="status" className="management-empty">{translate("正在加载")}</p>}{failed && <p role="alert">{translate("读取失败，请重试")}<button className="dialog-secondary" type="button" onClick={() => setRetry(value => value + 1)}>{translate("重试")}</button></p>}{!loading && !failed && !page?.members.length && <p className="management-empty">{translate("没有符合条件的成员")}</p>}{selected && <p>{translate("新的所有者：{{name}}", { name: selected.displayName })}</p>}<label className="management-field"><span>{translate("两步验证密码")}</span><input type="password" autoComplete="off" value={password} disabled={busy} onChange={event => setPassword(event.target.value)} /></label><button className="dialog-danger" type="button" disabled={busy || !selected || !password.trim()} onClick={() => setConfirm(true)}>{translate("转移所有者")}</button></>}
-    {confirm && selected && <ConfirmActionDialog title={translate("确认转移所有权")} description={translate("将完整控制权交给 {{name}}，请确认对象。", { name: selected.displayName })} confirmLabel={translate("转移所有者")} error={translate("操作失败，请重试")} onConfirm={async () => { setBusy(true); try { const ok = await onTransfer(selected.id, password); if (ok) { setPassword(""); setSelected(undefined); } return ok; } finally { setBusy(false); } }} onClose={() => setConfirm(false)} />}
+    <MotionPresence present={Boolean(confirm && selected)}>
+      {confirm && selected ? <ConfirmActionDialog title={translate("确认转移所有权")} description={translate("将完整控制权交给 {{name}}，请确认对象。", { name: selected.displayName })} confirmLabel={translate("转移所有者")} error={translate("操作失败，请重试")} onConfirm={async () => { setBusy(true); try { const ok = await onTransfer(selected.id, password); if (ok) { setPassword(""); setSelected(undefined); } return ok; } finally { setBusy(false); } }} onClose={() => setConfirm(false)} /> : null}
+    </MotionPresence>
   </section>;
 }

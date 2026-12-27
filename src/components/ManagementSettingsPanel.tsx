@@ -5,6 +5,7 @@ import { CHAT_PERMISSION_LABELS, DEFAULT_CHAT_PERMISSIONS } from "../telegram/ch
 import type { Chat, ChatManagement, ChatPermissions, UpdateChatManagementInput } from "../telegram/types";
 import { Avatar } from "./Avatar";
 import { ConfirmActionDialog } from "./ConfirmActionDialog";
+import { MotionPresence } from "./MotionPresence";
 
 interface Props {
   chat: Chat;
@@ -106,6 +107,8 @@ export function ManagementSettingsPanel({ chat, management, linkedChats, section
       <div className="management-filter-row"><button className="dialog-secondary" type="button" disabled={busy} onClick={() => setPermissions({ ...DEFAULT_CHAT_PERMISSIONS })}>{translate("标准权限")}</button><button className="dialog-secondary" type="button" disabled={busy} onClick={() => setPermissions(Object.fromEntries(Object.keys(permissions).map(key => [key, false])) as ChatPermissions)}>{translate("只读模式")}</button></div>
       <div className="management-switch-list">{(Object.keys(CHAT_PERMISSION_LABELS) as (keyof ChatPermissions)[]).filter(key => key !== "canCreateTopics" || chat.isForum).map(key => <label key={key}><span>{CHAT_PERMISSION_LABELS[key]}</span><input type="checkbox" checked={permissions[key]} disabled={busy} onChange={event => setPermissions(value => ({ ...value, [key]: event.target.checked }))} /></label>)}</div>
       <div className="management-savebar"><span>{permissionsDirty ? translate("有未保存的修改") : ""}</span>{saveButton(translate("保存默认权限"), !permissionsDirty, () => void run(() => onPermissions(permissions)))}</div></section>}
-    {confirmation && <ConfirmActionDialog title={confirmation.title} description={confirmation.description} confirmLabel={translate("确认")} onConfirm={confirmation.run} error={translate("操作失败，请重试")} onClose={() => setConfirmation(undefined)} />}
+    <MotionPresence present={Boolean(confirmation)}>
+      {confirmation ? <ConfirmActionDialog title={confirmation.title} description={confirmation.description} confirmLabel={translate("确认")} onConfirm={confirmation.run} error={translate("操作失败，请重试")} onClose={() => setConfirmation(undefined)} /> : null}
+    </MotionPresence>
   </>;
 }

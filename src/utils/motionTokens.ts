@@ -38,7 +38,7 @@ export const motionLifecycleTiming = {
   exitFallbackBuffer: 40,
   popoverHoverClose: 80,
   historyScrollbarSettle: 120,
-  messageRemoval: 220,
+  messageRemoval: motionDuration.slow,
   popoverHoverOpen: 260,
   messageRemovalSettle: 300,
   messageEntranceClaim: 1_000,

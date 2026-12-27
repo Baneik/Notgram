@@ -36,8 +36,6 @@
   --motion-duration-fast: 120ms;
   --motion-duration-standard: 180ms;
   --motion-duration-slow: 220ms;
-  --motion-duration-message-removal: 220ms;
-  --motion-duration-link: 300ms;
   --motion-duration-attention: 800ms;
   --motion-duration-continuous: 900ms;
   --motion-distance-near: 4px;
@@ -45,7 +43,6 @@
   --motion-ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
   --motion-ease-standard: cubic-bezier(0.2, 0.75, 0.25, 1);
   --motion-ease-exit: cubic-bezier(0.4, 0, 1, 1);
-  --motion-ease-link: cubic-bezier(0.86, 0, 0.07, 1);
 }
 
 * { box-sizing: border-box; letter-spacing: 0; }
@@ -62,6 +59,7 @@ button { color: inherit; }
 .spin { animation: spin var(--motion-duration-continuous) linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .motion-background-paused .spin,
+.motion-background-paused .conversation-entry-loader span,
 .motion-background-paused .pending-message-caret > span,
 .motion-background-paused .rich-streaming-indicator > span,
 .motion-background-paused .message-target-highlight {
@@ -88,7 +86,7 @@ html.reduce-motion *, html.reduce-motion *::before, html.reduce-motion *::after 
 }
 @keyframes motion-surface-out {
   from { opacity: 1; transform: translateY(0) scale(1); }
-  to { opacity: 0; transform: translateY(var(--motion-distance-near)) scale(0.995); }
+  to { opacity: 0; transform: translateY(var(--motion-distance-standard)) scale(0.99); }
 }
 @keyframes motion-pop-in {
   from { opacity: 0; }
@@ -100,7 +98,7 @@ html.reduce-motion *, html.reduce-motion *::before, html.reduce-motion *::after 
 }
 @keyframes motion-toast-out {
   from { opacity: 1; transform: translateY(0); }
-  to { opacity: 0; transform: translateY(var(--motion-distance-near)); }
+  to { opacity: 0; transform: translateY(var(--motion-distance-standard)); }
 }
 @keyframes motion-popover-in {
   from { opacity: 0; transform: translateY(var(--motion-popover-offset, calc(var(--motion-distance-near) * -1))) scale(0.99); }
@@ -108,7 +106,7 @@ html.reduce-motion *, html.reduce-motion *::before, html.reduce-motion *::after 
 }
 @keyframes motion-popover-out {
   from { opacity: 1; transform: translateY(0) scale(1); }
-  to { opacity: 0; transform: translateY(var(--motion-popover-offset, calc(var(--motion-distance-near) * -1))) scale(0.995); }
+  to { opacity: 0; transform: translateY(var(--motion-popover-offset, calc(var(--motion-distance-near) * -1))) scale(0.99); }
 }
 @keyframes motion-drawer-in {
   from { opacity: 0; transform: translateX(var(--motion-distance-standard)); }
@@ -128,7 +126,7 @@ html.reduce-motion *, html.reduce-motion *::before, html.reduce-motion *::after 
 }
 @keyframes motion-status-out {
   from { opacity: 1; transform: translateY(0); }
-  to { opacity: 0; transform: translateY(calc(var(--motion-distance-near) * -1)); }
+  to { opacity: 0; transform: translateY(var(--motion-distance-near)); }
 }
 @keyframes motion-feedback-pop {
   0% { opacity: 0.72; transform: scale(0.96); }
@@ -139,18 +137,18 @@ html.reduce-motion *, html.reduce-motion *::before, html.reduce-motion *::after 
   to { opacity: 1; }
 }
 .dialog-backdrop, .profile-backdrop, .message-delete-backdrop, .media-viewer-backdrop {
-  animation: motion-backdrop-in var(--motion-duration-standard) var(--motion-ease-standard) both;
+  animation: motion-backdrop-in var(--motion-duration-standard) var(--motion-ease-enter) both;
 }
 .dialog-backdrop > *, .profile-backdrop > *, .message-delete-backdrop > *, .media-viewer-backdrop > * {
-  animation: motion-surface-in var(--motion-duration-slow) var(--motion-ease-standard) both;
+  animation: motion-surface-in var(--motion-duration-slow) var(--motion-ease-enter) both;
 }
 .chat-action-menu, .bot-suggestion-panel, .inline-query-panel, .emoji-picker {
-  animation: motion-pop-in var(--motion-duration-fast) var(--motion-ease-standard) both;
+  animation: motion-popover-in var(--motion-duration-standard) var(--motion-ease-enter) both;
 }
 .context-menu-surface, .native-context-menu, .native-context-menu-children, .message-action-menu {
   animation: motion-pop-in var(--motion-duration-context-menu) var(--motion-ease-standard) both;
 }
-.runtime-error, .operation-error { animation: motion-toast-in var(--motion-duration-standard) var(--motion-ease-standard) both; }
+.runtime-error, .operation-error { animation: motion-toast-in var(--motion-duration-standard) var(--motion-ease-enter) both; }
 .motion-presence { display: contents; }
 .motion-presence[data-motion-state="exiting"] > * { pointer-events: none !important; }
 .motion-presence[data-motion-variant="modal"]:not([data-motion-state="exiting"]) > *,
@@ -166,11 +164,14 @@ html.reduce-motion *, html.reduce-motion *::before, html.reduce-motion *::after 
 .motion-presence[data-motion-variant="toast"]:not([data-motion-state="exiting"]) > * {
   animation: motion-toast-in var(--motion-duration-standard) var(--motion-ease-enter) both;
 }
+.motion-presence[data-motion-variant="inline"]:not([data-motion-state="exiting"]) > * {
+  animation: motion-status-in var(--motion-duration-standard) var(--motion-ease-enter) both;
+}
 .motion-presence[data-motion-variant="popover"]:not([data-motion-state="exiting"]) > * {
-  animation: motion-popover-in var(--motion-duration-fast) var(--motion-ease-enter) both;
+  animation: motion-popover-in var(--motion-duration-standard) var(--motion-ease-enter) both;
 }
 .motion-presence[data-motion-variant="status"]:not([data-motion-state="exiting"]) > * {
-  animation: motion-status-in var(--motion-duration-standard) var(--motion-ease-enter) both;
+  animation: motion-status-in var(--motion-duration-fast) var(--motion-ease-enter) both;
 }
 .motion-presence[data-motion-state="exiting"][data-motion-variant="modal"] > *,
 .motion-presence[data-motion-state="exiting"][data-motion-variant="drawer"] > * {
@@ -188,7 +189,7 @@ html.reduce-motion *, html.reduce-motion *::before, html.reduce-motion *::after 
 .motion-presence[data-motion-state="exiting"][data-motion-variant="popover"] > * {
   animation: motion-popover-out var(--motion-duration-fast) var(--motion-ease-exit) both;
 }
-.motion-presence[data-motion-state="exiting"][data-motion-variant="status"] > * {
+.motion-presence[data-motion-state="exiting"]:is([data-motion-variant="status"], [data-motion-variant="inline"]) > * {
   animation: motion-status-out var(--motion-duration-fast) var(--motion-ease-exit) both;
 }
 /* WAAPI owns each transient layer so reversals can retain the current frame. */
@@ -1023,7 +1024,7 @@ html.is-resizing-sidebar, html.is-resizing-sidebar * { cursor: col-resize !impor
 .conversation-entry-label { font-size: 12px; color: var(--muted); }
 @keyframes conversation-entry-pulse {
   0%, 70%, 100% { opacity: 0.35; transform: translateY(0); }
-  35% { opacity: 1; transform: translateY(-4px); }
+  35% { opacity: 1; transform: translateY(calc(-1 * var(--motion-distance-near))); }
 }
 @keyframes conversation-entry-reveal { from { opacity: 0; } to { opacity: 1; } }
 .message-list-shell.has-pinned-message-banner .message-positioning-placeholder { top: 44px; }
@@ -1134,20 +1135,20 @@ html.is-resizing-sidebar, html.is-resizing-sidebar * { cursor: col-resize !impor
 }
 .message-source-locate:hover { color: var(--accent); background: var(--accent-soft); border-color: var(--color-border-focus); box-shadow: 0 3px 9px var(--color-shadow); }
 .message-source-locate:focus-visible { color: var(--accent); background: var(--accent-soft); border-color: var(--color-border-focus); outline: 2px solid var(--color-border-focus); outline-offset: 2px; }
-.message-row.is-preparing-entrance-incoming { visibility: hidden; opacity: 0; transform: translate3d(-10px, 0, 0) scale(0.985); }
-.message-row.is-preparing-entrance-outgoing { visibility: hidden; opacity: 0; transform: translate3d(10px, 0, 0) scale(0.985); }
-.message-row.is-entering-incoming { animation: message-enter-incoming var(--motion-duration-standard) var(--motion-ease-standard) both; }
+.message-row.is-preparing-entrance-incoming { visibility: hidden; opacity: 0; transform: translate3d(calc(-1 * var(--motion-distance-standard)), 0, 0) scale(0.99); }
+.message-row.is-preparing-entrance-outgoing { visibility: hidden; opacity: 0; transform: translate3d(var(--motion-distance-standard), 0, 0) scale(0.99); }
+.message-row.is-entering-incoming { animation: message-enter-incoming var(--motion-duration-fast) var(--motion-ease-standard) both; }
 .message-row.is-entering-outgoing { animation: message-enter-outgoing var(--motion-duration-fast) var(--motion-ease-standard) both; }
 .message-row.is-removing,
-.message-sender-avatar[data-removing] { animation: message-delete-out var(--motion-duration-message-removal) var(--motion-ease-exit) both; pointer-events: none; transform-origin: left center; }
+.message-sender-avatar[data-removing] { animation: message-delete-out var(--motion-duration-slow) var(--motion-ease-exit) both; pointer-events: none; transform-origin: left center; }
 .message-row.is-removing.is-outgoing { transform-origin: right center; }
 .message-row.is-locally-deleted:not(.is-service) { opacity: 0.58; }
 @keyframes message-enter-incoming {
-  from { opacity: 1; transform: translate3d(-10px, 0, 0) scale(0.985); }
+  from { opacity: 1; transform: translate3d(calc(-1 * var(--motion-distance-standard)), 0, 0) scale(0.99); }
   to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
 }
 @keyframes message-enter-outgoing {
-  from { opacity: 1; transform: translate3d(10px, 0, 0) scale(0.985); }
+  from { opacity: 1; transform: translate3d(var(--motion-distance-standard), 0, 0) scale(0.99); }
   to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
 }
 @keyframes message-delete-out {
@@ -1614,7 +1615,7 @@ button.message-forward-label:focus-visible { outline: 2px solid var(--color-bord
 .message-rich-text a:not(.rich-media-link)::after {
   content: ""; position: absolute; left: 0; bottom: -2px; width: 100%; height: 2px;
   background: currentColor; pointer-events: none; transform: scaleX(0); transform-origin: bottom right;
-  transition: transform var(--motion-duration-link) var(--motion-ease-link);
+  transition: transform var(--motion-duration-standard) var(--motion-ease-standard);
 }
 .message-rich-text a:not(.rich-media-link):hover::after,
 .message-rich-text a:not(.rich-media-link):focus-visible::after {
@@ -2100,7 +2101,7 @@ html.reduce-motion .audio-disc { animation: none; }
   color: var(--ink); background: var(--color-audio-surface);
   border: 1px solid color-mix(in srgb, var(--color-audio-accent) 20%, transparent); border-radius: 16px;
   box-shadow: 0 10px 30px color-mix(in srgb, var(--color-shadow) 65%, transparent);
-  backdrop-filter: blur(18px) saturate(1.12); animation: motion-pane-in var(--motion-duration-standard) var(--motion-ease-standard) both;
+  backdrop-filter: blur(18px) saturate(1.12); animation: motion-pane-in var(--motion-duration-standard) var(--motion-ease-enter) both;
   cursor: grab; touch-action: none;
 }
 .audio-floating-controller.is-dragging { cursor: grabbing; box-shadow: 0 20px 52px color-mix(in srgb, var(--color-shadow) 94%, transparent); }
@@ -2369,7 +2370,7 @@ html.reduce-motion .audio-disc { animation: none; }
 .media-progress button:hover { background: color-mix(in srgb, var(--color-on-media) 16%, transparent); }
 .messages-empty { margin: 42px auto; }
 .composer-wrap { position: relative; isolation: isolate; min-width: 0; min-height: 50px; padding: 0; display: flex; flex-direction: column; background: var(--chat-canvas); }
-.composer-wrap > .composer, .composer-wrap > .composer-context, .composer-wrap > .composer-outbox-status { flex-shrink: 0; }
+.composer-wrap > .composer, .composer-wrap > .motion-presence > .composer-context, .composer-wrap > .composer-outbox-status { flex-shrink: 0; }
 /* Reserve conversation space while the attachment grid absorbs height constraints. */
 .composer-wrap.has-attachments, .composer-wrap.is-file-dragging { max-height: calc(var(--composer-available-height, 80vh) * .8); }
 .composer-wrap.is-file-drop-target { outline: 1px solid var(--accent); outline-offset: -1px; }
@@ -2395,6 +2396,7 @@ html.reduce-motion .audio-disc { animation: none; }
 }
 .composer-attachment-grid[data-count="1"] { grid-template-columns: minmax(0, 180px); }
 .composer-attachment-grid[data-count="2"] { grid-template-columns: repeat(2, minmax(0, 180px)); }
+.composer-attachment-item:not(.composer-attachment-placeholder) { animation: motion-feedback-pop var(--motion-duration-fast) var(--motion-ease-enter); }
 .composer-attachment-item {
   position: relative; min-width: 0; overflow: hidden; display: grid; grid-template-rows: auto minmax(34px, auto);
   color: var(--muted); background: var(--color-bg-elevated); border: 1px solid var(--line); border-radius: 6px;
@@ -2438,6 +2440,7 @@ html.reduce-motion .audio-disc { animation: none; }
 .composer-attachment-placeholder .composer-attachment-copy strong { color: var(--accent); }
 .composer-attachment-placeholder .composer-attachment-copy small { color: var(--muted); }
 .message-selection-bar {
+  animation: motion-status-in var(--motion-duration-standard) var(--motion-ease-enter);
   min-width: 0; height: 50px; min-height: 50px; padding: 0 12px 0 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px;
   color: var(--muted); background: var(--color-bg-surface); border-top: 1px solid var(--line); font-size: 12px;
 }
@@ -2484,11 +2487,15 @@ html.reduce-motion .audio-disc { animation: none; }
 }
 .bot-start-button:hover:not(:disabled) { background: var(--accent-strong); }
 .bot-start-button:disabled { cursor: default; opacity: 0.62; }
+/* Release layout immediately, leaving the inert row at its old bottom edge. */
+.composer-wrap > [data-motion-variant="inline"][data-motion-state="exiting"] {
+  display: block; position: relative; flex: none; height: 0; z-index: 1;
+}
+.composer-wrap > [data-motion-state="exiting"] > .composer-context { position: absolute; bottom: 0; left: 0; }
 .composer-context {
   width: 100%; min-height: 44px; margin: 0; padding: 5px 6px 7px 12px;
   display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 9px;
   color: var(--accent); background: var(--color-bg-surface); border-radius: 0; box-shadow: inset 0 1px var(--line);
-  animation: motion-pane-in var(--motion-duration-standard) var(--motion-ease-enter) both;
 }
 .composer-context.is-editing { color: var(--color-status-success); }
 .composer-context-icon { display: grid; place-items: center; }
@@ -2502,8 +2509,8 @@ html.reduce-motion .audio-disc { animation: none; }
   grid-template-columns: auto minmax(0, 1fr) auto auto auto; align-items: end; gap: 1px; background: var(--color-bg-surface);
   border-radius: 0; box-shadow: inset 0 1px var(--line);
 }
-.composer-context ~ .composer, .composer-attachment-preview ~ .composer { box-shadow: inset 0 1px var(--color-border-subtle); }
-.composer-context + .composer-attachment-preview { border-top-color: var(--color-border-subtle); }
+[data-motion-variant="inline"]:not([inert]) ~ .composer, .composer-attachment-preview ~ .composer { box-shadow: inset 0 1px var(--color-border-subtle); }
+[data-motion-variant="inline"]:not([inert]) + .composer-attachment-preview { border-top-color: var(--color-border-subtle); }
 .composer-input-container { min-width: 0; }
 .composer-input {
   width: 100%; min-height: 40px; max-height: 290px; padding: 9px 8px 7px; overflow-y: auto;

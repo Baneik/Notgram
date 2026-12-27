@@ -11,7 +11,7 @@ import {
 import { usePreferencesStore } from "../store/preferencesStore";
 import { motionDuration, motionEasing, motionLifecycleTiming } from "../utils/motionTokens";
 
-export type MotionPresenceVariant = "modal" | "drawer" | "toast" | "popover" | "status";
+export type MotionPresenceVariant = "modal" | "drawer" | "toast" | "popover" | "status" | "inline";
 
 interface MotionPresenceProps {
   present: boolean;
@@ -38,8 +38,10 @@ export function MotionPresence({
   const wrapperRef = useRef<HTMLDivElement>(null);
   const interruptedFramesRef = useRef(new Map<string, MotionFrame>());
   const managed = typeof HTMLElement !== "undefined" && typeof HTMLElement.prototype.animate === "function";
-  const resolvedExitDuration = exitDuration ?? (variant === "modal" || variant === "drawer"
-    ? motionDuration.standard : motionDuration.fast);
+  const backdrop = variant === "modal" || variant === "drawer";
+  const enterDuration = backdrop ? motionDuration.slow
+    : variant === "status" ? motionDuration.fast : motionDuration.standard;
+  const resolvedExitDuration = exitDuration ?? (backdrop ? motionDuration.standard : motionDuration.fast);
   const [rendered, setRendered] = useState(present);
   const [session, setSession] = useState(0);
   const [motionState, setMotionState] = useState<"entering" | "entered" | "exiting">(
@@ -111,7 +113,6 @@ export function MotionPresence({
         }
         layers.push({ element, pseudo, animation, key });
       };
-      const backdrop = variant === "modal" || variant === "drawer";
       const surface = backdrop ? root.firstElementChild : root;
       if (backdrop) animate(root, "scrim", { opacity: "0", transform: "none" },
         present ? motionDuration.standard : resolvedExitDuration, "::before");
@@ -127,8 +128,7 @@ export function MotionPresence({
           : `translateY(${variant === "popover" && placement === "below" ? "-" : ""}${distance})`;
         const scale = variant === "modal" || variant === "popover" ? " scale(0.99)" : "";
         animate(surface, "surface", { opacity: "0", transform: `${base === "none" ? "" : `${base} `}${translated}${scale}` },
-          present ? (backdrop ? motionDuration.slow : variant === "popover" ? motionDuration.standard : motionDuration.fast)
-            : resolvedExitDuration);
+          present ? enterDuration : resolvedExitDuration);
       }
       interruptedFramesRef.current.clear();
       void Promise.all(layers.map(({ animation }) => animation.finished)).then(complete).catch(() => undefined);
@@ -147,7 +147,7 @@ export function MotionPresence({
       if (timer !== undefined) globalThis.clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [finishExit, managed, placement, present, reduceMotion, rendered, resolvedExitDuration, session, variant]);
+  }, [backdrop, enterDuration, finishExit, managed, placement, present, reduceMotion, rendered, resolvedExitDuration, session, variant]);
 
   if (!rendered || !lastChildRef.current) return null;
   const renderedMotionState = present ? motionState : "exiting";

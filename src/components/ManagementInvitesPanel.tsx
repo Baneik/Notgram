@@ -4,6 +4,7 @@ import { translate, currentLanguage } from "../i18n";
 import type { ChatInviteCreator, ChatInviteLink, ChatInviteLinkPage, ChatJoinRequestPage, CreateChatInviteLinkInput } from "../telegram/types";
 import { Avatar } from "./Avatar";
 import { ConfirmActionDialog } from "./ConfirmActionDialog";
+import { MotionPresence } from "./MotionPresence";
 
 interface Bucket extends ChatJoinRequestPage { inviteLink?: string }
 export interface ManagementInvitesProps {
@@ -137,6 +138,8 @@ export function ManagementInvitesPanel({ channel, allInvites, onGetInviteLinks, 
       {requestsFailed && <p role="alert" className="management-hint">{translate("部分申请读取失败，请重试")}<button className="dialog-secondary" type="button" disabled={busy} onClick={() => setRevision(value => value + 1)}>{translate("重试")}</button></p>}
       <div className="management-request-list">{requests.map(request => <div key={request.user.id}><Avatar avatar={request.user.avatar} size="small" /><span><strong>{request.user.displayName}</strong><small>{request.bio || new Date(request.date).toLocaleString(currentLanguage())}</small></span><div className="management-actions"><button className="dialog-primary" type="button" aria-label={translate("批准 {{value0}}", { value0: request.user.displayName })} disabled={busy} onClick={() => void process(request.user.id, true)}>{translate("批准")}</button><button className="dialog-secondary" type="button" aria-label={translate("拒绝 {{value0}}", { value0: request.user.displayName })} disabled={busy} onClick={() => void process(request.user.id, false)}>{translate("拒绝")}</button></div></div>)}</div>
       {!loading && !requestsFailed && !requests.length && <p className="management-empty">{translate("暂无待处理申请")}</p>}{visibleBuckets.some(bucket => bucket.hasMore) && <button className="dialog-secondary" type="button" disabled={busy} onClick={() => void moreRequests()}>{translate("加载更多申请")}</button>}</section>
-    {confirmation && <ConfirmActionDialog title={confirmation.title} description={confirmation.description} confirmLabel={translate("确认")} onConfirm={confirmation.run} error={translate("操作失败，请重试")} onClose={() => setConfirmation(undefined)} />}
+    <MotionPresence present={Boolean(confirmation)}>
+      {confirmation ? <ConfirmActionDialog title={confirmation.title} description={confirmation.description} confirmLabel={translate("确认")} onConfirm={confirmation.run} error={translate("操作失败，请重试")} onClose={() => setConfirmation(undefined)} /> : null}
+    </MotionPresence>
   </>;
 }

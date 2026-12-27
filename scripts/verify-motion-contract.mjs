@@ -16,6 +16,8 @@ export function motionProblems(styles) {
         }
         if (kind === "transition") {
           const property = list.space(item)[0];
+          // Visibility can switch discretely after a fade, never interpolate.
+          if (/^visibility\s+0s\s+linear\s+var\(--motion-duration-[\w-]+\)$/.test(item)) continue;
           if (!allowed.has(property)) {
             failures.push(`${location} transition animates disallowed property '${property}'`);
           }

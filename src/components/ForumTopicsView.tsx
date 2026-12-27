@@ -254,14 +254,16 @@ export function ForumTopicsView({
       </div>
       {managementMode && onLoadMoreTopics && topics.length >= 100 && !moreExhausted && <button className="dialog-secondary" type="button" disabled={loading || Boolean(pendingTopicId)} onClick={async () => { const page = await onLoadMoreTopics(); if (page) setMoreExhausted(!page.hasMore); }}>{translate("加载更多话题")}</button>}
       {needsMembershipBar(chat) && <ChatMembershipBar chat={chat} />}
-      {deleteTopic && <ConfirmActionDialog
-        title={translate("删除话题")}
-        description={translate("删除“{{value0}}”及其中的所有消息？此操作无法撤销。", { value0: deleteTopic.name })}
-        confirmLabel={translate("删除话题")}
-        error={translate("无法删除话题")}
-        onConfirm={() => onDeleteTopic(deleteTopic.id)}
-        onClose={() => setDeleteTopic(undefined)}
-      />}
+      <MotionPresence present={Boolean(deleteTopic)}>
+        {deleteTopic ? <ConfirmActionDialog
+          title={translate("删除话题")}
+          description={translate("删除“{{value0}}”及其中的所有消息？此操作无法撤销。", { value0: deleteTopic.name })}
+          confirmLabel={translate("删除话题")}
+          error={translate("无法删除话题")}
+          onConfirm={() => onDeleteTopic(deleteTopic.id)}
+          onClose={() => setDeleteTopic(undefined)}
+        /> : null}
+      </MotionPresence>
     </section>
   );
 }

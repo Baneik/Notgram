@@ -5,6 +5,7 @@ import { CHAT_ADMIN_RIGHT_LABELS, CHAT_PERMISSION_LABELS, DEFAULT_CHAT_ADMIN_RIG
 import type { Chat, ChatAdminRightKey, ChatAdminRights, ChatManagementCapabilities, ChatMemberStatusInput, ChatPermissions, GetManagedMembersInput, ManagedChatMember, ManagedMemberFilter, ManagedMemberPage, User } from "../telegram/types";
 import { Avatar } from "./Avatar";
 import { ConfirmActionDialog } from "./ConfirmActionDialog";
+import { MotionPresence } from "./MotionPresence";
 
 export const managedRoleLabel = (member: ManagedChatMember) => member.status === "owner" ? translate("所有者") : member.status === "administrator" ? translate("管理员") : member.status === "restricted" ? translate("受限成员") : member.status === "banned" ? translate("已封禁") : member.status === "left" ? translate("已离开") : translate("成员");
 
@@ -168,6 +169,8 @@ export function ManagementMemberPanel({ chat, capabilities: c, currentUserId, co
       {page?.hasMore && <button className="dialog-secondary" type="button" disabled={loading} onClick={() => void loadMore()}>{translate("加载更多成员")}</button>}
       {message && <p role="status" className="management-hint">{message}</p>}
     </section>}
-    {confirmation && <ConfirmActionDialog title={confirmation.title} description={confirmation.description} confirmLabel={translate("确认")} onConfirm={confirmation.run} error={translate("操作失败，请重试")} onClose={() => setConfirmation(undefined)} />}
+    <MotionPresence present={Boolean(confirmation)}>
+      {confirmation ? <ConfirmActionDialog title={confirmation.title} description={confirmation.description} confirmLabel={translate("确认")} onConfirm={confirmation.run} error={translate("操作失败，请重试")} onClose={() => setConfirmation(undefined)} /> : null}
+    </MotionPresence>
   </>;
 }

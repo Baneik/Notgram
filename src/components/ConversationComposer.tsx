@@ -1378,33 +1378,35 @@ export const ConversationComposer = memo(function ConversationComposer({
           ].filter(Boolean).join("；")}
         </div>
       )}
-      {composerContextMessage && (
-        <div className={`composer-context ${editingMessage ? "is-editing" : "is-replying"}`}>
-          <span className="composer-context-icon">
-            {editingMessage
-              ? <Edit3 size={18} strokeWidth={1.9} />
-              : <Reply size={18} strokeWidth={1.9} />}
-          </span>
-          <span className="composer-context-copy">
-            <strong>
-              {contextTitle}
-              {contextSubject ? (
-                <> <span className={`composer-context-subject ${contextSubjectIsAdministrator ? "is-administrator" : ""}`.trim()}>{contextSubject}</span></>
-              ) : null}
-            </strong>
-            <small>{replySummary(composerContextMessage.content, editingMessage ? undefined : activeReplyQuote?.text)}</small>
-          </span>
-          <button
-            className="icon-button"
-            type="button"
-            aria-label={editingMessage ? translate("取消编辑") : translate("取消回复")}
-            title={editingMessage ? translate("取消编辑") : translate("取消回复")}
-            onClick={editingMessage ? () => { onCancelEditing(); focusComposer(); } : cancelReply}
-          >
-            <X size={17} strokeWidth={1.9} />
-          </button>
-        </div>
-      )}
+      <MotionPresence present={Boolean(composerContextMessage)} variant="inline">
+        {composerContextMessage ? (
+          <div className={`composer-context ${editingMessage ? "is-editing" : "is-replying"}`}>
+            <span className="composer-context-icon">
+              {editingMessage
+                ? <Edit3 size={18} strokeWidth={1.9} />
+                : <Reply size={18} strokeWidth={1.9} />}
+            </span>
+            <span className="composer-context-copy">
+              <strong>
+                {contextTitle}
+                {contextSubject ? (
+                  <> <span className={`composer-context-subject ${contextSubjectIsAdministrator ? "is-administrator" : ""}`.trim()}>{contextSubject}</span></>
+                ) : null}
+              </strong>
+              <small>{replySummary(composerContextMessage.content, editingMessage ? undefined : activeReplyQuote?.text)}</small>
+            </span>
+            <button
+              className="icon-button"
+              type="button"
+              aria-label={editingMessage ? translate("取消编辑") : translate("取消回复")}
+              title={editingMessage ? translate("取消编辑") : translate("取消回复")}
+              onClick={editingMessage ? () => { onCancelEditing(); focusComposer(); } : cancelReply}
+            >
+              <X size={17} strokeWidth={1.9} />
+            </button>
+          </div>
+        ) : null}
+      </MotionPresence>
       {pendingAttachments.length > 0 && !editingMessage && (
         <section className="composer-attachment-preview" aria-label={translate("待发送附件")}>
           <div ref={attachmentGridRef} className="composer-attachment-grid" data-count={pendingAttachments.length + placeholderCount}>

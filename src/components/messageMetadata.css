@@ -46,7 +46,9 @@ button.message-channel-author:hover, button.message-channel-author:focus-visible
 .message-side > .message-meta {
   margin: 0; gap: 6px; white-space: nowrap; line-height: 15px; color: inherit;
   font-variant-numeric: tabular-nums; visibility: hidden; opacity: 0;
-  transition: opacity var(--motion-duration-fast) var(--motion-ease-standard);
+  /* Delay hiding the clock until the opacity transition finishes. */
+  transition: opacity var(--motion-duration-fast) var(--motion-ease-standard),
+    visibility 0s linear var(--motion-duration-fast);
 }
 .message-side .message-edited { display: inline-flex; align-items: center; gap: 6px; }
 .message-side .message-edited::before { content: ""; width: 3px; height: 3px; border-radius: 50%; background: currentColor; opacity: .7; }
@@ -57,8 +59,8 @@ button.message-channel-author:hover, button.message-channel-author:focus-visible
 }
 .message-side[data-time-open] > .message-meta,
 :is(.message-bubble-shell, .media-album):is(:focus-visible, :has(:focus-visible)) + .message-side > .message-meta {
-  visibility: visible; opacity: 1;
+  visibility: visible; opacity: 1; transition-delay: 0s;
 }
 @media (hover: hover) {
-  :is(.message-bubble-shell, .media-album):hover + .message-side > .message-meta { visibility: visible; opacity: 1; }
+  :is(.message-bubble-shell, .media-album):hover + .message-side > .message-meta { visibility: visible; opacity: 1; transition-delay: 0s; }
 }

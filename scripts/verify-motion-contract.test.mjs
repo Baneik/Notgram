@@ -18,6 +18,13 @@ test("accept shared durations, easing functions, disabled motion and compositor 
   `), []);
 });
 
+test("only allow visibility as a zero-duration switch after a tokenized delay", () => {
+  assert.deepEqual(check(".time { transition: visibility 0s linear var(--motion-duration-fast) }"), []);
+  assert.equal(check(".time { transition: visibility var(--motion-duration-fast) }").length, 1);
+  assert.ok(check(".time { transition: visibility 0s linear 120ms }").length);
+  assert.equal(check(".time { transition: width 0s linear var(--motion-duration-fast) }").length, 1);
+});
+
 test("report each invalid transition, animation and keyframe in a component file", () => {
   const problems = check(`
     .panel { transition: opacity var(--motion-duration-fast), width 150ms }
