@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { ChatProfile } from "../../src/telegram/types";
-import { horizontalOverflow, revealVirtualMessage, chooseMessageMenuItem } from "./helpers";
+import { horizontalOverflow, revealVirtualMessage, chooseMessageMenuItem, themeColor } from "./helpers";
 
 for (const width of [1366, 390]) test(`shared media keeps loaded rows after idle cache eviction at ${width}px`, async ({ page }) => {
   await page.setViewportSize({ width, height: 900 });
@@ -401,7 +401,7 @@ test("message hashtags open and retain scoped search", async ({ page }) => {
   const hashtag = message.getByRole("link", { name: "#release" });
   await expect(hashtag).toBeVisible();
   await expect(hashtag).toHaveCSS("text-decoration-line", "none");
-  await expect(hashtag).toHaveCSS("color", "rgb(55, 109, 153)");
+  await expect(hashtag).toHaveCSS("color", await themeColor(page, "--color-text-link"));
   await expect.poll(() => hashtag.evaluate((link) => getComputedStyle(link, "::after").transform))
     .toBe("matrix(0, 0, 0, 1, 0, 0)");
 
@@ -459,7 +459,7 @@ test("TDLib mentions open user and bot profiles without leaving the conversation
   await expect(profile.getByRole("heading", { name: "Mia Chen" })).toBeVisible();
   await expect(profile.locator(".profile-status")).toHaveText("管理员");
   await expect(profile.locator(".profile-status")).not.toHaveClass(/is-administrator/);
-  await expect(profile.locator(".profile-status")).toHaveCSS("color", "rgb(63, 118, 90)");
+  await expect(profile.locator(".profile-status")).toHaveCSS("color", await themeColor(page, "--color-status-success"));
   await expect(profile.locator("#profile-name")).toHaveClass(/is-administrator/);
   await profile.getByRole("button", { name: "关闭资料" }).click();
 
@@ -482,21 +482,21 @@ test("administrator names and tags use the role color in light and dark themes",
   await expect(tag).toHaveText("管理员");
   await expect(sender).toHaveClass(/is-administrator/);
   await expect(tag).toHaveClass(/is-administrator/);
-  await expect(sender).toHaveCSS("color", "rgb(138, 90, 166)");
-  await expect(tag).toHaveCSS("background-color", "rgb(240, 228, 245)");
+  await expect(sender).toHaveCSS("color", await themeColor(page, "--color-admin"));
+  await expect(tag).toHaveCSS("background-color", await themeColor(page, "--color-admin-soft"));
 
   await page.evaluate(() => {
     document.documentElement.dataset.theme = "notgram-dark";
   });
-  await expect(sender).toHaveCSS("color", "rgb(199, 154, 221)");
-  await expect(tag).toHaveCSS("background-color", "rgb(65, 52, 72)");
+  await expect(sender).toHaveCSS("color", await themeColor(page, "--color-admin"));
+  await expect(tag).toHaveCSS("background-color", await themeColor(page, "--color-admin-soft"));
 
   await sender.click();
   const profile = page.getByRole("dialog", { name: "资料" });
-  await expect(profile.locator("#profile-name")).toHaveCSS("color", "rgb(199, 154, 221)");
+  await expect(profile.locator("#profile-name")).toHaveCSS("color", await themeColor(page, "--color-admin"));
   await expect(profile.locator(".profile-status")).toHaveText("管理员");
   await expect(profile.locator(".profile-status")).not.toHaveClass(/is-administrator/);
-  await expect(profile.locator(".profile-status")).toHaveCSS("color", "rgb(127, 175, 145)");
+  await expect(profile.locator(".profile-status")).toHaveCSS("color", await themeColor(page, "--color-status-success"));
 });
 
 test("administrator names use the role color in reply contexts", async ({ page }) => {
@@ -508,12 +508,12 @@ test("administrator names use the role color in reply contexts", async ({ page }
   const contextName = page.locator(".composer-context-subject");
   await expect(contextName).toHaveText("Mia Chen");
   await expect(contextName).toHaveClass(/is-administrator/);
-  await expect(contextName).toHaveCSS("color", "rgb(138, 90, 166)");
+  await expect(contextName).toHaveCSS("color", await themeColor(page, "--color-admin"));
 
   await page.evaluate(() => {
     document.documentElement.dataset.theme = "notgram-dark";
   });
-  await expect(contextName).toHaveCSS("color", "rgb(199, 154, 221)");
+  await expect(contextName).toHaveCSS("color", await themeColor(page, "--color-admin"));
 
   await page.getByRole("textbox", { name: "消息内容" }).fill("确认管理员引用标识");
   await page.getByRole("button", { name: "发送消息" }).click();
@@ -521,12 +521,12 @@ test("administrator names use the role color in reply contexts", async ({ page }
   const quotedName = sent.locator(".message-reply-preview strong");
   await expect(quotedName).toHaveText("Mia Chen");
   await expect(quotedName).toHaveClass(/is-administrator/);
-  await expect(quotedName).toHaveCSS("color", "rgb(199, 154, 221)");
+  await expect(quotedName).toHaveCSS("color", await themeColor(page, "--color-admin"));
 
   await page.evaluate(() => {
     document.documentElement.dataset.theme = "notgram-light";
   });
-  await expect(quotedName).toHaveCSS("color", "rgb(138, 90, 166)");
+  await expect(quotedName).toHaveCSS("color", await themeColor(page, "--color-admin"));
 });
 
 test("visible mentions follow nickname changes without changing their user target", async ({ page }) => {

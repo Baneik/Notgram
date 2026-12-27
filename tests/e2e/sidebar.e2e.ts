@@ -1,10 +1,9 @@
 import { expect, test } from "@playwright/test";
-import { horizontalOverflow, openConversationMessageSearch } from "./helpers";
+import { horizontalOverflow, openConversationMessageSearch, themeColor } from "./helpers";
 
 test("sidebar dragging and window resizing keep the responsive layout live", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("notgram.sidebar-width", "250"));
   await page.goto("/");
-  await page.evaluate(() => localStorage.setItem("notgram.sidebar-width", "250"));
-  await page.reload();
   await expect.poll(() => page.locator(".chat-sidebar").evaluate((element) =>
     Math.round(element.getBoundingClientRect().width),
   )).toBe(250);
@@ -203,8 +202,8 @@ test("muted chats use a neutral unread badge", async ({ page }) => {
   const regularBadge = regularRow.locator(".unread-count");
 
   await expect(mutedBadge).toHaveClass(/is-muted/);
-  await expect(mutedBadge).toHaveCSS("background-color", "rgb(154, 167, 171)");
-  await expect(regularBadge).not.toHaveCSS("background-color", "rgb(154, 167, 171)");
+  await expect(mutedBadge).toHaveCSS("background-color", await themeColor(page, "--color-text-secondary"));
+  await expect(regularBadge).not.toHaveCSS("background-color", await themeColor(page, "--color-text-secondary"));
   await expect(page.locator(".chat-list[data-active=true] .chat-row .lucide-volume-x")).toHaveCount(0);
 });
 
@@ -215,15 +214,15 @@ test("mention and reply unread counts use theme-specific attention colors", asyn
   await expect(badge).toHaveText("4");
   await expect(badge).toHaveClass(/has-attention/);
   await expect(badge).toHaveAttribute("aria-label", "4 条未读消息，其中包含提及或回复");
-  await expect(badge).toHaveCSS("background-color", "rgb(190, 98, 88)");
-  await expect(badge).toHaveCSS("color", "rgb(255, 255, 255)");
+  await expect(badge).toHaveCSS("background-color", await themeColor(page, "--color-attention-badge"));
+  await expect(badge).toHaveCSS("color", await themeColor(page, "--color-attention-badge-text"));
 
   await page.evaluate(() => {
     document.documentElement.dataset.theme = "notgram-dark";
     document.documentElement.style.colorScheme = "dark";
   });
-  await expect(badge).toHaveCSS("background-color", "rgb(242, 184, 75)");
-  await expect(badge).toHaveCSS("color", "rgb(35, 23, 0)");
+  await expect(badge).toHaveCSS("background-color", await themeColor(page, "--color-attention-badge"));
+  await expect(badge).toHaveCSS("color", await themeColor(page, "--color-attention-badge-text"));
 });
 
 test("pinned chats keep their per-folder order through dragging, folder switches, and restart", { tag: "@smoke" }, async ({ page }) => {

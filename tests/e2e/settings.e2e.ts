@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
-import { horizontalOverflow, revealVirtualMessage } from "./helpers";
+import { horizontalOverflow, revealVirtualMessage, themeColor } from "./helpers";
 
 const versionSource = JSON.parse(readFileSync(new URL("../../version.json", import.meta.url), "utf8")) as {
   version: string;
@@ -203,17 +203,17 @@ test("desktop messaging, context actions, and preferences remain usable", { tag:
   const lightTheme = page.getByRole("button", { name: "浅色", exact: true });
   const darkTheme = page.getByRole("button", { name: "深色", exact: true });
   await expect(lightTheme).toHaveAttribute("aria-pressed", "true");
-  await expect(page.locator(".conversation")).toHaveCSS("background-color", "rgb(225, 233, 230)");
+  await expect(page.locator(".conversation")).toHaveCSS("background-color", await themeColor(page, "--color-bg-canvas"));
   await darkTheme.click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "notgram-dark");
   await expect(page.locator("html")).not.toHaveClass(/theme-dark/);
   await expect(darkTheme).toHaveAttribute("aria-pressed", "true");
-  await expect(page.locator(".settings-dialog")).toHaveCSS("background-color", "rgb(38, 43, 49)");
-  await expect(page.locator(".conversation")).toHaveCSS("background-color", "rgb(24, 27, 31)");
+  await expect(page.locator(".settings-dialog")).toHaveCSS("background-color", await themeColor(page, "--color-bg-elevated"));
+  await expect(page.locator(".conversation")).toHaveCSS("background-color", await themeColor(page, "--color-bg-canvas"));
   await expect(page.locator(".message-row.is-incoming:has(.message-rich-text) .message-bubble").first())
-    .toHaveCSS("background-color", "rgb(37, 42, 48)");
+    .toHaveCSS("background-color", await themeColor(page, "--color-message-incoming"));
   await expect(page.locator(".message-row.is-outgoing:has(.message-rich-text) .message-bubble").first())
-    .toHaveCSS("background-color", "rgb(51, 69, 83)");
+    .toHaveCSS("background-color", await themeColor(page, "--color-message-outgoing"));
   await page.getByRole("button", { name: /高级设置/ }).click();
   await expect(page.getByLabel("缓存路径")).toHaveValue(
     "%LOCALAPPDATA%\\dev.notgram.desktop\\tdlib",
@@ -253,7 +253,7 @@ test("desktop messaging, context actions, and preferences remain usable", { tag:
   await page.reload();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "notgram-dark");
   await expect(page.locator("html")).not.toHaveClass(/theme-dark/);
-  await expect(page.locator(".conversation")).toHaveCSS("background-color", "rgb(24, 27, 31)");
+  await expect(page.locator(".conversation")).toHaveCSS("background-color", await themeColor(page, "--color-bg-canvas"));
 });
 
 test("custom proxy profiles persist and enable automatic switching", { tag: "@smoke" }, async ({ page }) => {
@@ -493,19 +493,20 @@ test("dark mode keeps interactive hover surfaces dark across the main UI", async
   const profile = page.getByRole("dialog", { name: "资料" });
   await page.getByRole("button", { name: "查看 产品讨论 资料" }).click();
   await expect(profile).toBeVisible();
-  await expect(profile).toHaveCSS("background-color", "rgb(38, 43, 49)");
-  await expect(profile).toHaveCSS("border-color", "rgb(70, 80, 90)");
+  await expect(profile).toHaveCSS("background-color", await themeColor(page, "--color-bg-elevated"));
+  await expect(profile).toHaveCSS("border-color", await themeColor(page, "--color-border-default"));
   await profile.locator(".profile-navigation > button").filter({ hasText: "成员" }).click();
   await assertDarkHover(profile.locator(".profile-member-identity").first());
   await profile.getByRole("button", { name: "返回资料" }).click();
 
   await profile.getByRole("button", { name: "管理", exact: true }).click();
-  const management = page.getByRole("dialog", { name: /管理“产品讨论”/ });
-  await management.getByRole("button", { name: "邀请", exact: true }).click();
+  const management = page.getByRole("dialog", { name: "产品讨论", exact: true });
+  await management.getByRole("button", { name: "邀请与申请" }).click();
+  await management.getByRole("button", { name: "新建邀请链接" }).click();
   const inviteName = management.getByLabel("邀请链接名称");
-  await expect(inviteName).toHaveCSS("background-color", "rgb(41, 46, 52)");
-  await expect(inviteName).toHaveCSS("border-color", "rgb(70, 80, 90)");
-  await expect(inviteName).toHaveCSS("color", "rgb(208, 212, 217)");
+  await expect(inviteName).toHaveCSS("background-color", await themeColor(page, "--color-bg-control"));
+  await expect(inviteName).toHaveCSS("border-color", await themeColor(page, "--color-border-strong"));
+  await expect(inviteName).toHaveCSS("color", await themeColor(page, "--color-text-primary"));
   await management.getByRole("button", { name: "关闭管理面板" }).click();
   if (await profile.isVisible()) {
     await profile.getByRole("button", { name: "关闭资料" }).click();
@@ -520,58 +521,82 @@ test("dark mode keeps interactive hover surfaces dark across the main UI", async
   await page.getByRole("button", { name: "表情" }).click();
   const emojiPicker = page.locator(".emoji-picker");
   await expect(emojiPicker).toBeVisible();
-  await expect(emojiPicker).toHaveCSS("background-color", "rgb(38, 43, 49)");
+  await expect(emojiPicker).toHaveCSS("background-color", await themeColor(page, "--color-bg-elevated"));
   await assertDarkHover(emojiPicker.locator(".emoji-picker-tabs > button").first());
   await page.keyboard.press("Escape");
 
   await page.getByRole("button", { name: "设置", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "设置" });
-  await expect(settings).toHaveCSS("background-color", "rgb(38, 43, 49)");
-  await expect(settings.locator(".settings-categories")).toHaveCSS("background-color", "rgb(41, 47, 53)");
+  await expect(settings).toHaveCSS("background-color", await themeColor(page, "--color-bg-elevated"));
+  await expect(settings.locator(".settings-categories")).toHaveCSS("background-color", await themeColor(page, "--color-bg-control"));
 });
 
-test("light mode keeps surfaces, borders, and supporting text distinguishable", async ({ page }) => {
-  await page.goto("/");
+for (const theme of ["notgram-light", "notgram-dark"]) {
+  test(theme + " keeps surfaces and text distinguishable", async ({ page }) => {
+    await page.addInitScript((themeId) => {
+      localStorage.setItem("notgram:preferences:v1", JSON.stringify({ themeId }));
+    }, theme);
+    await page.goto("/");
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
 
-  const contrast = await page.evaluate(() => {
-    const style = getComputedStyle(document.documentElement);
-    const parseColor = (value: string) => {
-      if (value.startsWith("#")) {
-        const hex = value.slice(1);
-        const expanded = hex.length === 3 ? hex.split("").map((channel) => `${channel}${channel}`).join("") : hex;
-        return [0, 2, 4].map((offset) => Number.parseInt(expanded.slice(offset, offset + 2), 16) / 255);
-      }
-      const channels = value.match(/[\d.]+/g)?.slice(0, 3).map(Number) ?? [];
-      return channels.map((channel) => channel / 255);
-    };
-    const luminance = (value: string) => {
-      const [red, green, blue] = parseColor(value).map((channel) => (
-        channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
-      ));
-      return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
-    };
-    const ratio = (foreground: string, background: string) => {
-      const foregroundLuminance = luminance(foreground);
-      const backgroundLuminance = luminance(background);
-      return (Math.max(foregroundLuminance, backgroundLuminance) + 0.05)
-        / (Math.min(foregroundLuminance, backgroundLuminance) + 0.05);
-    };
-    const token = (name: string) => style.getPropertyValue(name).trim();
-    return {
-      canvasSurface: ratio(token("--color-bg-canvas"), token("--color-bg-surface")),
-      surfaceBorder: ratio(token("--color-border-default"), token("--color-bg-surface")),
-      surfaceStrongBorder: ratio(token("--color-border-strong"), token("--color-bg-surface")),
-      secondaryText: ratio(token("--color-text-secondary"), token("--color-bg-surface")),
-      accentText: ratio(token("--color-accent"), token("--color-bg-surface")),
-    };
+    const contrast = await page.evaluate(() => {
+      const style = getComputedStyle(document.documentElement);
+      const parseColor = (value: string) => {
+        if (value.startsWith("#")) {
+          const hex = value.slice(1);
+          const expanded = hex.length === 3 ? hex.split("").map((channel) => `${channel}${channel}`).join("") : hex;
+          return [0, 2, 4].map((offset) => Number.parseInt(expanded.slice(offset, offset + 2), 16) / 255);
+        }
+        const channels = value.match(/[\d.]+/g)?.slice(0, 3).map(Number) ?? [];
+        return channels.map((channel) => channel / 255);
+      };
+      const luminance = (value: string) => {
+        const [red, green, blue] = parseColor(value).map((channel) => (
+          channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
+        ));
+        return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+      };
+      const ratio = (foreground: string, background: string) => {
+        const foregroundLuminance = luminance(foreground);
+        const backgroundLuminance = luminance(background);
+        return (Math.max(foregroundLuminance, backgroundLuminance) + 0.05)
+          / (Math.min(foregroundLuminance, backgroundLuminance) + 0.05);
+      };
+      const token = (name: string) => {
+        const value = style.getPropertyValue(name).trim();
+        if (!value) throw new Error("Missing theme color " + name);
+        return value;
+      };
+      return {
+        canvasSurface: ratio(token("--color-bg-canvas"), token("--color-bg-surface")),
+        surfaceBorder: ratio(token("--color-border-default"), token("--color-bg-surface")),
+        surfaceStrongBorder: ratio(token("--color-border-strong"), token("--color-bg-surface")),
+        incomingText: ratio(token("--color-text-primary"), token("--color-message-incoming")),
+        outgoingText: ratio(token("--color-text-primary"), token("--color-message-outgoing")),
+        incomingLink: ratio(token("--color-text-link"), token("--color-message-incoming")),
+        outgoingLink: ratio(token("--color-text-link"), token("--color-message-outgoing")),
+        selectedPreview: ratio(token("--color-text-secondary"), token("--color-bg-selected")),
+        softAccent: ratio(token("--color-accent"), token("--color-accent-soft")),
+        buttonText: ratio(token("--color-text-on-accent"), token("--color-accent")),
+        administrator: ratio(token("--color-admin"), token("--color-admin-soft")),
+        audio: ratio(token("--color-audio-accent"), token("--color-audio-surface")),
+        attention: ratio(token("--color-attention-badge-text"), token("--color-attention-badge")),
+        secondaryText: ratio(token("--color-text-secondary"), token("--color-bg-surface")),
+        accentText: ratio(token("--color-accent"), token("--color-bg-surface")),
+      };
+    });
+
+    const { canvasSurface, surfaceBorder, surfaceStrongBorder, ...textRatios } = contrast;
+    if (theme === "notgram-light") {
+      expect(canvasSurface).toBeGreaterThanOrEqual(1.2);
+      expect(surfaceBorder).toBeGreaterThanOrEqual(1.45);
+      expect(surfaceStrongBorder).toBeGreaterThanOrEqual(1.8);
+    }
+    for (const [role, value] of Object.entries(textRatios)) {
+      expect(value, role).toBeGreaterThanOrEqual(4.5);
+    }
   });
-
-  expect(contrast.canvasSurface).toBeGreaterThanOrEqual(1.2);
-  expect(contrast.surfaceBorder).toBeGreaterThanOrEqual(1.45);
-  expect(contrast.surfaceStrongBorder).toBeGreaterThanOrEqual(1.8);
-  expect(contrast.secondaryText).toBeGreaterThanOrEqual(4.5);
-  expect(contrast.accentText).toBeGreaterThanOrEqual(4.5);
-});
+}
 
 test("chat settings move unread counters onto avatars and persist the choice", async ({ page }) => {
   await page.goto("/");

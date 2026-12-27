@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Message } from "../../src/telegram/types";
-import { horizontalOverflow, revealVirtualMessage, chooseMessageMenuItem } from "./helpers";
+import { horizontalOverflow, revealVirtualMessage, chooseMessageMenuItem, themeColor } from "./helpers";
 
 for (const forwarded of [false, true]) {
   test(`${forwarded ? "forwarded" : "group"} album reactions stay below all tiles and target their original message`, async ({ page }, testInfo) => {
@@ -243,7 +243,7 @@ test("photo albums stay compact while keeping captions in the media viewer", asy
   await expect(tallRow).toHaveClass(/group-first/);
   await expect(squareRow).toHaveClass(/group-last/);
   await expect(album.locator(".media-album-grid")).toHaveCSS("gap", "2px");
-  await expect(album.locator(".media-album-grid")).toHaveCSS("background-color", "rgb(200, 212, 215)");
+  await expect(album.locator(".media-album-grid")).toHaveCSS("background-color", await themeColor(page, "--color-border-default"));
   const albumTime = album.locator("..").locator(".message-side .message-meta");
   await expect(albumTime).toHaveCSS("opacity", "0");
   await page.locator(".message-list").evaluate((element) => {

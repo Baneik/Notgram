@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { messageListMetrics } from "./helpers";
 
 const waitForStableFrame = async (page: Page) => {
   await expect(page.locator(".app-shell")).toBeVisible();
@@ -21,6 +22,24 @@ const waitForStableFrame = async (page: Page) => {
       return image.dataset.imageState === "ready" || (image.complete && image.naturalWidth === 0);
     });
   })).toBe(true);
+
+  // Virtual row measurements can still change the scroll extent after images resolve.
+  let lastHeight = 0;
+  let stableSamples = 0;
+  await expect.poll(async () => {
+    const { scrollHeight, distanceBottom } = await messageListMetrics(page);
+    stableSamples = scrollHeight === lastHeight ? stableSamples + 1 : 0;
+    lastHeight = scrollHeight;
+    return stableSamples >= 2 && Math.abs(distanceBottom) <= 1;
+  }).toBe(true);
+
+  // The bottom guard permits a one-pixel rounding difference. Only normalize
+  // that last pixel for the screenshot after verifying the real landing.
+  await page.locator(".message-list").evaluate(list => {
+    if (Math.abs(list.scrollHeight - list.clientHeight - list.scrollTop) <= 1) {
+      list.scrollTop = list.scrollHeight;
+    }
+  });
 };
 
 // Both motion preferences must settle to the same layout baseline.

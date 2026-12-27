@@ -1,4 +1,17 @@
 import { expect, type Locator, type Page } from "@playwright/test";
+import type { ThemeColorToken } from "../../src/theme/theme";
+
+/** Resolve the active theme token to the same format as a computed CSS color. */
+export function themeColor(page: Page, token: ThemeColorToken) {
+  return page.evaluate(name => {
+    const probe = document.createElement("span");
+    probe.style.backgroundColor = "var(" + name + ")";
+    document.body.append(probe);
+    const color = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return color;
+  }, token);
+}
 
 export interface ConversationSwitchRecord {
   durationMs?: number;

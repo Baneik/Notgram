@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { horizontalOverflow, messageListMetrics, revealVirtualMessage, openConversationMessageSearch, chooseMessageMenuItem } from "./helpers";
+import { horizontalOverflow, messageListMetrics, revealVirtualMessage, openConversationMessageSearch, chooseMessageMenuItem, themeColor } from "./helpers";
 
 test("composer keeps focus, typing status is visible, and previews name the sender", async ({ page }) => {
   await page.goto("/?typing=group");
@@ -10,12 +10,12 @@ test("composer keeps focus, typing status is visible, and previews name the send
   await expect(page.locator('.chat-list[data-active=true] [data-chat-id="chat-product"] .chat-preview'))
     .toContainText("Jules: 我把交互稿更新到最新版本了");
   await expect(previewSender).toHaveText("Jules:");
-  await expect(previewSender).toHaveCSS("color", "rgb(55, 109, 153)");
+  await expect(previewSender).toHaveCSS("color", await themeColor(page, "--color-text-link"));
   await expect(page.locator('.chat-list[data-active=true] [data-chat-id="chat-mia"] .chat-preview-sender')).toHaveCount(0);
   await page.evaluate(() => {
     document.documentElement.dataset.theme = "notgram-dark";
   });
-  await expect(previewSender).toHaveCSS("color", "rgb(120, 167, 200)");
+  await expect(previewSender).toHaveCSS("color", await themeColor(page, "--color-text-link"));
 
   await composer.fill("发送后继续输入");
   await page.keyboard.press("Enter");

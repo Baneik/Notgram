@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { motionDuration } from "../../src/utils/motionTokens";
 
 const viewportOverflow = (page: Page) => page.evaluate(() =>
   [...document.querySelectorAll<HTMLElement>("body *")]
@@ -118,12 +119,20 @@ test("presence transitions survive interrupted popover exits and finish toast ex
   }, "/src/store/telegramStore.ts");
   const toastPresence = page.locator('.motion-presence:has(.operation-error)');
   await expect(page.getByText("动效退出测试")).toBeVisible();
-  await page.getByRole("button", { name: "关闭操作提示" }).click();
-  await expect(toastPresence).toHaveAttribute("data-motion-state", "exiting");
-  await expect(toastPresence.locator(".operation-error")).toHaveCSS(
-    "animation-name",
-    "motion-toast-out",
-  );
+  await expect(toastPresence).toHaveAttribute("data-motion-state", "entered");
+  const exit = await page.getByRole("button", { name: "关闭操作提示" }).evaluate(async (button: HTMLButtonElement) => {
+    const notice = button.closest(".operation-error")!;
+    const presence = notice.closest(".motion-presence")!;
+    button.click();
+    await new Promise(requestAnimationFrame);
+    const effect = notice.getAnimations()[0]?.effect as KeyframeEffect | null;
+    return {
+      state: presence.getAttribute("data-motion-state"),
+      duration: effect?.getTiming().duration,
+      endOpacity: effect?.getKeyframes().at(-1)?.opacity,
+    };
+  });
+  expect(exit).toEqual({ state: "exiting", duration: motionDuration.fast, endOpacity: "0" });
   await expect(toastPresence).toHaveCount(0);
 });
 
@@ -162,6 +171,7 @@ test("primary workflows expose named controls in the accessibility tree", async 
   await page.goto("/");
   await expect(page.locator('.chat-list[data-active=true] .chat-row[aria-current="true"]')).toHaveCount(1);
 
+  await expect(page.getByRole("log", { name: "消息列表" })).toBeVisible();
   const session = await page.context().newCDPSession(page);
   const initialTree = await session.send("Accessibility.getFullAXTree") as {
     nodes: Array<{
