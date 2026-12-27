@@ -100,9 +100,10 @@ Disabling or unmounting an owner revokes pending requests and clears its timers.
   and outgoing attachment previews. In-app modals can remember their originating
   editor while allowing interactions inside the modal; return is still restricted
   to that editor.
-- Replying from a native message menu waits for the main window to activate
-  before focusing its conversation editor. A newer user operation revokes the
-  pending return, as it does for media windows.
+- Replies and avatar mentions from a native menu can arrive while the menu
+  window still has focus. Wait for the main window to activate, then focus
+  the originating editor. For a mention, put the caret after the inserted
+  text. A newer interaction revokes both the focus request and the caret move.
 
 All editor focus requests use `preventScroll`. A cursor change is applied only
 when its corresponding focus request remains valid. Requests do not run in a

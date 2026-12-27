@@ -33,7 +33,7 @@ import {
   UsersRound,
   X,
 } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { calculateContextMenuLayout } from "../utils/contextMenuLayout";
 import { useNativeContextMenu, type NativeContextMenuItem } from "../contextMenu/nativeContextMenuBridge";
 import { ContextMenuPanel, ContextMenuSurface, type ContextMenuPoint } from "./ContextMenuSurface";
@@ -212,7 +212,8 @@ export function MessageActionMenu({
     ...(hasCopyText ? [{ id: "copy-text", label: translate("复制文本"), icon: "copy" as const, disabled: !messageCanBeSaved(message) }] : []),
     ...(canCopyRaw ? [{ id: "copy-raw", label: "COPY", icon: "copy" as const }] : []),
   ];
-  const copyButtons = <>
+  // Permission results insert actions before this group. Keep its focused node.
+  const copyButtons = <Fragment key="copy-actions">
     <button key="copy" type="button" role="menuitem" disabled={copyDisabled} onClick={() => onCopy("content")}>
       <ClipboardCopy size={17} strokeWidth={2.1} /><span>{copyLabel}</span>
     </button>
@@ -222,7 +223,7 @@ export function MessageActionMenu({
     {canCopyRaw && <button key="copy-raw" type="button" role="menuitem" onClick={() => void copyRaw()}>
       <ClipboardCopy size={17} strokeWidth={2.1} /><span>COPY</span>
     </button>}
-  </>;
+  </Fragment>;
   const { status: permissionStatus, loading, retry: retryPermissions } =
     useMessageActionPermissions(message, onLoadPermissions, album);
   const permissionLabel = permissionStatus === "unavailable" ? translate("连接恢复后自动重试")
