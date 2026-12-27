@@ -3438,10 +3438,9 @@ export const useConversationScroll = ({
         (!pendingRequest || (pendingRequest.identity === control.identity &&
           pendingRequest.generation === control.generation && pendingRequest.mode !== "settle"))
       ) {
-        // Native/virtualizer corrections can arrive after a tracking pass has
-        // settled. Reuse the bounded coordinator without claiming user input
-        // or restarting an existing settlement on each passive scroll event.
-        scheduleBottomPin(undefined, pendingRequest ? "track" : "settle");
+        // After reveal a passive correction must be undone before paint.
+        // Waiting for quiet frames here exposes the displaced viewport.
+        scheduleBottomPin(undefined, "track");
       }
       if (control.mode === "detached" && !contentAnchorOwnerRef.current && !revealTargetTokenRef.current) {
         // Record the final native/virtual scroll position as well as wheel

@@ -116,16 +116,24 @@ test("late native scroll drift restores the bottom after the tracking pass has s
   const result = await list.evaluate(async element => {
     // Reproduce the observed endpoint state without attributing the native write
     // to a specific browser or virtualizer callback.
+    const top = element.scrollTop;
     element.scrollTop -= 17;
-    await new Promise(resolve => setTimeout(resolve, 700));
+    const displaced = top - element.scrollTop;
+    const distances: number[] = [];
+    const start = performance.now();
+    while (performance.now() - start < 700) {
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      distances.push(element.scrollHeight - element.clientHeight - element.scrollTop);
+    }
     const footer = element.querySelector(".message-list-end-sentinel")!.getBoundingClientRect();
-    return { distance: element.scrollHeight - element.clientHeight - element.scrollTop,
+    return { displaced, distances,
       footerGap: element.getBoundingClientRect().bottom - footer.bottom,
       error: Math.max(0, ...[...element.querySelectorAll<HTMLElement>("[data-index]")]
         .map(row => Math.abs(Number(row.dataset.knownSize) - row.getBoundingClientRect().height))) };
   });
   expect(result.error).toBeLessThanOrEqual(0.1);
-  expect(Math.abs(result.distance), JSON.stringify(result)).toBeLessThanOrEqual(1);
+  expect(result.displaced).toBeCloseTo(17, 0);
+  expect(Math.max(...result.distances.map(Math.abs)), JSON.stringify(result)).toBeLessThanOrEqual(1);
   expect(Math.abs(result.footerGap)).toBeLessThanOrEqual(1);
 });
 

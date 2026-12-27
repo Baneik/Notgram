@@ -204,10 +204,11 @@ Bottom following has one writer: the coordinator in `useConversationScroll`.
 - User upward intent, pointer control, a detached scroll mode, or a destination generation change
   cancels the request.
 - A passive scroll displacement can arrive after a tracking request has settled. While following,
-  a bottom distance beyond the rounding tolerance requests another bounded settlement.
+  a bottom distance beyond the rounding tolerance starts bounded tracking immediately. Waiting
+  for quiet frames before the first correction would expose the displacement during reentry.
   Repeatedly correcting the last pixel can create a feedback loop.
-  It does not restart a pending settlement or override active user input/navigation. Passive events
-  describe movement, not its author; `isTrusted` alone never establishes user intent.
+  Tracking preserves pending settlement, active user input and navigation. A passive scroll event's
+  `isTrusted` flag alone cannot establish user intent.
 - The viewport observer, composer resize callback, message-mount callback, and Virtuoso's
   `totalListHeightChanged` signal may report committed geometry, but only the coordinator may write
   `scrollTop`. Observer notifications coalesce into the active request.
@@ -219,6 +220,9 @@ Bottom following has one writer: the coordinator in `useConversationScroll`.
 - A virtual-list layout commit after settlement must also check a following viewport for raw
   bottom displacement and request tracking before paint. Waiting for a later resize/scroll signal
   exposes an already positioned conversation with its newest message clipped by the composer.
+- Virtual bottom padding represents unmounted blocks. Once the final block is mounted, discard
+  any residual estimate from the previous history window and keep the real Footer. A zero native
+  bottom distance can coexist with a lifted last row, so check its screen position across frames.
 - Do not observe the virtualized content node to request bottom pins. Its size can change in response
   to a pin, creating a resize-pin-measurement feedback loop even when no application content changed.
 

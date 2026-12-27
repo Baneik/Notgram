@@ -213,7 +213,7 @@ for (const geometry of [
 
 // The pin lives outside the latest page, so every new Conversation must
 // query it again. Keep that response under test control across real clicks.
-const delayedChannelPins = async (page: Page) => {
+const delayedChannelPins = async (page: Page, texts = Array.from({ length: 30 }, (_, i) => "Post " + i)) => {
   await page.route(/\/src\/telegram\/mockTransport\.ts(?:\?.*)?$/, async route => {
     const response = await route.fetch();
     await route.fulfill({ response, body: `${await response.text()}
@@ -221,11 +221,11 @@ const delayedChannelPins = async (page: Page) => {
       MockTelegramTransport.prototype.connect = function(listener) {
         const chatId = "chat-release";
         const channel = this.snapshot.chats.find(chat => chat.id === chatId);
-        Object.assign(channel, { unreadCount: 1, lastReadInboxMessageId: "post-28" });
-        const posts = Array.from({ length: 30 }, (_, i) => ({
+        Object.assign(channel, { unreadCount: 1, lastReadInboxMessageId: "post-${texts.length - 2}" });
+        const posts = ${JSON.stringify(texts)}.map((text, i) => ({
           id: "post-" + i, chatId, senderId: "chat:" + chatId, outgoing: false, isChannelPost: true,
           sentAt: new Date(1700000000000 + i * 1000).toISOString(), delivery: "read",
-          content: { kind: "text", text: "Post " + i },
+          content: { kind: "text", text },
         }));
         this.snapshot.messages = [...this.snapshot.messages.filter(m => m.chatId !== chatId), ...posts];
         this.getPinnedMessages = async id => {
@@ -247,6 +247,43 @@ const resolveChannelPins = async (page: Page) => {
 };
 const bottomGap = (page: Page) => page.locator(".message-list").evaluate(list =>
   list.scrollHeight - list.clientHeight - list.scrollTop);
+
+test("sidebar reentry keeps the last post still while the history window drops its oldest block", async ({ page }) => {
+  const posts = Array.from({ length: 16 }, (_, i) => `Post ${i}${i % 3 === 0 ? "\nSecond line" : ""}`);
+  await delayedChannelPins(page, posts);
+  await select(page, "chat-release");
+  await settled(page);
+  await resolveChannelPins(page);
+  for (const id of ["chat-chen", "chat-product", "chat-release"]) {
+    await select(page, id);
+    await settled(page);
+    expect(Math.abs(await bottomGap(page))).toBeLessThanOrEqual(1);
+  }
+  await resolveChannelPins(page);
+  const last = page.locator('[data-message-id="post-15"]');
+  await expect(last).toBeVisible();
+  // Deliver the refresh after Virtuoso's initial index retries have stopped.
+  await page.waitForTimeout(200);
+  const result = await last.evaluate(async (post, path) => {
+    const { telegramStore } = await import(path) as typeof import("../../src/store/telegramStore");
+    const messages = new Map(telegramStore.getState().messages);
+    const posts = messages.get("chat-release")!;
+    const top = post.getBoundingClientRect().top;
+    // A stale spacer can lift every row even with a zero native bottom distance.
+    messages.set("chat-release", posts.slice(1));
+    telegramStore.setState({ messages });
+    const shifts: number[] = [];
+    for (let frame = 0; frame < 30; frame++) {
+      await new Promise<void>(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
+      shifts.push(Math.abs(post.getBoundingClientRect().top - top));
+    }
+    return { connected: post.isConnected, shift: Math.max(...shifts),
+      lastIndex: post.closest<HTMLElement>("[data-index]")?.dataset.index };
+  }, storePath);
+  expect(result.connected).toBe(true);
+  expect(result.lastIndex).toBe("14");
+  expect(result.shift).toBeLessThanOrEqual(1);
+});
 
 test("repeated sidebar switches preserve the end when a channel pin arrives after unread positioning", async ({ page }) => {
   await delayedChannelPins(page);

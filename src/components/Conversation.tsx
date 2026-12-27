@@ -39,6 +39,7 @@ import {
 import {
   Fragment,
   forwardRef,
+  isValidElement,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -207,6 +208,7 @@ const MessageSourceLocateButton = ({
 
 interface MessageListContext {
   onLayoutCommitted: (source?: "list") => void;
+  lastBlockIndex: number;
 }
 
 // Virtuoso's default rounds every row independently. Fractional text/media
@@ -221,10 +223,17 @@ const measureMessageItem: SizeFunction = (element, field) => {
 };
 
 const VirtualMessageListContent = forwardRef<HTMLDivElement, ListProps & { context?: MessageListContext }>(
-  ({ context, ...props }, ref) => {
+  ({ context, style, ...props }, ref) => {
     useLayoutEffect(() => { flushMessageTextMeasurements(); context?.onLayoutCommitted("list"); });
+    // When a window shrinks, Virtuoso can briefly count a retired size range
+    // below the final block. Pinning to that spacer lifts the whole viewport.
+    // Keep estimated space only while there are actual unmounted blocks below.
+    const last = Array.isArray(props.children) ? props.children.at(-1) : props.children;
+    const tailMounted = context && isValidElement<{ "data-index": number }>(last) &&
+      last.props["data-index"] === context.lastBlockIndex;
     return <MessageTextLayoutContext value={context?.onLayoutCommitted}>
-      <div {...props} className="message-list-content" ref={ref} />
+      <div {...props} className="message-list-content" ref={ref}
+        style={tailMounted && style?.paddingBottom ? { ...style, paddingBottom: 0 } : style} />
     </MessageTextLayoutContext>;
   },
 );
@@ -1305,7 +1314,10 @@ export function Conversation({
   useChannelMessageViews(messageListElement, `${activeAccountId}:${conversationIdentity}`, chat?.id,
     renderedMessages, chat?.kind === "channel" && authorizationReady && connectionStatus === "online" &&
       !positioning && !mobileViewHidden && !pinnedViewOpen && !discussionPost, viewChannelMessages);
-  const messageListContext = useMemo(() => ({ onLayoutCommitted: onListLayoutCommitted }), [onListLayoutCommitted]);
+  const messageListContext = useMemo(() => ({
+    onLayoutCommitted: onListLayoutCommitted,
+    lastBlockIndex: visibleMessageBlocks.length - 1,
+  }), [onListLayoutCommitted, visibleMessageBlocks.length]);
   useLayoutEffect(() => {
     const highlight = messageTargetHighlightRef.current;
     const list = messageListElement;
