@@ -15,6 +15,7 @@ import { Avatar } from "./Avatar";
 import type { ContextMenuPoint } from "./ContextMenuSurface";
 import { FolderContextMenu } from "./SidebarContextMenus";
 import { MotionPresence } from "./MotionPresence";
+import { MotionSelectionIndicator } from "./MotionSelectionIndicator";
 import { useFlipListMotion } from "../hooks/useFlipListMotion";
 import { useFolderReorder } from "../hooks/useFolderReorder";
 
@@ -80,10 +81,11 @@ export function NavigationRail({
   const displayFolders = folderDrag.preview
     ? folderDrag.preview.order.map((id) => byId.get(id)).filter((folder): folder is ChatFolder => Boolean(folder))
     : reorderableFolders;
+  const order = displayFolders.map(folder => folder.id).join(",");
   useFlipListMotion({
     containerRef: railActionsRef,
     itemSelector: ".rail-button[data-motion-key]",
-    dependencies: [displayFolders.map((folder) => folder.id).join(",")],
+    dependencies: [order],
     resetKey: activeAccountId,
   });
   const contextFolder = contextMenu
@@ -210,6 +212,7 @@ export function NavigationRail({
             <span className="rail-icon"><FolderIcon name={folder.iconName} /></span><span>{folder.title}</span>
           </button>
         ))}
+        <MotionSelectionIndicator surface key={activeAccountId} selection={filter + ":" + order} selector=".rail-button.is-active" />
       </div>
       <div className="rail-footer">
         <button className="rail-button rail-settings" type="button" aria-label={translate("设置")} title={translate("设置")} onClick={onOpenSettings}>

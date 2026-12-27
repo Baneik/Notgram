@@ -23,6 +23,7 @@ import type { ContextMenuPoint } from "./ContextMenuSurface";
 import { usePreferencesStore } from "../store/preferencesStore";
 import { useLocalUserBlocks, useLocalHiddenUserIds } from "../store/localUserBlocks";
 import { useFolderListWarmup } from "../hooks/useFolderListWarmup";
+import { useContentMotion } from "../hooks/useContentMotion";
 import { ChatFolderList } from "./ChatFolderList";
 import { useAttachmentDragSwitch } from "../hooks/useAttachmentDragSwitch";
 
@@ -249,6 +250,8 @@ export function ChatSidebar({
   const contextChat = contextMenu ? allChats.get(contextMenu.chatId) : undefined;
   const scopedChat = searchScope.type === "chat" ? allChats.get(searchScope.chatId) : undefined;
   const scopedSearch = Boolean(scopedChat);
+  useContentMotion(sidebarRef, folders.findIndex(folder => folder.id === folderId),
+    ".chat-list[data-active=true]", !scopedSearch && !searchQuery.trim() && !(mobileViewport && mobileChatOpen), folderId);
 
   return (
     <>

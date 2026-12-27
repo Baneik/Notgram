@@ -6,6 +6,8 @@ import { useModalFocus } from "../hooks/useModalFocus";
 import { Avatar } from "./Avatar";
 import { ConfirmActionDialog } from "./ConfirmActionDialog";
 import { MotionPresence } from "./MotionPresence";
+import { MotionSelectionIndicator } from "./MotionSelectionIndicator";
+import { useContentMotion } from "../hooks/useContentMotion";
 import { ManagementMemberPanel } from "./ManagementMemberPanel";
 import { ManagementSettingsPanel } from "./ManagementSettingsPanel";
 import { ManagementInvitesPanel, type ManagementInvitesProps } from "./ManagementInvitesPanel";
@@ -66,6 +68,7 @@ export function ChatManagementDialog(props: Props) {
   const available = nav.filter(item => item.show);
   const selectedTab = available.some(item => item.key === tab) ? tab : "overview";
   const title = available.find(item => item.key === selectedTab)?.label;
+  useContentMotion(ref, nav.findIndex(item => item.key === selectedTab), ".management-workspace-main");
   const count = management?.memberCount ?? chat.memberCount;
   const stats = [
     { key: "members", label: chat.kind === "channel" ? translate("订阅者") : translate("成员"), value: count, icon: UsersRound },
@@ -76,7 +79,9 @@ export function ChatManagementDialog(props: Props) {
   return <>
     <div className="profile-backdrop management-backdrop" onMouseDown={event => event.target === event.currentTarget && close()}><section ref={ref} className="management-workspace" role="dialog" aria-modal="true" aria-labelledby="chat-management-title" tabIndex={-1}>
       <header className="management-workspace-header"><div className="management-header-identity"><Avatar avatar={chat.avatar} size="small" /><div><p className="management-eyebrow">{chat.kind === "channel" ? translate("频道管理") : chat.isForum ? translate("话题群组管理") : translate("群组管理")}</p><h2 id="chat-management-title">{chat.title}</h2><span>{c?.status === "owner" ? translate("所有者") : translate("管理员")}{count !== undefined ? ` · ${translate("{{value0}} 人", { value0: count })}` : ""}</span></div></div><button ref={closeRef} className="icon-button" type="button" disabled={busy} aria-label={translate("关闭管理面板")} onClick={close}><X size={20} /></button></header>
-      <div className="management-workspace-layout"><nav className="management-sidebar" aria-label={translate("管理分类")}>{available.map(item => { const Icon = item.icon; return <button key={item.key} type="button" disabled={busy || loading} aria-current={selectedTab === item.key ? "page" : undefined} className={selectedTab === item.key ? "is-active" : ""} onClick={() => navigate(() => { setDirty(false); setTab(item.key); })}><Icon size={17} /><span>{item.label}</span><ChevronRight size={14} /></button>; })}</nav>
+      <div className="management-workspace-layout"><nav className="management-sidebar" aria-label={translate("管理分类")}>{available.map(item => { const Icon = item.icon; return <button key={item.key} type="button" disabled={busy || loading} aria-current={selectedTab === item.key ? "page" : undefined} className={selectedTab === item.key ? "is-active" : ""} onClick={() => navigate(() => { setDirty(false); setTab(item.key); })}><Icon size={17} /><span>{item.label}</span><ChevronRight size={14} /></button>; })}
+          <MotionSelectionIndicator surface selection={selectedTab} selector="button.is-active" />
+        </nav>
         <div className="management-workspace-main" key={selectedTab}><div className="management-page-heading"><h3>{title}</h3>{loading && management && <LoaderCircle className="spin" size={17} />}</div>
           {loading && !management ? <p className="management-empty" role="status"><LoaderCircle className="spin" size={22} />{translate("正在读取管理资料")}</p> : !management ? <div className="management-state" role="alert"><CircleAlert size={22} /><p>{error || translate("读取失败，请重试")}</p><button className="dialog-secondary" type="button" onClick={() => void onLoad()}>{translate("重试")}</button></div> : <>
             {error && <p role="alert" className="management-hint">{error}<button className="dialog-secondary" type="button" onClick={() => void onLoad()}>{translate("重试")}</button></p>}

@@ -23,6 +23,7 @@ import {
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { useModalFocus } from "../hooks/useModalFocus";
 import { useStableVisibility } from "../hooks/useStableVisibility";
+import { useContentMotion } from "../hooks/useContentMotion";
 import { openMediaViewerWindow, syncMediaViewerWindow } from "../media/mediaViewerWindowBridge";
 import type { ProfileState } from "../store/profileState";
 import { usePreferencesStore } from "../store/preferencesStore";
@@ -123,6 +124,7 @@ export function ProfileDrawer({
   const [reportOpen, setReportOpen] = useState(false);
   const dialogRef = useModalFocus<HTMLElement>(onClose, false, closeRef, reportOpen);
   const [page, setPage] = useState<ProfilePage>("main");
+  useContentMotion(dialogRef, page === "main" ? 0 : 1, ":scope > :is(.profile-detail-page, .profile-drawer-scroll)");
   const cacheFile = useTelegramStore((store) => store.cacheFile);
   const activeAccountId = useTelegramStore((store) => store.activeAccountId);
   const localBlockedUsers = useLocalUserBlocks((store) => store.users);

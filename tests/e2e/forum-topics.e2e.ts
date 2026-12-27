@@ -467,7 +467,7 @@ for (const viewport of [{ width: 1366, height: 768 }, { width: 390, height: 844 
         name: topic.id === "1" ? "通用" : topic.id === "12" ? "comfyui" : "设计", unreadCount: 0, unreadReactionCount: 0 })));
       telegramStore.setState({ forumTopics });
     }, storePath);
-    const metrics = await page.locator(".forum-topic-tabs").evaluate(element => [...element.children].map(node => {
+    const metrics = await page.locator(".forum-topic-tabs").evaluate(element => [...element.querySelectorAll(":scope > [role=tab]")].map(node => {
       const bounds = node.getBoundingClientRect();
       const label = node.querySelector(".forum-topic-tab-name")!.getBoundingClientRect();
       const icon = node.querySelector(".forum-topic-tab-avatar")!.getBoundingClientRect();
@@ -492,8 +492,8 @@ test("forum tabs keep their DOM, positions and scroll offset across activity and
     runtime.forumStrip = document.querySelector(".forum-topic-strip");
   });
   const before = await page.locator(".forum-topic-tabs").evaluate(element => ({
-    order: [...element.children].map(node => (node as HTMLElement).dataset.topicId),
-    positions: [...element.children].map(node => node.getBoundingClientRect().left),
+    order: [...element.querySelectorAll(":scope > [role=tab]")].map(node => (node as HTMLElement).dataset.topicId),
+    positions: [...element.querySelectorAll(":scope > [role=tab]")].map(node => node.getBoundingClientRect().left),
     scroll: element.scrollLeft,
   }));
   await page.evaluate(async path => {
@@ -507,8 +507,8 @@ test("forum tabs keep their DOM, positions and scroll offset across activity and
   await expect(page.locator('[data-message-id="forum-release-1"]')).toBeVisible();
   await expect(page.locator(".message-list")).toHaveAttribute("aria-busy", "false");
   const after = await page.locator(".forum-topic-tabs").evaluate(element => ({
-    order: [...element.children].map(node => (node as HTMLElement).dataset.topicId),
-    positions: [...element.children].map(node => node.getBoundingClientRect().left),
+    order: [...element.querySelectorAll(":scope > [role=tab]")].map(node => (node as HTMLElement).dataset.topicId),
+    positions: [...element.querySelectorAll(":scope > [role=tab]")].map(node => node.getBoundingClientRect().left),
     scroll: element.scrollLeft,
   }));
   expect(after).toEqual(before);

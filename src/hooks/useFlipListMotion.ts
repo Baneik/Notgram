@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, type RefObject } from "react";
 import { usePreferencesStore } from "../store/preferencesStore";
 import { motionDuration, motionEasing } from "../utils/motionTokens";
+import { useDocumentVisibility } from "./useDocumentVisibility";
 
 interface UseFlipListMotionOptions {
   containerRef: RefObject<HTMLElement | null>;
@@ -34,12 +35,13 @@ export const useFlipListMotion = ({
   enabled = true,
 }: UseFlipListMotionOptions) => {
   const reduceMotion = usePreferencesStore((state) => state.effectiveReduceMotion);
+  const visible = useDocumentVisibility();
   const previousPositionRef = useRef(new Map<string, { left: number; top: number }>());
   const animationsRef = useRef(new Map<string, Animation>());
   const previousResetKeyRef = useRef(resetKey);
 
   useLayoutEffect(() => {
-    if (!enabled) {
+    if (!enabled || !visible || reduceMotion) {
       previousPositionRef.current.clear();
       return;
     }
@@ -60,7 +62,7 @@ export const useFlipListMotion = ({
         container.scrollTop,
       ));
     });
-    if (!resetMotion && previousPosition.size > 0 && !reduceMotion && typeof HTMLElement.prototype.animate === "function") {
+    if (!resetMotion && previousPosition.size > 0 && typeof HTMLElement.prototype.animate === "function") {
       items.forEach((item) => {
         const key = item.dataset.motionKey;
         if (!key) return;
@@ -77,7 +79,7 @@ export const useFlipListMotion = ({
             { transform: "translate(0, 0)" },
           ],
           {
-            duration: motionDuration.fast,
+            duration: motionDuration.standard,
             easing: motionEasing.standard,
             fill: "both",
           },
@@ -98,5 +100,5 @@ export const useFlipListMotion = ({
     };
     // The caller owns the dependency values; they describe when list geometry changed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [containerRef, enabled, itemSelector, reduceMotion, resetKey, ...dependencies]);
+  }, [containerRef, enabled, itemSelector, reduceMotion, visible, resetKey, ...dependencies]);
 };

@@ -31,6 +31,8 @@ import { useStableVisibility } from "../hooks/useStableVisibility";
 import { useFlipListMotion } from "../hooks/useFlipListMotion";
 import { DeleteMessagesDialog } from "./ConversationOverlays";
 import { MotionPresence } from "./MotionPresence";
+import { MotionSelectionIndicator } from "./MotionSelectionIndicator";
+import { useContentMotion } from "../hooks/useContentMotion";
 import { StableImage } from "./StableImage";
 
 const CATEGORIES: { id: SharedMediaCategory; label: string; icon: typeof ImageIcon }[] = [
@@ -89,6 +91,7 @@ export function SharedMediaBrowser({
   const attemptedRecoveryRef = useRef(new Set<string>());
   const resultsRef = useRef<HTMLDivElement>(null);
   const [category, setCategory] = useState<SharedMediaCategory>("media");
+  useContentMotion(resultsRef, CATEGORIES.findIndex(item => item.id === category));
   const [query, setQuery] = useState("");
   const [appliedQuery, setAppliedQuery] = useState("");
   const [fromDate, setFromDate] = useState("");
@@ -229,6 +232,7 @@ export function SharedMediaBrowser({
             <Icon size={15} /><span>{label}</span>
           </button>
         ))}
+        <MotionSelectionIndicator selection={category} selector="[role=tab][aria-selected=true]" />
       </div>
       <form className="shared-media-search" onSubmit={(event) => {
         event.preventDefault();

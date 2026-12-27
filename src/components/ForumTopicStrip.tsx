@@ -6,6 +6,7 @@ import { FORUM_ALL_TOPIC_ID } from "../telegram/types";
 import { useTelegramStore } from "../store/telegramStore";
 import { forumTopicOrderStore, useForumTopicIds, visibleForumTopicIds } from "../store/forumTopicOrder";
 import { useFolderReorder } from "../hooks/useFolderReorder";
+import { MotionSelectionIndicator } from "./MotionSelectionIndicator";
 import { formatUnreadCount } from "../utils/formatters";
 
 interface ForumTopicStripProps {
@@ -133,6 +134,8 @@ export function ForumTopicStrip({
             </button>
           );
         })}
+        <MotionSelectionIndicator surface key={chatId} selection={activeTopicId + ":" + displayIds.join(",")}
+          selector="[role=tab][aria-selected=true]" />
       </div>
       </div>
       <button className="icon-button forum-topic-manage" type="button" aria-label={translate("管理话题")}

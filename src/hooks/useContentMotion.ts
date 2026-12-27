@@ -8,21 +8,23 @@ export function useContentMotion(
   selection: number,
   selector?: string,
   enabled = true,
+  selectionKey: string | number = selection,
 ) {
   const reduceMotion = usePreferencesStore((state) => state.effectiveReduceMotion);
-  const previousSelection = useRef(selection);
+  const previousSelection = useRef({ selection, selectionKey });
   const interruptedTransform = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
     const previous = previousSelection.current;
-    previousSelection.current = selection;
+    previousSelection.current = { selection, selectionKey };
     const container = containerRef.current;
     if (!enabled || reduceMotion || document.hidden) {
       interruptedTransform.current = undefined;
       return;
     }
-    if (!container || previous === selection || !container.animate) return;
+    // Reordering around the current folder is not a new page selection.
+    if (!container || previous.selectionKey === selectionKey || !container.animate) return;
     const targets = selector ? [...container.querySelectorAll<HTMLElement>(selector)] : [container];
-    const direction = selection > previous ? 1 : -1;
+    const direction = selection > previous.selection ? 1 : -1;
     const animations = targets.map((target) => target.animate([
       { transform: interruptedTransform.current ?? `translateX(${direction * motionDistance.near}px)` },
       { transform: "translateX(0)" },
@@ -36,5 +38,5 @@ export function useContentMotion(
       stop();
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [containerRef, enabled, reduceMotion, selection, selector]);
+  }, [containerRef, enabled, reduceMotion, selection, selectionKey, selector]);
 }

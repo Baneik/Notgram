@@ -18,6 +18,8 @@ import { useStableVisibility } from "../hooks/useStableVisibility";
 import { useElementVisibility } from "../hooks/useElementVisibility";
 import { Avatar } from "./Avatar";
 import { MotionPresence } from "./MotionPresence";
+import { MotionSelectionIndicator } from "./MotionSelectionIndicator";
+import { useContentMotion } from "../hooks/useContentMotion";
 import { messageSearchSender, messageSearchSource } from "./searchMessagePresentation";
 import { useTelegramStore } from "../store/telegramStore";
 import { useLocalHiddenUserIds } from "../store/localUserBlocks";
@@ -366,6 +368,8 @@ export function GlobalSearchResults({
   const accountId = useTelegramStore(state => state.activeAccountId);
   const hiddenUserIds = useLocalHiddenUserIds(accountId);
   const [filter, setFilter] = useState<GlobalSearchFilter>(state.filter);
+  const resultsRef = useRef<HTMLDivElement>(null);
+  useContentMotion(resultsRef, filters.findIndex(option => option.id === filter));
   const normalizedQuery = query.trim();
   const current = state.query === normalizedQuery && state.filter === filter;
   const chats = current ? state.chats : [];
@@ -426,9 +430,10 @@ export function GlobalSearchResults({
               {option.label}
             </button>
           ))}
+          <MotionSelectionIndicator surface selection={filter} selector="[role=tab][aria-selected=true]" />
         </div>
       </div>
-      <div className="global-search-results" aria-live="polite" aria-busy={primaryLoading || (current && state.loading)} data-search-state={primaryLoading ? "updating" : "settled"}>
+      <div ref={resultsRef} className="global-search-results" aria-live="polite" aria-busy={primaryLoading || (current && state.loading)} data-search-state={primaryLoading ? "updating" : "settled"}>
         {!showLoading && matchingChats.length > 0 && (
           <section className="global-result-section" aria-labelledby="global-chat-results">
             <h2 id="global-chat-results">{translate("聊天")}</h2>

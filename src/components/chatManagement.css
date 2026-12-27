@@ -16,13 +16,13 @@
 .management-header-identity > div > span { color: var(--muted); font-size: 12px; }
 .management-eyebrow { margin: 0; color: var(--accent); font-size: 11px; font-weight: 650; letter-spacing: .06em; }
 .management-workspace-layout { min-height: 0; display: grid; grid-template-columns: 156px minmax(0, 1fr); }
-.management-sidebar { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 3px; padding: 12px 8px; overflow-y: auto; border-right: 1px solid var(--line); background: var(--color-bg-control); }
+.management-sidebar { position: relative; isolation: isolate; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 3px; padding: 12px 8px; overflow-y: auto; border-right: 1px solid var(--line); background: var(--color-bg-control); }
 .management-sidebar > button { min-height: 36px; flex-shrink: 0; padding: 0 9px; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 7px; border: 0; border-radius: 6px; color: var(--muted); background: transparent; text-align: left; cursor: pointer; font: inherit; font-size: 12px; }
 .management-sidebar > button:hover { background: var(--surface-hover); color: var(--ink); }
 .management-sidebar > button > svg:last-child { opacity: 0; }
-.management-sidebar > button.is-active { color: var(--accent); background: var(--color-accent-soft); font-weight: 650; }
+.management-sidebar > button.is-active { color: var(--accent); background: transparent; font-weight: 650; }
+.management-sidebar .motion-selection-indicator[data-surface] { background: var(--color-accent-soft); }
 .management-sidebar > button.is-active > svg:last-child { opacity: 1; }
-.management-sidebar > button:last-child[aria-current] { color: var(--accent); }
 .management-workspace-main { min-width: 0; min-height: 0; padding: 16px 18px 20px; display: flex; flex-direction: column; gap: 12px; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; scrollbar-width: thin; }
 .management-page-heading { min-width: 0; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .management-page-heading h3 { margin: 0; font-size: 18px; font-weight: 650; }

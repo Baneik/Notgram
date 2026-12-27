@@ -66,3 +66,60 @@ test("reply exit frees the row immediately without moving the editor or retainin
   await expect(row).toHaveCount(0);
   await expect(composer.locator(".composer-input")).toBeFocused();
 });
+
+test("a reversed topic change starts from the current marker position and width", async ({ page }) => {
+  await page.locator('.chat-list[data-active=true] [data-chat-id="chat-forum"]').click();
+  const tabs = page.locator(".forum-topic-tabs");
+  await expect(tabs.locator('[data-topic-id="1"]')).toHaveAttribute("aria-selected", "true");
+  const frame = await tabs.evaluate(async container => {
+    const marker = container.querySelector(".motion-selection-indicator")!;
+    const first = container.querySelector<HTMLButtonElement>('[data-topic-id="1"]')!;
+    const next = container.querySelector<HTMLButtonElement>('[data-topic-id="12"]')!;
+    const sample = (element: Element) => {
+      const { x, width } = element.getBoundingClientRect();
+      return { x, width };
+    };
+    next.click();
+    await new Promise(requestAnimationFrame);
+    const forward = marker.getAnimations()[0];
+    forward.pause();
+    forward.currentTime = 30;
+    const before = sample(marker);
+    first.click();
+    await new Promise(requestAnimationFrame);
+    const reverse = marker.getAnimations()[0];
+    reverse.pause();
+    reverse.currentTime = 0;
+    return {
+      before, after: sample(marker), first: sample(first), next: sample(next),
+      duration: reverse.effect?.getTiming().duration,
+    };
+  });
+  expect(frame.duration).toBe(motionDuration.standard);
+  expect(frame.before.width).toBeGreaterThan(frame.first.width);
+  expect(frame.before.width).toBeLessThan(frame.next.width);
+  expect(frame.after.x).toBeCloseTo(frame.before.x, 1);
+  expect(frame.after.width).toBeCloseTo(frame.before.width, 1);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const marker = tabs.locator(".motion-selection-indicator");
+  await expect.poll(() => marker.evaluate(element => element.getAnimations().length)).toBe(0);
+  await expect(marker).toHaveCSS("width", frame.first.width + "px");
+  await tabs.locator('[data-topic-id="12"]').click();
+  expect(await marker.evaluate(element => element.getAnimations().length)).toBe(0);
+  await expect(marker).toHaveCSS("width", frame.next.width + "px");
+});
+
+test("the folder marker follows the selected button through zoom and a change of axis", async ({ page }) => {
+  await page.locator('.rail-actions [data-folder-id="folder:work"]').click();
+  await page.evaluate(() => { document.documentElement.style.zoom = "1.25"; });
+  const rail = page.locator(".rail-actions");
+  for (const width of [1280, 390, 1280]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expect(rail).toBeVisible();
+    await expect.poll(() => rail.evaluate(container => {
+      const button = container.querySelector(".rail-button.is-active")!.getBoundingClientRect();
+      const marker = container.querySelector(".motion-selection-indicator")!.getBoundingClientRect();
+      return Math.max(...(["x", "y", "width", "height"] as const).map(key => Math.abs(button[key] - marker[key])));
+    })).toBeLessThan(1);
+  }
+});

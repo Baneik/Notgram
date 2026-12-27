@@ -53,9 +53,9 @@ CSS tokens live at the top of `src/styles/global.css`; WAAPI and React fallback 
 `src/utils/motionTokens.ts`. Keep the duration and easing values aligned when changing the scale.
 
 - `60ms`: native/context-menu acknowledgement.
-- `120ms`: fast feedback and popover/status exits.
-- `180ms`: anchored popover entrance, selection/content transitions and modal exits.
-- `220ms`: large surface entrance.
+- Use `120ms` for fast feedback, incoming and outgoing messages, status changes and small surface exits.
+- Use `180ms` for popover, toast and inline entrances, selection and content changes, list reorders and modal or drawer exits.
+- Use `220ms` for modal and drawer entrances and message removal.
 - `800ms`: bounded attention feedback such as the active message target.
 - `900ms`: continuous loops such as loading indicators.
 - Enter easing decelerates into place; exit easing accelerates away.
@@ -76,6 +76,8 @@ relationship, not visual preference:
 - `drawer`: contextual detail surface with a backdrop.
 - `toast`: non-blocking status or error notice.
 - `popover`: anchored menu, picker, or suggestion panel.
+- Use `inline` for reply and edit context above the composer. Dismissal releases the row height
+  immediately while the inert content fades at its previous bottom edge.
 - `status`: loading, empty, and error feedback that replaces another status in place.
 
 Exiting content is inert and hidden from the accessibility tree. Exit completion waits for its managed
@@ -91,9 +93,11 @@ Centered profile cards use the modal variant. Popovers above the composer pass `
 and open from their lower edge; menus below their trigger open from the upper edge. Backgrounding or
 reduced motion settles presentation immediately and cancels retained effects.
 
-Settings categories and picker tabs share one persistent `MotionSelectionIndicator`. Its direct-child
-layout offsets remain local to the navigation container during zoom, scrolling and parent entrances.
-Reorders sample the current marker transform; real resizes settle to the selected button. Content
+Settings, picker and shared media tabs use a persistent `MotionSelectionIndicator` line. Folders,
+topics, search filters and management tabs use its `surface` mode for the selected background.
+Direct-child layout offsets stay local during zoom, scrolling and parent entrances. Only the marker
+translates and scales. An interrupted move continues from its displayed position and size. Resizing
+settles it to the selected button. Reordering the current folder preserves its content. Content
 selection uses `useContentMotion`, keeping text opaque and state/layout/focus immediate while applying
 only a short directional translation. Initial mounting does not add a nested entrance. Narrow settings
 retain their existing whole-pane transition instead of stacking another content transition.
@@ -221,8 +225,9 @@ performance sampling stop scheduling frames and resume from current state when v
    wrapper mounted, and starts a fresh child session so focus and local state initialize correctly.
 7. Loading or geometry settlement cannot be hidden by a long opaque animation. Publish stable layout
    first, then animate presentation-only properties.
-8. Every CSS transition and keyframe uses a shared duration token and only changes `opacity` or
-   `transform`. Run `npm run motion:check` to enforce this contract.
+8. CSS interpolates only `opacity` and `transform` with shared duration tokens. The side timestamp
+   may switch `visibility` in zero seconds after the fade finishes, using a shared token for the delay.
+   Run `npm run motion:check` to enforce this contract.
 
 ## Snapshot and presentation timing
 
@@ -272,7 +277,7 @@ both normal and reduced-motion modes. After changing the motion system, run:
 ```powershell
 npm run motion:check
 npm run test:e2e:types
-npm run test:e2e -- tests/e2e/motion.e2e.ts
+npm run test:e2e -- tests/e2e/motion.e2e.ts tests/e2e/motion-refinement.e2e.ts tests/e2e/motion-continuity.e2e.ts
 ```
 
 ## Adding motion
