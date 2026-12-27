@@ -45,6 +45,8 @@ export const THEME_COLOR_TOKENS = [
   "--color-status-info",
   "--color-admin",
   "--color-admin-soft",
+  "--color-unread-badge",
+  "--color-unread-badge-text",
   "--color-attention-badge",
   "--color-attention-badge-text",
   "--color-reaction-badge",

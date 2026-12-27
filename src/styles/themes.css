@@ -5,7 +5,16 @@
 :root,
 [data-theme="notgram-light"] {
   color-scheme: light;
-  --color-bg-canvas: #e5eaf4;
+  --wallpaper-glow: #ffdbbd;
+  /* Accent, canvas, incoming and outgoing bubbles, in that order. */
+  --palette-original: var(--base-accent) var(--base-canvas) var(--base-incoming) var(--base-outgoing);
+  --palette-lagoon: #006d8c #dfedf2 #f9fdff #c5edf6;
+  --palette-grove: #176950 #e2eee6 #fbfefa #ccecdc;
+  --palette-apricot: #a04e16 #f4e9df #fffdfa #ffe2c5;
+  --palette-rose: #ae395f #f4e5eb #fffafb #ffdae5;
+  --palette-iris: #6a44b7 #ece7f6 #fdfbff #e5dcff;
+  --base-canvas: #e5eaf4;
+  --color-bg-canvas: var(--picked-canvas, var(--base-canvas));
   --color-bg-surface: #ffffff;
   --color-bg-surface-hover: #f3f6fb;
   --color-bg-elevated: #ffffff;
@@ -22,7 +31,8 @@
   --color-border-default: #cbd5e5;
   --color-border-strong: #afbdd6;
   --color-border-focus: #436ce1;
-  --color-accent: #3055ca;
+  --base-accent: #3055ca;
+  --color-accent: var(--picked-accent, var(--base-accent));
   --color-accent-strong: #2549b9;
   --color-accent-soft: #e9efff;
   --color-audio-accent: #6054b8;
@@ -34,15 +44,20 @@
   --color-status-info: #315dbe;
   --color-admin: #744ea4;
   --color-admin-soft: #f3ebff;
-  --color-attention-badge: #c93a57;
+  /* Priority must stay distinct even when the user picks a red accent. */
+  --color-unread-badge: #bdd2eb;
+  --color-unread-badge-text: #203d60;
+  --color-attention-badge: #bd173d;
   --color-attention-badge-text: #ffffff;
-  --color-reaction-badge: #6456b7;
-  --color-reaction-badge-text: #ffffff;
+  --color-reaction-badge: var(--color-attention-badge);
+  --color-reaction-badge-text: var(--color-attention-badge-text);
   --color-text-link: #284fbf;
   --color-text-code: #29385a;
   --color-bg-code: rgba(44, 68, 122, 0.08);
-  --color-message-incoming: #ffffff;
-  --color-message-outgoing: #d2e1ff;
+  --base-incoming: #ffffff;
+  --color-message-incoming: var(--picked-incoming, var(--base-incoming));
+  --base-outgoing: #d2e1ff;
+  --color-message-outgoing: var(--picked-outgoing, var(--base-outgoing));
   /* Use an opaque fill so media cannot tint floating notices. */
   --color-message-service: #637493;
   --color-qr-background: #ffffff;
@@ -58,7 +73,15 @@
 
 [data-theme="notgram-dark"] {
   color-scheme: dark;
-  --color-bg-canvas: #121620;
+  --wallpaper-glow: #4c3044;
+  --palette-original: var(--base-accent) var(--base-canvas) var(--base-incoming) var(--base-outgoing);
+  --palette-lagoon: #6dd5ef #101e27 #1d303b #154955;
+  --palette-grove: #79dbb3 #101e1b #20332e #1f483a;
+  --palette-apricot: #ffb779 #241b17 #352923 #553522;
+  --palette-rose: #ffa7c0 #241820 #35242e #572c40;
+  --palette-iris: #c5adff #1c182a #2e2940 #413461;
+  --base-canvas: #121620;
+  --color-bg-canvas: var(--picked-canvas, var(--base-canvas));
   --color-bg-surface: #1a202c;
   --color-bg-surface-hover: #242d3d;
   --color-bg-elevated: #202838;
@@ -75,7 +98,8 @@
   --color-border-default: #303a4c;
   --color-border-strong: #45536c;
   --color-border-focus: #94b5ff;
-  --color-accent: #96b7ff;
+  --base-accent: #96b7ff;
+  --color-accent: var(--picked-accent, var(--base-accent));
   --color-accent-strong: #b8cfff;
   --color-accent-soft: #263957;
   --color-audio-accent: #b9b2ff;
@@ -87,15 +111,19 @@
   --color-status-info: #9dbbff;
   --color-admin: #cfafff;
   --color-admin-soft: #3e3058;
-  --color-attention-badge: #ff97aa;
+  --color-unread-badge: #3c526b;
+  --color-unread-badge-text: #f3f8ff;
+  --color-attention-badge: #ff8799;
   --color-attention-badge-text: #391222;
-  --color-reaction-badge: #c0afff;
-  --color-reaction-badge-text: #231741;
+  --color-reaction-badge: var(--color-attention-badge);
+  --color-reaction-badge-text: var(--color-attention-badge-text);
   --color-text-link: #a9c7ff;
   --color-text-code: #dbe4ff;
   --color-bg-code: rgba(6, 11, 23, 0.28);
-  --color-message-incoming: #232d3e;
-  --color-message-outgoing: #263e66;
+  --base-incoming: #232d3e;
+  --color-message-incoming: var(--picked-incoming, var(--base-incoming));
+  --base-outgoing: #263e66;
+  --color-message-outgoing: var(--picked-outgoing, var(--base-outgoing));
   --color-message-service: #354462;
   --color-qr-background: #ffffff;
   --color-qr-foreground: #111111;
@@ -108,18 +136,34 @@
   --color-surface-texture: none;
 }
 
-[data-theme="notgram-light"][data-background-style="soft"] {
-  --color-surface-texture: radial-gradient(ellipse at 18% 12%, rgba(66, 112, 235, 0.075), transparent 48%), radial-gradient(ellipse at 82% 88%, rgba(127, 101, 226, 0.055), transparent 52%);
+[data-theme][data-custom-palette] {
+  --color-accent-strong: color-mix(in srgb, var(--color-accent) 82%, var(--color-text-primary));
+  --color-accent-soft: color-mix(in srgb, var(--color-accent) 10%, var(--color-bg-surface));
+  --color-bg-selected: color-mix(in srgb, var(--color-accent) 16%, var(--color-bg-surface));
+  --color-border-focus: var(--color-accent);
+  --color-text-link: var(--picked-link);
 }
 
-[data-theme="notgram-dark"][data-background-style="soft"] {
-  --color-surface-texture: radial-gradient(ellipse at 18% 12%, rgba(80, 137, 246, 0.085), transparent 48%), radial-gradient(ellipse at 82% 88%, rgba(143, 129, 247, 0.07), transparent 52%);
+/* Keep the wallpaper stationary behind the scrolling conversation. */
+[data-theme] {
+  --wallpaper-soft:
+    radial-gradient(ellipse 78% 80% at 0% 8%, color-mix(in srgb, var(--color-accent) 27%, transparent), transparent 88%),
+    radial-gradient(ellipse 68% 96% at 103% 96%, color-mix(in srgb, var(--color-accent) 22%, transparent), transparent 90%),
+    radial-gradient(ellipse 70% 58% at 80% 12%, color-mix(in srgb, var(--color-message-outgoing) 72%, transparent), transparent),
+    radial-gradient(ellipse 85% 78% at 12% 100%, var(--wallpaper-glow), transparent 82%),
+    linear-gradient(125deg, transparent 16%, color-mix(in srgb, var(--color-bg-surface) 55%, transparent) 52%, transparent 85%);
+  --wallpaper-dots: radial-gradient(circle, color-mix(in srgb, var(--color-accent) 26%, transparent) 1px, transparent 1.25px);
 }
+[data-background-style="soft"] { --color-surface-texture: var(--wallpaper-soft); }
+[data-background-style="dots"] { --color-surface-texture: var(--wallpaper-dots); }
 
 @media (forced-colors: active) {
   :root,
   [data-theme="notgram-light"],
-  [data-theme="notgram-dark"] {
+  [data-theme="notgram-dark"],
+  [data-theme][data-custom-palette] {
+    --wallpaper-soft: none;
+    --wallpaper-dots: none;
     color-scheme: normal;
     --color-bg-canvas: Canvas;
     --color-bg-surface: Canvas;
@@ -150,6 +194,8 @@
     --color-status-info: CanvasText;
     --color-admin: Highlight;
     --color-admin-soft: Canvas;
+    --color-unread-badge: Canvas;
+    --color-unread-badge-text: CanvasText;
     --color-attention-badge: Highlight;
     --color-attention-badge-text: HighlightText;
     --color-reaction-badge: Highlight;

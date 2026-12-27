@@ -1,6 +1,7 @@
 import type { AppPreferences } from "../store/preferencesStore";
 import { normalizeShortcutBindings } from "../shortcuts/shortcuts";
 import { isLanguagePreference } from "../i18n";
+import { parsePalette } from "../theme/palette";
 import { THEME_IDS } from "../theme/theme";
 import {
   AD_BLOCK_KEYWORD_LENGTH_LIMIT, AD_BLOCK_KEYWORD_LIMIT,
@@ -23,7 +24,7 @@ const numberBounds = {
 export const backupKeys = [
   ...booleanKeys, ...Object.keys(numberBounds) as (keyof typeof numberBounds)[],
   "shortcuts", "language", "adBlockKeywords", "adBlockRegexRules", "unreadBadgePosition",
-  "themeId", "backgroundStyle",
+  "themeId", "lightPalette", "darkPalette", "backgroundStyle",
 ] as const;
 export type BackupKey = typeof backupKeys[number];
 export type BackupPreferences = Pick<AppPreferences, BackupKey>;
@@ -52,6 +53,10 @@ export function pickBackupPreferences(source: Partial<AppPreferences>): Partial<
         throw new Error("invalid-backup");
       }
       result[key] = value;
+    } else if (key === "lightPalette" || key === "darkPalette") {
+      const palette = parsePalette(value);
+      if (!palette) throw new Error("invalid-backup");
+      result[key] = palette;
     } else if (key === "shortcuts") {
       if (!record(value)) throw new Error("invalid-backup");
       result[key] = normalizeShortcutBindings(value);
@@ -66,7 +71,7 @@ export function pickBackupPreferences(source: Partial<AppPreferences>): Partial<
       const valid = key === "language" ? isLanguagePreference(value)
         : key === "themeId" ? (THEME_IDS as readonly unknown[]).includes(value)
         : key === "unreadBadgePosition" ? value === "right" || value === "avatar"
-        : value === "plain" || value === "soft";
+        : value === "plain" || value === "soft" || value === "dots";
       if (!valid) throw new Error("invalid-backup");
       result[key] = value;
     }

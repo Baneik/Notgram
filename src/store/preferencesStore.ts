@@ -1,3 +1,4 @@
+import { originalPalette, parsePalette, type PaletteChoice } from "../theme/palette";
 import { createStore } from "zustand/vanilla";
 import { defaultShortcutBindings, normalizeShortcutBindings, type ShortcutBindings } from "../shortcuts/shortcuts";
 import { useStore } from "zustand";
@@ -28,7 +29,7 @@ import {
 
 export type ColorTheme = ColorScheme;
 export type UnreadBadgePosition = "right" | "avatar";
-export type BackgroundStyle = "plain" | "soft";
+export type BackgroundStyle = "plain" | "soft" | "dots";
 
 export interface AppPreferences {
   shortcuts: ShortcutBindings;
@@ -65,6 +66,8 @@ export interface AppPreferences {
   messageBubblePadding: number;
   unreadBadgePosition: UnreadBadgePosition;
   themeId: ThemeId;
+  lightPalette: PaletteChoice;
+  darkPalette: PaletteChoice;
   backgroundStyle: BackgroundStyle;
 }
 
@@ -113,6 +116,8 @@ const defaults: AppPreferences = {
   messageBubblePadding: 4,
   unreadBadgePosition: "right",
   themeId: "notgram-light",
+  lightPalette: originalPalette,
+  darkPalette: originalPalette,
   backgroundStyle: "plain",
 };
 export const defaultAppPreferences: Readonly<AppPreferences> = defaults;
@@ -214,7 +219,10 @@ const readPreferences = (): AppPreferences => {
         ? "avatar"
         : defaults.unreadBadgePosition,
       themeId: resolveThemeId(stored.themeId, stored.colorTheme),
-      backgroundStyle: stored.backgroundStyle === "soft" ? "soft" : defaults.backgroundStyle,
+      lightPalette: parsePalette(stored.lightPalette) ?? originalPalette,
+      darkPalette: parsePalette(stored.darkPalette) ?? originalPalette,
+      backgroundStyle: stored.backgroundStyle === "soft" || stored.backgroundStyle === "dots"
+        ? stored.backgroundStyle : defaults.backgroundStyle,
     };
   } catch {
     return defaults;
@@ -244,6 +252,9 @@ export const preferencesStore = createStore<PreferencesState>((set) => ({
     systemReduceMotion: initialSystemReduceMotion,
   }),
   setPreference: (key, value) => {
+    if (key === "lightPalette" || key === "darkPalette") {
+      value = (parsePalette(value) ?? originalPalette) as typeof value;
+    }
     if (key === "shortcuts") value = normalizeShortcutBindings(value) as typeof value;
     if (key === "quoteCollapseLines") {
       value = boundedInteger(value, defaults.quoteCollapseLines, 1, 100) as typeof value;
@@ -314,6 +325,7 @@ const applyPreferences = (preferences: AppPreferences, systemMotionReduced: bool
   document.documentElement.dataset.backgroundStyle = preferences.backgroundStyle;
 };
 
+let applyingStorageEvent = false;
 applyPreferences(initialPreferences, preferencesStore.getState().systemReduceMotion);
 preferencesStore.subscribe((state) => {
   const preferences: AppPreferences = {
@@ -351,9 +363,13 @@ preferencesStore.subscribe((state) => {
     messageBubblePadding: state.messageBubblePadding,
     unreadBadgePosition: state.unreadBadgePosition,
     themeId: state.themeId,
+    lightPalette: state.lightPalette,
+    darkPalette: state.darkPalette,
     backgroundStyle: state.backgroundStyle,
   };
   applyPreferences(preferences, state.systemReduceMotion);
+  // Echoing a storage event can overwrite the originating window's next edit.
+  if (applyingStorageEvent) return;
   try {
     globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(preferences));
   } catch {
@@ -385,13 +401,18 @@ if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {
     if (event.key !== STORAGE_KEY || !event.newValue) return;
     const next = readPreferences();
-    preferencesStore.setState((state) => ({
-      ...next,
-      effectiveReduceMotion: effectiveReduceMotion({
-        reduceMotion: next.reduceMotion,
-        systemReduceMotion: state.systemReduceMotion,
-      }),
-    }));
+    applyingStorageEvent = true;
+    try {
+      preferencesStore.setState((state) => ({
+        ...next,
+        effectiveReduceMotion: effectiveReduceMotion({
+          reduceMotion: next.reduceMotion,
+          systemReduceMotion: state.systemReduceMotion,
+        }),
+      }));
+    } finally {
+      applyingStorageEvent = false;
+    }
   });
 }
 

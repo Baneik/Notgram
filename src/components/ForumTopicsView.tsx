@@ -207,7 +207,7 @@ export function ForumTopicsView({
                         {topic.isClosed && <LockKeyhole size={14} strokeWidth={1.9} aria-label={translate("已关闭")} />}
                         {(topic.unreadCount > 0 || topic.unreadReactionCount > 0) && (
                           <strong
-                            className={topic.unreadCount === 0 ? "has-reaction" : undefined}
+                            className={topic.unreadReactionCount ? "has-reaction" : topic.unreadMentionCount ? "has-attention" : undefined}
                             aria-label={topic.unreadCount > 0
                               ? translate("{{value0}} 条未读消息", { value0: topic.unreadCount })
                               : translate("{{value0}} 条未读回应", { value0: topic.unreadReactionCount })}

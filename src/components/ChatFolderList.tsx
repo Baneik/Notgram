@@ -1,6 +1,6 @@
 import { translate } from "../i18n";
 import { useTranslation } from "react-i18next";
-import { Archive, LoaderCircle, Pin, Search } from "lucide-react";
+import { Archive, AtSign, Heart, LoaderCircle, Pin, Search } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState,
   type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent } from "react";
 import { useTelegramStore } from "../store/telegramStore";
@@ -380,6 +380,17 @@ const ChatRow = memo(function ChatRow({
     : hasUnreadReaction
       ? translate("{{value0}} 条未读消息，其中包含回应", { value0: displayUnreadCount })
     : undefined;
+  const unreadBadge = displayUnreadCount > 0 && (
+    <span
+      className={unreadBadgePosition === "avatar" ? unreadBadgeClassName + " unread-count-avatar" : unreadBadgeClassName}
+      aria-label={unreadBadgeLabel}
+      title={hasUnreadAttention ? translate("包含未读的提及或回复") : hasUnreadReaction ? translate("包含未读的回应") : undefined}
+    >
+      {hasUnreadAttention ? <AtSign size={12} strokeWidth={2.6} aria-hidden="true" />
+        : hasUnreadReaction ? <Heart size={11} fill="currentColor" aria-hidden="true" /> : null}
+      {formatUnreadCount(displayUnreadCount)}
+    </span>
+  );
   return (
     <button
       type="button"
@@ -429,15 +440,7 @@ const ChatRow = memo(function ChatRow({
     >
       <span className="chat-avatar-wrap">
         <Avatar avatar={chat.avatar} active={avatarActive} preload={preloadAvatar} />
-        {unreadBadgePosition === "avatar" && displayUnreadCount > 0 && (
-          <span
-            className={`${unreadBadgeClassName} unread-count-avatar`}
-            aria-label={unreadBadgeLabel}
-            title={hasUnreadAttention ? translate("包含未读的提及或回复") : hasUnreadReaction ? translate("包含未读的回应") : undefined}
-          >
-            {formatUnreadCount(displayUnreadCount)}
-          </span>
-        )}
+        {unreadBadgePosition === "avatar" && unreadBadge}
       </span>
       <span className="chat-row-body">
         <span className="chat-row-topline">
@@ -463,15 +466,7 @@ const ChatRow = memo(function ChatRow({
           <span className="chat-row-meta">
             {isChatPinnedInFolder(chat, folderId) && <Pin size={13} strokeWidth={2} />}
             {chat.folderIds.includes("archive") && <Archive size={13} strokeWidth={2} />}
-            {unreadBadgePosition === "right" && displayUnreadCount > 0 && (
-              <span
-                className={unreadBadgeClassName}
-                aria-label={unreadBadgeLabel}
-                title={hasUnreadAttention ? translate("包含未读的提及或回复") : hasUnreadReaction ? translate("包含未读的回应") : undefined}
-              >
-                {formatUnreadCount(displayUnreadCount)}
-              </span>
-            )}
+            {unreadBadgePosition === "right" && unreadBadge}
           </span>
         </span>
       </span>

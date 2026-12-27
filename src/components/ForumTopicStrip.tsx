@@ -126,7 +126,7 @@ export function ForumTopicStrip({
                 aria-hidden="true"
               >
                 {all ? <Layers size={14} strokeWidth={2.2} /> : <Hash size={14} strokeWidth={2.2} />}
-                <strong className={`forum-topic-tab-count ${displayUnreadCount === 0 ? "is-empty" : ""} ${topic?.unreadCount === 0 ? "has-reaction" : ""}`}>
+                <strong className={`forum-topic-tab-count ${displayUnreadCount === 0 ? "is-empty" : ""} ${topic?.unreadReactionCount ? "has-reaction" : topic?.unreadMentionCount ? "has-attention" : ""}`}>
                   {formatUnreadCount(displayUnreadCount)}
                 </strong>
               </span>

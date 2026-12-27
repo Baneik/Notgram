@@ -10,6 +10,14 @@ Notgram separates a theme identity from the native `light` or `dark` color schem
 - Media canvases and high-contrast content use dedicated roles such as `--color-bg-media`, `--color-on-media`, and the QR foreground/background pair.
 - Rendering is selected only by `data-theme="<ThemeId>"`. Theme-specific classes and component-level palette overrides are not supported.
 
+## Color and attention
+
+- Keep conversation titles on the primary text role, including the selected row. The selection background marks the active chat. Reserve the link role for the sender in the preview. In forced colors, use the system selection pair.
+- Unread counts use a low-saturation blue-gray pair. Mentions, replies and emoji reactions share a higher-priority red pair, including muted chats. Use the same roles beside the preview and on the avatar. Keep the mention and heart symbols visible so color is an additional cue.
+- Keep both badge pairs independent of the customizable accent. In both built-in themes, maintain at least 3:1 contrast between the two badge fills and 4.5:1 between each count and its fill. System colors take precedence in forced-color mode.
+- Light and dark modes each remember a preset and the most recent custom colors. Preset swatches in `themes.css` list accent, canvas, incoming and outgoing colors in that order. Only six-digit hex colors enter the custom palette. Preserve the requested values and constrain rendered brightness for readable text.
+- Apply plain, soft gradient or dotted backgrounds only to chat surfaces and their preview. Navigation and settings keep solid backgrounds.
+
 ## Adding a theme
 
 1. Add the identifier and metadata to `THEME_IDS` and `THEME_DEFINITIONS`.
