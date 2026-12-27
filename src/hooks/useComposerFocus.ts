@@ -3,7 +3,7 @@ import { activeModal, hasTextSelection, isAvailableFocusTarget, isUnclaimedFocus
 import type { ComposerInputElement } from "../components/ComposerInput";
 
 type FocusReason = "intent" | "entry" | "return";
-interface FocusOptions { reason?: FocusReason; cursor?: number }
+interface FocusOptions { reason?: FocusReason; cursor?: number; waitForWindow?: boolean }
 
 export interface ComposerFocus {
   request: (options?: FocusOptions) => void;
@@ -62,7 +62,7 @@ const listen = (enabled: boolean) => {
 };
 
 const createOwner = (input: Owner["input"]): Owner => {
-  const capture = (options: FocusOptions = {}, waitForWindow = false) => {
+  const capture = (options: FocusOptions = {}) => {
     const target = input.current;
     const generation = owner.generation;
     const revision = interaction;
@@ -74,7 +74,7 @@ const createOwner = (input: Owner["input"]): Owner => {
         owner.timers.delete(timer);
         if (!valid() || !isAvailableFocusTarget(target) || composing) return;
         if (document.visibilityState !== "visible" || !document.hasFocus()) {
-          if (waitForWindow) pendingWindowRestore = restore;
+          if (options.waitForWindow) pendingWindowRestore = restore;
           return;
         }
         const modal = activeModal();
@@ -103,7 +103,7 @@ const createOwner = (input: Owner["input"]): Owner => {
     focus: {
       request: options => capture(options)(),
       // Capture before awaiting work, never after it: later user intent owns focus.
-      capture: waitForWindow => capture({}, waitForWindow),
+      capture: waitForWindow => capture({ waitForWindow }),
     },
   };
   return owner;

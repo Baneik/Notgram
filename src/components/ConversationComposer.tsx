@@ -744,7 +744,8 @@ export const ConversationComposer = memo(function ConversationComposer({
     setDraft(result.value);
     commitInputSideEffects(result.value);
     onTextInsertionApplied?.(textInsertion.id);
-    focusComposer({ cursor: result.cursor });
+    // The native sender menu can still own window focus when the mention arrives.
+    focusComposer({ cursor: result.cursor, waitForWindow: true });
   }, [commitInputSideEffects, draftKey, editingMessage, focusComposer, inputRef, onTextInsertionApplied, textInsertion]);
 
   const finishComposition = useCallback((value: string) => {
