@@ -248,6 +248,61 @@ const resolveChannelPins = async (page: Page) => {
 const bottomGap = (page: Page) => page.locator(".message-list").evaluate(list =>
   list.scrollHeight - list.clientHeight - list.scrollTop);
 
+test("reentry waits for a saved page without laying out the unrelated cache", async ({ page }) => {
+  await delayedChannelPins(page);
+  await select(page, "chat-release");
+  await settled(page);
+  await resolveChannelPins(page);
+  await expect(page.locator(".jump-to-latest")).toHaveCount(0);
+  await select(page, "chat-chen");
+  await settled(page);
+  const result = await page.evaluate(async ([storePath, memoryPath]) => {
+    const { telegramStore } = await import(storePath) as typeof import("../../src/store/telegramStore");
+    const { conversationScrollMemory } = await import(memoryPath) as typeof import("../../src/hooks/conversationScrollState");
+    const { getPerformanceRecords, subscribePerformanceRecords } = await import("/src/utils/performanceMonitor.ts" as string) as
+      typeof import("../../src/utils/performanceMonitor");
+    const state = telegramStore.getState();
+    const messages = new Map(state.messages);
+    const post = messages.get("chat-release")!.at(-1)!;
+    const memory = conversationScrollMemory.get("default:chat-release")!;
+    const anchorId = memory.anchorMessageId!;
+    const old = Array.from({ length: 2000 }, (_, i) => ({ ...post, id: "cached-" + i,
+      sentAt: new Date(1600000000000 + i * 60000).toISOString() }));
+    messages.set("chat-release", old);
+    let resume!: () => void;
+    const wait = new Promise<void>(resolve => { resume = resolve; });
+    telegramStore.setState({ messages, loadMessage: async (...args) => {
+      await wait;
+      return state.loadMessage(...args);
+    } });
+    const projections: number[] = [];
+    const unsubscribe = subscribePerformanceRecords(() => {
+      const record = getPerformanceRecords().at(-1);
+      if (record?.event === "ui_message_projection") projections.push(Number(record.details.messageCount));
+    });
+    const next = () => new Promise<void>(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
+    document.querySelector<HTMLElement>('.chat-list[data-active=true] [data-chat-id="chat-release"]')!.click();
+    for (let i = 0; i < 5; i++) await next();
+    const staleRows = document.querySelectorAll('.message-list [data-message-id^="cached-"]').length;
+    resume();
+    const positions: number[] = [];
+    for (let i = 0; i < 48; i++) {
+      await next();
+      const list = document.querySelector<HTMLElement>(".message-list.is-entry-ready");
+      if (!list) continue;
+      const row = list.querySelector<HTMLElement>(`[data-message-id="${anchorId}"]`);
+      positions.push(row ? row.getBoundingClientRect().top - list.getBoundingClientRect().top : -9999);
+    }
+    unsubscribe();
+    return { staleRows, projections, positions, expected: memory.anchorOffset! };
+  }, [storePath, memoryPath]);
+  expect(result.staleRows, JSON.stringify(result)).toBe(0);
+  expect(result.projections).not.toContain(2000);
+  expect(result.projections.some(count => count > 0)).toBe(true);
+  expect(result.positions.length).toBeGreaterThan(10);
+  expect(Math.max(...result.positions.map(y => Math.abs(y - result.expected))), JSON.stringify(result)).toBeLessThanOrEqual(1);
+});
+
 test("sidebar reentry keeps the last post still while the history window drops its oldest block", async ({ page }) => {
   const posts = Array.from({ length: 16 }, (_, i) => `Post ${i}${i % 3 === 0 ? "\nSecond line" : ""}`);
   await delayedChannelPins(page, posts);

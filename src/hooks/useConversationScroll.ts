@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -12,6 +13,7 @@ import {
 import { flushSync } from "react-dom";
 import type { VirtuosoHandle } from "react-virtuoso";
 import type { Message } from "../telegram/types";
+import type { VirtualMessageBlock } from "../utils/messageVirtualization";
 import { useConversationGeometry } from "../components/ConversationSurface";
 import { remeasureMessageText } from "../components/MessageTextFlow";
 import { usePreferencesStore } from "../store/preferencesStore";
@@ -254,15 +256,21 @@ export type ConversationScrollRequestInput = ConversationScrollRequest extends i
     : never
   : never;
 
+const EMPTY_PROJECTION = {
+  blocks: [] as VirtualMessageBlock[],
+  virtualBlockIds: [] as string[],
+  messageItemIndexes: new Map<string, number>(),
+  durationMs: 0,
+};
+
 interface ConversationScrollOptions {
   layoutKey?: string;
   scope: string;
   chatId?: string;
   request?: ConversationScrollRequest;
   visibleMessages: Message[];
-  messageItemIndexes: ReadonlyMap<string, number>;
-  virtualBlockIds: readonly string[];
-  virtualItemCount: number;
+  renderedMessageIndexes: ReadonlyMap<string, number>;
+  projectMessages: () => typeof EMPTY_PROJECTION;
   search: string;
   historyLoading: boolean;
   hasOlderMessages: boolean;
@@ -284,9 +292,8 @@ export const useConversationScroll = ({
   chatId,
   request,
   visibleMessages,
-  messageItemIndexes,
-  virtualBlockIds,
-  virtualItemCount,
+  renderedMessageIndexes,
+  projectMessages,
   search,
   historyLoading,
   hasOlderMessages,
@@ -312,17 +319,12 @@ export const useConversationScroll = ({
   const virtuosoKeyRef = useRef("");
   const [messageListElement, setMessageListElement] = useState<HTMLDivElement | null>(null);
   const virtuosoRef = useRef<VirtuosoHandle>(null);
-  const messageItemIndexesRef = useRef(messageItemIndexes);
   const visibleMessagesRef = useRef(visibleMessages);
   const firstVisibleMessageIdRef = useRef(visibleMessages[0]?.id);
   const lastVisibleMessageIdRef = useRef(visibleMessages.at(-1)?.id);
-  const virtualItemCountRef = useRef(virtualItemCount);
-  messageItemIndexesRef.current = messageItemIndexes;
   visibleMessagesRef.current = visibleMessages;
   firstVisibleMessageIdRef.current = visibleMessages[0]?.id;
   lastVisibleMessageIdRef.current = visibleMessages.at(-1)?.id;
-  virtualItemCountRef.current = virtualItemCount;
-  const diagnosticModelRef = useRef({ messages: visibleMessages, indexes: messageItemIndexes, firstItemIndex: 0 });
   const committedVirtualKeyRef = useRef("");
 
   const previousLayoutRef = useRef<ConversationLayoutSnapshot | undefined>(undefined);
@@ -480,8 +482,8 @@ export const useConversationScroll = ({
     entryMemory.memory, visibleMessages, unavailableEntryAnchor === entryMemoryIdentity,
   );
   const requestedTargetId = pendingMessageRequest?.messageId ?? pendingEntryRequest?.serverMessageId;
-  const targetReady = requestedTargetId ? messageItemIndexes.has(requestedTargetId)
-    : Boolean(entryAnchor && messageItemIndexes.has(entryAnchor.messageId));
+  const targetReady = requestedTargetId ? renderedMessageIndexes.has(requestedTargetId)
+    : Boolean(entryAnchor && renderedMessageIndexes.has(entryAnchor.messageId));
   const requestIdentityTargetId = matchingMessageRequest?.messageId ??
     matchingEntryRequest?.serverMessageId ?? (entryMemory.bottom ? undefined : entryMemory.memory?.anchorMessageId);
 
@@ -519,20 +521,35 @@ export const useConversationScroll = ({
     olderLoadArmedRef.current = false;
     setJumpHistoryState(currentScrollKey ? { key: currentScrollKey, count: 0 } : undefined);
   }, [currentScrollKey]);
-  const dataPhase = virtualItemCount > 0 ? "ready" : "empty";
   // A pending server cursor is already a stable entry intent. Including the
   // transient empty/ready data phase here would restart the positioning
   // generation while the cursor is being hydrated and expose an intermediate
   // viewport before the final target is available.
-  const locationDataPhase = requestIdentityTargetId ? "pending-target" : dataPhase;
-  const initialLocationIdentity = [
+  const locationKey = [
     currentScrollKey ?? scope,
     matchingEntryRequest?.requestId ?? 0,
     matchingLatestRequest?.requestId ?? 0,
     matchingMessageRequest?.requestId ?? 0,
     searchActive ? "search" : "conversation",
-    locationDataPhase,
   ].join(":");
+  // A saved cursor can be thousands of messages outside the cached page.
+  // Keep the scroller alive but skip grouping, mounting and measuring that
+  // page. Once positioned, deleting the original target must not blank it.
+  const targetIdentity = `${locationKey}:pending-target`;
+  const waitingForEntryTarget = Boolean((pendingEntryRequest?.serverMessageId || entryAnchor) &&
+    !targetReady && (initialLocationRef.current?.identity !== targetIdentity ||
+      initialLocationRef.current.mode === "pending"));
+  const messageProjection = useMemo(() => waitingForEntryTarget ? EMPTY_PROJECTION : projectMessages(),
+    [projectMessages, waitingForEntryTarget]);
+  const { messageItemIndexes, virtualBlockIds } = messageProjection;
+  const virtualItemCount = virtualBlockIds.length;
+  const messageItemIndexesRef = useRef(messageItemIndexes);
+  const virtualItemCountRef = useRef(virtualItemCount);
+  messageItemIndexesRef.current = messageItemIndexes;
+  virtualItemCountRef.current = virtualItemCount;
+  const diagnosticModelRef = useRef({ messages: visibleMessages, indexes: messageItemIndexes, firstItemIndex: 0 });
+  const initialLocationIdentity = requestIdentityTargetId ? targetIdentity :
+    `${locationKey}:${virtualItemCount > 0 ? "ready" : "empty"}`;
   const virtuosoKey = `${currentScrollKey ?? scope}:${searchActive ? "search" : "conversation"}`;
   virtuosoKeyRef.current = virtuosoKey;
   const resolvedVirtuosoFirstItemIndex = resolveConversationVirtualIndex(
@@ -3576,8 +3593,8 @@ export const useConversationScroll = ({
     // Only entry into a new view waits on the blank loading canvas.
     hideUnpositionedEntry: positionedIdentity !== initialLocationIdentity &&
       (Boolean(matchingEntryRequest) || !positionedIdentity?.startsWith(`${currentScrollKey}:`)),
-    waitingForEntryTarget: Boolean((pendingEntryRequest?.serverMessageId || entryAnchor) &&
-      initialLocation.mode === "pending" && !targetReady),
+    messageProjection,
+    waitingForEntryTarget,
     captureViewportBeforeUpdate,
     virtuosoKey,
     initialTopMostItemIndex,

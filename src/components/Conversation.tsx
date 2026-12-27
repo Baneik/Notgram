@@ -772,22 +772,23 @@ export function Conversation({
   );
   const cachedMessageIds = useMemo(() => new Set(chatMessages
     .filter(message => !topic || message.topicId === topic.id).map(message => message.id)), [chatMessages, topic]);
+  const timelineMessages = pinnedViewOpen ? allPinnedMessages : displayMessages;
   const renderedMessages = useMemo(
     () => {
       const source = pinnedViewOpen
-        ? allPinnedMessages.map((message) => message.mediaAlbumId
+        ? timelineMessages.map((message) => message.mediaAlbumId
           ? { ...message, mediaAlbumId: undefined }
           : message)
         : chat?.kind === "channel"
-          ? displayMessages
+          ? timelineMessages
               .filter((message) => message.isChannelPost === true ||
                 Boolean(message.mediaAlbumId) ||
                 message.content.kind === "service" || message.content.kind === "unsupported")
-          : displayMessages;
+          : timelineMessages;
       return source.filter((message) => isVisibleConversationMessage(message) &&
         !isLocalHiddenMessage(message, localHiddenUserIds));
     },
-    [allPinnedMessages, chat?.kind, displayMessages, localHiddenUserIds, pinnedViewOpen],
+    [chat?.kind, timelineMessages, localHiddenUserIds, pinnedViewOpen],
   );
   const renderedMessagesRef = useRef(renderedMessages);
   renderedMessagesRef.current = renderedMessages;
@@ -869,7 +870,7 @@ export function Conversation({
     };
   }, [heldTimeId]);
   const committedProjection = useRef<{ identity: string; blocks: VirtualMessageBlock[] } | undefined>(undefined);
-  const messageProjection = useMemo(() => {
+  const projectMessages = useCallback(() => {
     const startedAt = isPerformanceMonitoringEnabled() ? performance.now() : undefined;
     const blocks = virtualizeMessageTimeline(
       renderedMessages,
@@ -881,17 +882,13 @@ export function Conversation({
         ? committedProjection.current.blocks
         : undefined,
     );
-    return { blocks, durationMs: startedAt === undefined ? 0 : performance.now() - startedAt };
+    return {
+      blocks,
+      durationMs: startedAt === undefined ? 0 : performance.now() - startedAt,
+      virtualBlockIds: blocks.map(block => block.id),
+      messageItemIndexes: indexMessagesByVirtualBlock(blocks),
+    };
   }, [chat?.kind, pinnedViewOpen, projectionIdentity, renderedMessages, sponsoredMessages, sponsoredMessagesBetween]);
-  useLayoutEffect(() => {
-    committedProjection.current = { identity: projectionIdentity, blocks: messageProjection.blocks };
-  }, [messageProjection, projectionIdentity]);
-  const visibleMessageBlocks = messageProjection.blocks;
-  const virtualBlockIds = useMemo(() => visibleMessageBlocks.map(block => block.id), [visibleMessageBlocks]);
-  const messageItemIndexes = useMemo(
-    () => indexMessagesByVirtualBlock(visibleMessageBlocks),
-    [visibleMessageBlocks],
-  );
   const renderedDiscussionPost = discussionPost && discussionPost.chatId === chat?.id
     ? storedMessages.get(discussionPost.chatId)?.find(message => message.id === discussionPost.id) ?? discussionPost
     : undefined;
@@ -926,29 +923,6 @@ export function Conversation({
   useEffect(() => {
     syncMediaViewerWindow(viewerPhotos, colorTheme);
   }, [colorTheme, viewerPhotos]);
-
-  useLayoutEffect(() => {
-    if (!isPerformanceMonitoringEnabled()) return;
-    const tracing = isConversationSwitchActive(performanceTraceId);
-    markConversationSwitch(performanceTraceId, "messageProjected", {
-      durationMs: messageProjection.durationMs,
-      messageCount: renderedMessages.length,
-      blockCount: visibleMessageBlocks.length,
-    });
-    if (tracing || messageProjection.durationMs >= 4) {
-      logPerformance("ui_message_projection", {
-        durationMs: messageProjection.durationMs,
-        traceId: tracing ? performanceTraceId : undefined,
-        messageCount: renderedMessages.length,
-        blockCount: visibleMessageBlocks.length,
-      });
-    }
-  }, [
-    messageProjection,
-    performanceTraceId,
-    visibleMessageBlocks.length,
-    renderedMessages.length,
-  ]);
 
   useEffect(() => {
     setChatMenuOpen(false);
@@ -1235,6 +1209,8 @@ export function Conversation({
     hadPinnedBanner = false,
     positioning,
     hideUnpositionedEntry,
+    messageProjection,
+    waitingForEntryTarget,
     captureViewportBeforeUpdate,
     virtuosoKey,
     initialTopMostItemIndex,
@@ -1264,9 +1240,8 @@ export function Conversation({
     chatId: chat?.id,
     request: pinnedViewOpen ? undefined : scrollRequest,
     visibleMessages: renderedMessages,
-    messageItemIndexes,
-    virtualBlockIds,
-    virtualItemCount: visibleMessageBlocks.length,
+    renderedMessageIndexes,
+    projectMessages,
     search: pinnedViewOpen ? "" : "",
     historyLoading: pinnedViewOpen ? false : historyLoading,
     hasOlderMessages: pinnedViewOpen ? false : hasOlderMessages,
@@ -1311,6 +1286,33 @@ export function Conversation({
   useChannelMessageViews(messageListElement, `${activeAccountId}:${conversationIdentity}`, chat?.id,
     renderedMessages, chat?.kind === "channel" && authorizationReady && connectionStatus === "online" &&
       !positioning && !mobileViewHidden && !pinnedViewOpen && !discussionPost, viewChannelMessages);
+  const { blocks: visibleMessageBlocks, messageItemIndexes } = messageProjection;
+  useLayoutEffect(() => {
+    if (waitingForEntryTarget) return;
+    committedProjection.current = { identity: projectionIdentity, blocks: visibleMessageBlocks };
+    if (!isPerformanceMonitoringEnabled()) return;
+    const tracing = isConversationSwitchActive(performanceTraceId);
+    markConversationSwitch(performanceTraceId, "messageProjected", {
+      durationMs: messageProjection.durationMs,
+      messageCount: renderedMessages.length,
+      blockCount: visibleMessageBlocks.length,
+    });
+    if (tracing || messageProjection.durationMs >= 4) {
+      logPerformance("ui_message_projection", {
+        durationMs: messageProjection.durationMs,
+        traceId: tracing ? performanceTraceId : undefined,
+        messageCount: renderedMessages.length,
+        blockCount: visibleMessageBlocks.length,
+      });
+    }
+  }, [
+    messageProjection,
+    performanceTraceId,
+    projectionIdentity,
+    visibleMessageBlocks,
+    waitingForEntryTarget,
+    renderedMessages.length,
+  ]);
   const messageListContext = useMemo(() => ({
     onLayoutCommitted: onListLayoutCommitted,
     lastBlockIndex: visibleMessageBlocks.length - 1,

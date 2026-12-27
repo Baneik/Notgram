@@ -72,9 +72,9 @@ export const usePinnedMessages = ({
 
   const loadedMessages = loadedState && loadedState.chatId === chatId
     ? loadedState.messages
-    : [];
+    : undefined;
   const messages = useMemo(
-    () => mergePinnedMessages(loadedMessages, chatMessages),
+    () => mergePinnedMessages(loadedMessages ?? [], chatMessages),
     [chatMessages, loadedMessages],
   );
 
