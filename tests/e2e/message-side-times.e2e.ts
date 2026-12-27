@@ -31,7 +31,8 @@ for (const width of [1366, 390]) test(`time segments and mirrored details preser
   await expect(list.locator(".message-day time")).toHaveText(["04:24", "06:27", "07:28"]);
   await expect(list.locator(".message-bubble .message-meta, .message-delivery-status")).toHaveCount(0);
   await page.mouse.move(0, 0);
-  const toggle = page.getByRole("button", { name: "逐条时间" });
+  await expect(page.getByRole("button", { name: "逐条时间" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "更多操作" })).toBeVisible();
   const incoming = list.locator('[data-message-id="timing-5"]');
   const outgoing = list.locator('[data-message-id="timing-8"]');
   // Compare in layout coordinates, independent of the list's entrance transform.
@@ -59,9 +60,6 @@ for (const width of [1366, 390]) test(`time segments and mirrored details preser
     await page.keyboard.press("Escape");
     await expect(meta).toHaveCSS("opacity", "0");
   }
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-pressed", "true");
-  await expect(list.locator(".message-side .message-meta:visible")).toHaveCount(9);
   expect(await layout()).toEqual(before);
   expect(await list.evaluate(element => {
     const bounds = element.getBoundingClientRect();
@@ -70,7 +68,6 @@ for (const width of [1366, 390]) test(`time segments and mirrored details preser
       return rect.left >= bounds.left && rect.right <= bounds.right;
     });
   })).toBe(true);
-  await toggle.click();
   await expect(list.locator(".message-side .message-meta:visible")).toHaveCount(0);
   await page.keyboard.press("Tab");
   await outgoing.locator(".message-bubble-shell").focus();

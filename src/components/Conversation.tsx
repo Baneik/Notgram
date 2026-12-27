@@ -25,7 +25,6 @@ import {
   ArrowDown,
   ArrowUpRight,
   AtSign,
-  Clock3,
   ChevronRight,
   Heart,
   ChevronLeft,
@@ -850,19 +849,17 @@ export function Conversation({
 
   const projectionIdentity = `${activeAccountId}:${conversationIdentity}:${pinnedViewOpen}`;
   const albumTimePrefix = useId();
-  const [timeDisplay, setTimeDisplay] = useState<"all" | { messageId: string }>();
-  const showAllTimes = timeDisplay === "all";
-  const heldTimeId = timeDisplay !== "all" ? timeDisplay?.messageId : undefined;
-  useEffect(() => setTimeDisplay(undefined), [projectionIdentity]);
+  const [heldTimeId, setHeldTimeId] = useState<string>();
+  useEffect(() => setHeldTimeId(undefined), [projectionIdentity]);
   useEffect(() => {
-    if (!timeDisplay) return;
+    if (!heldTimeId) return;
     const dismiss = (event: KeyboardEvent | PointerEvent) => {
       if (event instanceof KeyboardEvent) {
         if (event.key !== "Escape") return;
-      } else if (event.target instanceof Element && event.target.closest(".message-time-toggle, .message-bubble-shell, .media-album")) {
+      } else if (event.target instanceof Element && event.target.closest(".message-bubble-shell, .media-album")) {
         return;
       }
-      setTimeDisplay(undefined);
+      setHeldTimeId(undefined);
     };
     document.addEventListener("keydown", dismiss);
     document.addEventListener("pointerdown", dismiss);
@@ -870,7 +867,7 @@ export function Conversation({
       document.removeEventListener("keydown", dismiss);
       document.removeEventListener("pointerdown", dismiss);
     };
-  }, [timeDisplay]);
+  }, [heldTimeId]);
   const committedProjection = useRef<{ identity: string; blocks: VirtualMessageBlock[] } | undefined>(undefined);
   const messageProjection = useMemo(() => {
     const startedAt = isPerformanceMonitoringEnabled() ? performance.now() : undefined;
@@ -2318,19 +2315,6 @@ export function Conversation({
               </span>
             </button>
             <div className="conversation-actions">
-              {sideTimesEnabled && (
-                <button
-                  className="message-time-toggle"
-                  type="button"
-                  aria-pressed={showAllTimes}
-                  aria-label={translate("逐条时间")}
-                  title={translate("逐条时间")}
-                  onClick={() => setTimeDisplay(showAllTimes ? undefined : "all")}
-                >
-                  <Clock3 size={15} aria-hidden="true" />
-                  <span>{translate("逐条时间")}</span>
-                </button>
-              )}
               <button
                 ref={chatMenuButtonRef}
                 className={`icon-button ${chatMenuOpen ? "is-active" : ""}`}
@@ -2383,7 +2367,7 @@ export function Conversation({
       )}
 
       <div inert={Boolean(discussionPost)} className={`message-list-shell ${positioning ? "is-positioning" : ""} ${pinnedViewOpen ? "pinned-message-view" : ""} ${pinnedBannerVisible ? "has-pinned-message-banner" : ""}`}
-        data-side-times={sideTimesEnabled ? showAllTimes ? "all" : "auto" : undefined}
+        data-side-times={sideTimesEnabled ? "auto" : undefined}
         onClick={event => {
           if (!sideTimesEnabled || selectionMode || event.defaultPrevented || !(event.target instanceof Element)) return;
           if (event.target.closest("button, a, input, textarea, select, video, audio, [role='button']") ||
@@ -2391,7 +2375,7 @@ export function Conversation({
           const surface = event.target.closest(".media-album") ?? event.target.closest(".message-bubble-shell");
           const side = surface?.nextElementSibling;
           const id = side instanceof HTMLElement ? side.dataset.timeId : undefined;
-          if (id) setTimeDisplay(heldTimeId === id ? undefined : { messageId: id });
+          if (id) setHeldTimeId(heldTimeId === id ? undefined : id);
         }}
       >
         {pinnedBannerVisible && !pinnedBannerMessage && <div aria-hidden="true" />}
