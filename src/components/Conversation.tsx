@@ -2311,6 +2311,7 @@ export function Conversation({
               title={translate("查看资料")}
               onClick={onOpenProfile}
             >
+              <Avatar avatar={chat.avatar} size="small" />
               <span className="conversation-title">
                 <strong>{chat.title}</strong>
                 <span className={`conversation-header-status ${typingStatus || topic?.isClosed ? "is-typing" : ""}`} role={typingStatus || topic?.isClosed ? "status" : undefined}>

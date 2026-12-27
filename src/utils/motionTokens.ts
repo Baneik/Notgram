@@ -17,9 +17,9 @@ export const conversationJumpTiming = {
 } as const;
 
 export const motionEasing = {
-  enter: "cubic-bezier(0.16, 1, 0.3, 1)",
-  standard: "cubic-bezier(0.2, 0.75, 0.25, 1)",
-  exit: "cubic-bezier(0.4, 0, 1, 1)",
+  enter: "cubic-bezier(0.22, 0.72, 0.24, 1)",
+  standard: "cubic-bezier(0.28, 0.18, 0.24, 1)",
+  exit: "cubic-bezier(0.32, 0, 0.76, 0.6)",
 } as const;
 
 export const motionDistance = {

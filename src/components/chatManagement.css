@@ -7,7 +7,7 @@
   width: min(760px, 100%); height: min(640px, calc(100dvh - 40px));
   display: grid; grid-template-rows: auto minmax(0, 1fr); overflow: hidden;
   color: var(--ink); background: var(--surface); border: 1px solid var(--line);
-  border-radius: 14px; box-shadow: 0 20px 70px var(--color-shadow);
+  border-radius: var(--radius-dialog); box-shadow: var(--shadow-dialog);
 }
 .management-workspace-header { padding: 12px 16px; display: flex; justify-content: space-between; align-items: center; gap: 12px; border-bottom: 1px solid var(--line); }
 .management-header-identity { min-width: 0; display: flex; align-items: center; gap: 10px; }
@@ -17,11 +17,11 @@
 .management-eyebrow { margin: 0; color: var(--accent); font-size: 11px; font-weight: 650; letter-spacing: .06em; }
 .management-workspace-layout { min-height: 0; display: grid; grid-template-columns: 156px minmax(0, 1fr); }
 .management-sidebar { position: relative; isolation: isolate; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 3px; padding: 12px 8px; overflow-y: auto; border-right: 1px solid var(--line); background: var(--color-bg-control); }
-.management-sidebar > button { min-height: 36px; flex-shrink: 0; padding: 0 9px; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 7px; border: 0; border-radius: 6px; color: var(--muted); background: transparent; text-align: left; cursor: pointer; font: inherit; font-size: 12px; }
+.management-sidebar > button { min-height: 36px; flex-shrink: 0; padding: 0 9px; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 7px; border: 0; border-radius: var(--radius-control); color: var(--muted); background: transparent; text-align: left; cursor: pointer; font: inherit; font-size: 13px; }
 .management-sidebar > button:hover { background: var(--surface-hover); color: var(--ink); }
 .management-sidebar > button > svg:last-child { opacity: 0; }
 .management-sidebar > button.is-active { color: var(--accent); background: transparent; font-weight: 650; }
-.management-sidebar .motion-selection-indicator[data-surface] { background: var(--color-accent-soft); }
+.management-sidebar .motion-selection-indicator[data-surface] { background: var(--color-bg-selected); }
 .management-sidebar > button.is-active > svg:last-child { opacity: 1; }
 .management-workspace-main { min-width: 0; min-height: 0; padding: 16px 18px 20px; display: flex; flex-direction: column; gap: 12px; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; scrollbar-width: thin; }
 .management-page-heading { min-width: 0; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
@@ -33,7 +33,7 @@
 .management-stat-grid strong { font-size: 24px; font-weight: 550; line-height: 1.2; grid-column: 1 / -1; font-variant-numeric: tabular-nums; }
 .management-stat-grid span { color: var(--muted); font-size: 12px; }
 .management-stat-grid > button > svg:last-child { color: var(--muted); }
-.management-card { min-width: 0; flex-shrink: 0; display: flex; flex-direction: column; gap: 12px; padding: 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.management-card { min-width: 0; flex-shrink: 0; display: flex; flex-direction: column; gap: 12px; padding: 14px; border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--surface); }
 .management-card h3 { margin: 0; font-size: 15px; font-weight: 650; }
 .management-card h4 { margin: 4px 0 0; font-size: 13px; font-weight: 650; }
 .management-card-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
