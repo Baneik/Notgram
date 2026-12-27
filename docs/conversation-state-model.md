@@ -169,6 +169,9 @@ and active input retain the coordinator's existing priority and cancellation rul
 
 Freeze the entry checkpoint before layout effects update live message counts. An anchor absent
 from the projected history first uses the existing context loader and history-window selector.
+Check the saved anchor or unread cursor against the filtered message IDs before building virtual
+blocks. Keep the scroller mounted while waiting, with no rows from the unrelated cache. Once
+positioned, losing the original target to deletion or paging must leave the live list in place.
 Loading is bounded and tied to the current positioning generation; navigation or user input
 invalidates it. If recovery fails, prefer another saved visible message at its original offset,
 then a chronological neighbor (successor before predecessor), rather than defaulting to latest.
@@ -203,6 +206,11 @@ Bottom following has one writer: the coordinator in `useConversationScroll`.
   Virtuoso measurement correction.
 - User upward intent, pointer control, a detached scroll mode, or a destination generation change
   cancels the request.
+- A resize, committed range or passive scroll can bring a detached reader to the live end.
+  After reading compensation and upward input settle, check that the latest row is mounted
+  and the raw endpoint is within the wheel tolerance. Resume following and clear the local
+  arrival count together, without a scroll write. A context page, a missing departure tail,
+  or an active navigation cannot establish that endpoint. Jump history retains its own button.
 - A passive scroll displacement can arrive after a tracking request has settled. While following,
   a bottom distance beyond the rounding tolerance starts bounded tracking immediately. Waiting
   for quiet frames before the first correction would expose the displacement during reentry.

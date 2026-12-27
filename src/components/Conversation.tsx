@@ -1592,6 +1592,8 @@ export function Conversation({
   // Feedback may be delayed, but it cannot outlive the viewport transaction.
   // A generic presence exit would cover already-positioned destination rows.
   const showPositioning = positioning && hideUnpositionedEntry && positioningFeedbackVisible;
+  const showJumpButton = !pinnedViewOpen && !hideUnpositionedEntry && currentScrollKey &&
+    (jumpHistoryCount > 0 || awayFromLatest || historyWindowIsContext);
 
   useEffect(() => {
     if (!conversationIdentity || pinnedViewOpen || positioning) return;
@@ -2917,7 +2919,7 @@ export function Conversation({
         </ConversationViewportBoundary>
         {!pinnedViewOpen && currentScrollKey && attentionCount > 0 && (
           <button
-            className={`conversation-jump-button jump-to-attention ${!hasPrimaryAttention ? "has-reaction" : ""} ${awayFromLatest || jumpHistoryCount > 0 ? "is-stacked" : ""}`}
+            className={`conversation-jump-button jump-to-attention ${!hasPrimaryAttention ? "has-reaction" : ""} ${showJumpButton ? "is-stacked" : ""}`}
             type="button"
             aria-label={translate("{{value0}}，{{value1}} 条待查看", {
               value0: hasPrimaryAttention ? translate("跳到提及或引用") : translate("跳到回应"),
@@ -2930,7 +2932,7 @@ export function Conversation({
             <span>{formatUnreadCount(attentionCount)}</span>
           </button>
         )}
-        {!pinnedViewOpen && currentScrollKey && (jumpHistoryCount > 0 || awayFromLatest || historyWindowIsContext) && (
+        {showJumpButton && (
             <button
               className="conversation-jump-button jump-to-latest"
               type="button"

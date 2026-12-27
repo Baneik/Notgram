@@ -362,7 +362,7 @@ export const useConversationScroll = ({
   const userIntentUntilRef = useRef(0);
   const userInputSequenceRef = useRef(0);
   const entryReadingTargetRef = useRef<string | undefined>(undefined);
-  const resumeEntryFollowingRef = useRef<(() => void) | undefined>(undefined);
+  const checkLiveEndRef = useRef<(() => void) | undefined>(undefined);
   const trustedUserIntentUntilRef = useRef(0);
   const userScrollDirectionRef = useRef<UserScrollDirection | undefined>(undefined);
   const userScrollTopRef = useRef<number | undefined>(undefined);
@@ -973,7 +973,7 @@ export const useConversationScroll = ({
       previousHeight = clientHeight;
       previousContentHeight = scrollHeight;
       // Reuse this measurement only for the synchronous pin. Later frames remeasure.
-      reconcileBottomViewport({ clientHeight, scrollHeight });
+      if (!reconcileBottomViewport({ clientHeight, scrollHeight })) checkLiveEndRef.current?.();
     });
     observer.observe(viewport);
     observer.observe(messageListElement);
@@ -1551,7 +1551,7 @@ export const useConversationScroll = ({
       } else {
         contentAnchorOwnerRef.current = undefined;
         onSettled?.(settlement.timedOut);
-        resumeEntryFollowingRef.current?.();
+        checkLiveEndRef.current?.();
       }
     };
     settle();
@@ -1585,6 +1585,7 @@ export const useConversationScroll = ({
       } else if (element) {
         reconcileReadingPosition(element, pointerActiveRef.current || middleAutoScrollRef.current ||
           performance.now() <= userIntentUntilRef.current);
+        checkLiveEndRef.current?.();
       }
       return;
     }
@@ -2941,31 +2942,42 @@ export const useConversationScroll = ({
     if (entryMemory.memory && initialLocation.mode !== "pending") completePositioning();
   }, [completePositioning, entryMemory, initialLocation.mode]);
 
-  // Centering the unread cursor can clamp to the end of a context page.
-  // Only the subsequent head refresh can confirm that this is the real end.
-  // Resume following before a late pin or composer resize shortens the list.
+  // A resize or late virtual range can reach the live end without another
+  // wheel event. The end of a context page is not evidence of the live end.
   useLayoutEffect(() => {
-    const target = entryMemory.unreadTarget;
     const element = messageListRef.current;
-    if (!target || !currentScrollKey || !lastVisibleMessageId || !element ||
-      historyWindowIsContext || hasNewerMessages || positionedIdentity !== initialLocationIdentity ||
-      entryReadingTargetRef.current !== target) return;
-    const resume = () => {
-      if (messageListRef.current !== element || entryReadingTargetRef.current !== target ||
+    if (!currentScrollKey || !lastVisibleMessageId || !element || searchActive ||
+      historyWindowIsContext || hasNewerMessages || positionedIdentity !== initialLocationIdentity) return;
+    let retry: ReturnType<typeof globalThis.setTimeout> | undefined;
+    const checkLiveEnd = () => {
+      if (messageListRef.current !== element || !element.isConnected ||
         scrollControlRef.current.mode !== "detached" || pointerActiveRef.current || middleAutoScrollRef.current ||
+        contentAnchorOwnerRef.current || revealTargetTokenRef.current || removalRef.current ||
         distanceFromBottom(element) > BOTTOM_WHEEL_GUARD_PX ||
         !element.querySelector(`[data-message-id="${CSS.escape(lastVisibleMessageId)}"]`)) return;
+      // A missing or unmeasured departure tail must not turn a saved
+      // reading anchor into a request to follow newly arrived messages.
+      if (entryReadingTargetRef.current && !entryMemory.unreadTarget && entryMemory.memory?.followLatest &&
+        entryMemory.memory.lastKnownMessageId !== lastVisibleMessageId) return;
+      const remaining = userIntentUntilRef.current - performance.now();
+      if (userScrollDirectionRef.current === "up" && remaining > 0) {
+        retry ??= globalThis.setTimeout(() => {
+          retry = undefined;
+          checkLiveEnd();
+        }, remaining + 1);
+        return;
+      }
       interruptControlledPositioning("following", false);
       writeMemory(currentScrollKey, element, true, 0, false);
     };
-    // A prepend snapshot must keep covering Virtuoso's intermediate positions.
-    // Recheck the endpoint only once the reading anchor has settled.
-    if (!contentAnchorOwnerRef.current) return resume();
-    resumeEntryFollowingRef.current = resume;
-    return () => { resumeEntryFollowingRef.current = undefined; };
-  }, [currentScrollKey, entryMemory.unreadTarget, hasNewerMessages, historyWindowIsContext, initialLocationIdentity,
-    interruptControlledPositioning, lastVisibleMessageId,
-    positionedIdentity, writeMemory]);
+    checkLiveEndRef.current = checkLiveEnd;
+    checkLiveEnd();
+    return () => {
+      checkLiveEndRef.current = undefined;
+      globalThis.clearTimeout(retry);
+    };
+  }, [currentScrollKey, entryMemory, followingState, hasNewerMessages, historyWindowIsContext, initialLocationIdentity,
+    interruptControlledPositioning, lastVisibleMessageId, positionedIdentity, searchActive, writeMemory]);
 
   useLayoutEffect(() => {
     if (
@@ -3184,7 +3196,7 @@ export const useConversationScroll = ({
     if (current?.followLatest) {
       updateFollowingState(currentScrollKey, true);
       completePositioning();
-    }
+    } else checkLiveEndRef.current?.();
   }, [completePositioning, currentScrollKey, updateFollowingState]);
 
   useEffect(() => {
@@ -3340,7 +3352,7 @@ export const useConversationScroll = ({
       conversationScrollMemory.get(currentScrollKey)?.followLatest
     ) {
       scheduleBottomPin();
-    }
+    } else checkLiveEndRef.current?.();
   }, [currentScrollKey, scheduleBottomPin]);
 
   useEffect(() => {
@@ -3464,6 +3476,7 @@ export const useConversationScroll = ({
         // events. A later image resize must preserve the currently visible pixels.
         reconcileReadingPosition(element, false);
         writeMemory(currentScrollKey, element, false, current?.pendingNewCount ?? 0, true, false);
+        checkLiveEndRef.current?.();
       }
       return;
     }

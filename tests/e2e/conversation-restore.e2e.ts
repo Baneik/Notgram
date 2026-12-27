@@ -303,6 +303,52 @@ test("reentry waits for a saved page without laying out the unrelated cache", as
   expect(Math.max(...result.positions.map(y => Math.abs(y - result.expected))), JSON.stringify(result)).toBeLessThanOrEqual(1);
 });
 
+test("a resize that reaches the live end clears the new-message badge without another wheel", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 640 });
+  await page.goto("/");
+  await settled(page);
+  await page.locator(".message-list").hover();
+  await page.mouse.wheel(0, -60);
+  await expect.poll(() => bottomGap(page)).toBeCloseTo(60, 0);
+  await appendMessages(page, 1, "resize");
+  await expect(page.getByRole("button", { name: "跳到最新消息，1 条新消息" })).toBeVisible();
+  await page.setViewportSize({ width: 1280, height: 950 });
+  await expect.poll(() => bottomGap(page)).toBeLessThanOrEqual(1);
+  await expect(page.locator(".jump-to-latest")).toHaveCount(0);
+  expect((await savedPosition(page)).pendingNewCount).toBe(0);
+  await appendMessages(page, 1, "after-resize");
+  await expect(page.locator('[data-message-id="after-resize-0"]')).toBeInViewport();
+  await expect.poll(() => bottomGap(page)).toBeLessThanOrEqual(1);
+  await expect(page.locator(".jump-to-latest")).toHaveCount(0);
+});
+
+test("rapid switches into a taller viewport clear a saved badge at the live end", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 640 });
+  await page.goto("/");
+  await settled(page);
+  await page.locator(".message-list").hover();
+  await page.mouse.wheel(0, -60);
+  await expect.poll(() => bottomGap(page)).toBeCloseTo(60, 0);
+  await appendMessages(page, 1, "reentry");
+  await expect(page.getByRole("button", { name: "跳到最新消息，1 条新消息" })).toBeVisible();
+  await select(page, "chat-chen");
+  await settled(page);
+  expect((await savedPosition(page)).pendingNewCount).toBe(1);
+  await page.setViewportSize({ width: 1280, height: 960 });
+  await page.evaluate(async () => {
+    for (let i = 0; i < 12; i++) {
+      const id = ["chat-mia", "chat-chen", "chat-product"][i % 3];
+      document.querySelector<HTMLElement>(`.chat-list[data-active=true] [data-chat-id="${id}"]`)!.click();
+      await new Promise(resolve => requestAnimationFrame(resolve));
+    }
+  });
+  await settled(page);
+  await expect(page.locator('[data-message-id="reentry-0"]')).toBeInViewport();
+  await expect.poll(() => bottomGap(page)).toBeLessThanOrEqual(1);
+  await expect(page.locator(".jump-to-latest")).toHaveCount(0);
+  expect(await savedPosition(page)).toMatchObject({ followLatest: true, pendingNewCount: 0 });
+});
+
 test("sidebar reentry keeps the last post still while the history window drops its oldest block", async ({ page }) => {
   const posts = Array.from({ length: 16 }, (_, i) => `Post ${i}${i % 3 === 0 ? "\nSecond line" : ""}`);
   await delayedChannelPins(page, posts);
