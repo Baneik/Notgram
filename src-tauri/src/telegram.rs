@@ -123,6 +123,15 @@ struct RuntimeInner {
     last_error: Option<String>,
 }
 
+impl RuntimeInner {
+    fn ensure_logger(&mut self, app: &AppHandle) -> Option<&RuntimeLogger> {
+        if self.logger.is_none() {
+            self.logger = RuntimeLogger::new(app).ok();
+        }
+        self.logger.as_ref()
+    }
+}
+
 struct RequestTracking {
     types: Arc<Mutex<HashMap<String, String>>>,
     fallbacks: Arc<Mutex<HashMap<String, Value>>>,
@@ -152,9 +161,7 @@ impl TelegramRuntime {
 
     fn prepare(&self, app: &AppHandle) {
         let mut inner = self.inner.lock().expect("telegram runtime mutex poisoned");
-        if inner.logger.is_none() {
-            inner.logger = RuntimeLogger::new(app).ok();
-        }
+        inner.ensure_logger(app);
         if inner.engine.is_some() {
             return;
         }
@@ -441,6 +448,33 @@ impl TelegramRuntime {
         if let Some(logger) = self.logger() {
             // Do not persist cache paths, filenames, or raw OS error messages.
             logger.write("error", "download_save_failed", json!({ "reason": reason }));
+        }
+    }
+
+    pub(crate) fn log_webdav_request(
+        &self,
+        app: &AppHandle,
+        method: &'static str,
+        status: Option<u16>,
+        elapsed: Duration,
+        failed: bool,
+    ) {
+        // Sync may run before Telegram starts. Never record the URL, headers, body or raw errors.
+        let mut inner = self.inner.lock().expect("telegram runtime mutex poisoned");
+        if let Some(logger) = inner.ensure_logger(app) {
+            let expected = matches!((method, status), ("GET" | "PROPFIND", Some(404)));
+            let success = status.is_some_and(|code| (200..300).contains(&code));
+            let failed = failed || !(success || expected);
+            logger.write(
+                if failed { "warn" } else { "info" },
+                "webdav_request",
+                json!({
+                    "method": method,
+                    "status": status,
+                    "durationMs": elapsed.as_millis(),
+                    "failed": failed,
+                }),
+            );
         }
     }
 

@@ -61,7 +61,7 @@ test("invalid and unsupported backup files do not change preferences", async ({ 
   }
 });
 
-async function installDavFixture(page: Page, failure: boolean | "stall" | 401 | 403 = false, configured = true) {
+async function installDavFixture(page: Page, failure: boolean | "stall" | 401 | 403 | 404 | 405 | 409 = false, configured = true) {
   await page.evaluate(async ({ failure, configured }) => {
     const bridge = await import("/src/backup/webdavBridge.ts" as string) as typeof import("../../src/backup/webdavBridge");
     bridge.webdavBridge.available = () => true;
@@ -81,7 +81,7 @@ async function installDavFixture(page: Page, failure: boolean | "stall" | 401 | 
         if (command === "notgram_webdav_request") {
           calls.push({ method: args.method!, body: args.body });
           if (failure === "stall") return new Promise(() => {});
-          if (typeof failure === "number") return { status: failure, body: "", etag: null };
+          if (typeof failure === "number") return { status: args.method === "GET" && failure >= 404 ? 404 : failure, body: "", etag: null };
           if (failure) throw new Error("network");
           if (args.method === "PUT") { body = args.body!; version += 1; return { status: 204, body: "", etag: `"${version}"` }; }
           return { status: body ? 200 : 404, body, etag: body ? `"${version}"` : null };
@@ -139,15 +139,25 @@ test(`WebDAV masks both credentials outside editing and only uploads changed set
 });
 }
 
-for (const status of [401, 403] as const) {
+for (const [status, message] of [
+  [401, "认证失败（401）"], [403, "访问被拒绝（403）"], [404, "请检查目录地址（404）"],
+  [405, "服务器不支持此操作（405）"], [409, "请检查上级目录（409）"],
+] as const) {
   test(`WebDAV reports HTTP ${status} without exposing credentials`, async ({ page }, testInfo) => {
-    await page.setViewportSize({ width: status === 401 ? 390 : 1366, height: 900 });
+    await page.setViewportSize({ width: status === 403 ? 1366 : 390, height: 900 });
     await page.goto("/");
     await expect(page.locator(".app-shell")).toBeVisible();
     await installDavFixture(page, status);
+    if (status >= 404) {
+      // GET 404 represents a missing file. A revised preference triggers the failing PUT.
+      await page.evaluate(async () => {
+        const { preferencesStore } = await import("/src/store/preferencesStore.ts" as string) as typeof import("../../src/store/preferencesStore");
+        preferencesStore.getState().setPreference("chatFontSize", 18);
+      });
+    }
     const backup = await openBackup(page);
     await backup.getByRole("switch", { name: "WebDAV 自动同步" }).check();
-    await expect(backup.getByText(status === 401 ? "认证失败（401）" : "访问被拒绝（403）", { exact: true })).toBeVisible();
+    await expect(backup.getByText(message, { exact: true })).toBeVisible();
     expect(await backup.innerHTML()).not.toMatch(/private-dav-user|private-dav-password/);
     expect(await page.evaluate(() => (window as unknown as { backupDavCommands: string[] }).backupDavCommands.includes("notgram_webdav_edit_settings"))).toBe(false);
     expect(await horizontalOverflow(page)).toBe(false);

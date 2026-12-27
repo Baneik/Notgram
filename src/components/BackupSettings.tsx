@@ -15,6 +15,9 @@ function syncMessage(state?: string, error?: string) {
   if (state === "disabled") return translate("未启用");
   if (error === "http-401") return translate("认证失败（401）");
   if (error === "http-403") return translate("访问被拒绝（403）");
+  if (error === "http-404") return translate("请检查目录地址（404）");
+  if (error === "http-405") return translate("服务器不支持此操作（405）");
+  if (error === "http-409") return translate("请检查上级目录（409）");
   if (error === "missing-etag") return translate("服务器不支持安全同步");
   if (error === "invalid-backup") return translate("云端备份无效");
   if (error === "conflict") return translate("同步冲突");

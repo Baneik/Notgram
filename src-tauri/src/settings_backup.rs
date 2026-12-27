@@ -1,8 +1,12 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
-use reqwest::{Client, StatusCode, header, redirect::Policy};
+use reqwest::{Client, Method, RequestBuilder, StatusCode, header, redirect::Policy};
 use serde::{Deserialize, Serialize};
-use std::{fs, path::PathBuf, time::Duration};
-use tauri::{AppHandle, WebviewWindow};
+use std::{
+    fs,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+use tauri::{AppHandle, Manager, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
 const MAX_BYTES: usize = 1_400_000;
@@ -76,10 +80,18 @@ fn backup_url(value: &str) -> Result<tauri::Url, String> {
     {
         return Err("invalid-url".into());
     }
-    url.path_segments_mut()
-        .map_err(|_| "invalid-url")?
-        .pop_if_empty()
-        .push("notgram-settings.txt");
+    // Nutstore's DAV root contains sync folders. Explicit directories on any
+    // server must keep their existing file location, including /dav/Notgram/.
+    let nutstore_root =
+        url.host_str() == Some("dav.jianguoyun.com") && matches!(url.path(), "/dav" | "/dav/");
+    {
+        let mut segments = url.path_segments_mut().map_err(|_| "invalid-url")?;
+        segments.pop_if_empty();
+        if nutstore_root {
+            segments.push("Notgram");
+        }
+        segments.push("notgram-settings.txt");
+    }
     Ok(url)
 }
 
@@ -174,6 +186,94 @@ fn validate_backup(body: &str) -> Result<(), String> {
     Ok(())
 }
 
+struct SyncContext<'a> {
+    app: &'a AppHandle,
+    generation: &'a str,
+}
+
+async fn send(
+    config: &WebDavConfig,
+    context: Option<&SyncContext<'_>>,
+    method: &'static str,
+    mut builder: RequestBuilder,
+) -> Result<WebDavResponse, String> {
+    // A directory probe can outlive an edit or disabling sync in the settings window.
+    if matches!(method, "MKCOL" | "PUT")
+        && let Some(context) = context
+    {
+        let current = read_config(context.app)?;
+        if !current.config.enabled || current.generation != context.generation {
+            return Err("config-changed".into());
+        }
+    }
+    if !config.username.is_empty() || !config.password.is_empty() {
+        builder = builder.basic_auth(&config.username, Some(&config.password));
+    }
+    let started = Instant::now();
+    let response = builder.send().await;
+    let status = response.as_ref().ok().map(|r| r.status().as_u16());
+    let result = match response {
+        Ok(response) => read_response(method, response).await,
+        Err(_) => Err("network".into()),
+    };
+    if let Some(context) = context {
+        context
+            .app
+            .state::<crate::telegram::TelegramRuntime>()
+            .log_webdav_request(
+                context.app,
+                method,
+                status,
+                started.elapsed(),
+                result.is_err(),
+            );
+    }
+    result
+}
+
+async fn ensure_directory(
+    client: &Client,
+    config: &WebDavConfig,
+    context: Option<&SyncContext<'_>>,
+    file: &tauri::Url,
+) -> Result<Option<WebDavResponse>, String> {
+    // Only create the selected leaf. Never walk up the path into unrelated DAV collections.
+    let directory = file.join("./").map_err(|_| "invalid-url")?;
+    if directory.path() == "/" {
+        return Ok(None);
+    }
+    let probe = || {
+        send(
+            config,
+            context,
+            "PROPFIND",
+            client
+                .request(Method::from_bytes(b"PROPFIND").unwrap(), directory.clone())
+                .header("Depth", "0"),
+        )
+    };
+    let found = probe().await?;
+    match found.status {
+        // Preserve direct conditional PUT on servers without PROPFIND.
+        200..=299 | 405 | 501 => return Ok(None),
+        404 => {}
+        _ => return Ok(Some(found)),
+    }
+    let created = send(
+        config,
+        context,
+        "MKCOL",
+        client.request(Method::from_bytes(b"MKCOL").unwrap(), directory.clone()),
+    )
+    .await?;
+    if created.status == 405 {
+        // A concurrent first upload may have created the collection since our probe.
+        let check = probe().await?;
+        return Ok((!(200..300).contains(&check.status)).then_some(check));
+    }
+    Ok((!(200..300).contains(&created.status)).then_some(created))
+}
+
 async fn request(
     config: WebDavConfig,
     method: &str,
@@ -181,6 +281,7 @@ async fn request(
     etag: Option<String>,
     create: bool,
     timeout: Duration,
+    context: Option<&SyncContext<'_>>,
 ) -> Result<WebDavResponse, String> {
     validate_config(&config)?;
     let url = backup_url(&config.url)?;
@@ -198,16 +299,19 @@ async fn request(
     #[cfg(test)]
     let client = client.no_proxy();
     let client = client.build().map_err(|_| "network")?;
-    let mut builder = match method {
-        "GET" => client.get(url),
+    let builder = match method {
+        "GET" => return send(&config, context, "GET", client.get(url)).await,
         "PUT" => {
             let body = body.ok_or("invalid-backup")?;
             validate_backup(&body)?;
             let builder = client
-                .put(url)
+                .put(url.clone())
                 .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
                 .body(body);
             if create {
+                if let Some(error) = ensure_directory(&client, &config, context, &url).await? {
+                    return Ok(error);
+                }
                 builder.header(header::IF_NONE_MATCH, "*")
             } else {
                 let etag = etag.ok_or("missing-etag")?;
@@ -222,10 +326,13 @@ async fn request(
         }
         _ => return Err("invalid-method".into()),
     };
-    if !config.username.is_empty() || !config.password.is_empty() {
-        builder = builder.basic_auth(config.username, Some(config.password));
-    }
-    let mut response = builder.send().await.map_err(|_| "network")?;
+    send(&config, context, "PUT", builder).await
+}
+
+async fn read_response(
+    method: &str,
+    mut response: reqwest::Response,
+) -> Result<WebDavResponse, String> {
     let status = response.status();
     let etag = response
         .headers()
@@ -280,6 +387,10 @@ pub async fn notgram_webdav_request(
         etag,
         create,
         Duration::from_secs(10),
+        Some(&SyncContext {
+            app: &app,
+            generation: &generation,
+        }),
     )
     .await
 }
@@ -314,7 +425,7 @@ pub async fn notgram_export_settings_backup(
 mod tests {
     use super::*;
     use std::{
-        io::{Read, Write},
+        io::{BufRead, BufReader, Read, Write},
         net::TcpListener,
         thread,
     };
@@ -341,27 +452,161 @@ mod tests {
         }
     }
 
-    fn serve(response: &'static str) -> (String, thread::JoinHandle<String>) {
+    #[test]
+    fn only_nutstore_root_gets_an_application_subfolder() {
+        for root in [
+            "https://dav.jianguoyun.com/dav",
+            "https://dav.jianguoyun.com/dav/",
+            "https://dav.jianguoyun.com/dav/Notgram/",
+        ] {
+            assert_eq!(
+                backup_url(root).unwrap().as_str(),
+                "https://dav.jianguoyun.com/dav/Notgram/notgram-settings.txt"
+            );
+        }
+        for custom in [
+            "https://dav.jianguoyun.com/dav/my%20folder",
+            "https://dav.jianguoyun.com.example.test/dav",
+            "https://example.com/dav",
+        ] {
+            assert_eq!(
+                backup_url(custom).unwrap().as_str(),
+                format!("{custom}/notgram-settings.txt")
+            );
+        }
+    }
+
+    fn serve_sequence<const N: usize>(
+        responses: [&'static str; N],
+    ) -> (String, thread::JoinHandle<[String; N]>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
         let url = format!("http://{}/dav/", listener.local_addr().unwrap());
         let worker = thread::spawn(move || {
-            let (mut socket, _) = listener.accept().unwrap();
-            socket
-                .set_read_timeout(Some(Duration::from_secs(3)))
-                .unwrap();
-            let mut bytes = vec![0u8; 8192];
-            let size = socket.read(&mut bytes).unwrap();
-            socket.write_all(response.as_bytes()).unwrap();
-            String::from_utf8_lossy(&bytes[..size]).to_string()
+            responses.map(|response| {
+                let started = Instant::now();
+                let mut socket = loop {
+                    match listener.accept() {
+                        Ok((socket, _)) => break socket,
+                        Err(error)
+                            if error.kind() == std::io::ErrorKind::WouldBlock
+                                && started.elapsed() < Duration::from_secs(4) =>
+                        {
+                            thread::sleep(Duration::from_millis(2))
+                        }
+                        Err(error) => panic!("Missing WebDAV request: {error}"),
+                    }
+                };
+                socket.set_nonblocking(false).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut input = BufReader::new(&socket);
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    assert!(input.read_line(&mut headers).unwrap() > 0);
+                }
+                let headers = headers.to_lowercase();
+                if let Some(size) = headers
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length: "))
+                {
+                    input
+                        .read_exact(&mut vec![0; size.parse().unwrap()])
+                        .unwrap();
+                }
+                socket.write_all(response.as_bytes()).unwrap();
+                headers
+            })
         });
         (url, worker)
     }
 
+    const MISSING: &str =
+        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    const PRESENT: &str =
+        "HTTP/1.1 207 Multi-Status\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    const CREATED: &str = "HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    const NOT_ALLOWED: &str =
+        "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    const FORBIDDEN: &str =
+        "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    const PRECONDITION_FAILED: &str =
+        "HTTP/1.1 412 Precondition Failed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+    fn first_upload<const N: usize>(responses: [&'static str; N], expected: u16) -> [String; N] {
+        let (url, worker) = serve_sequence(responses);
+        let config = WebDavConfig {
+            enabled: true,
+            url: format!("{url}my%20folder/"),
+            username: "user".into(),
+            password: "secret".into(),
+        };
+        let body = STANDARD.encode(
+            br#"{"format":"notgram-settings","version":1,"preferences":{"chatFontSize":18}}"#,
+        );
+        let response = tauri::async_runtime::block_on(request(
+            config,
+            "PUT",
+            Some(body),
+            None,
+            true,
+            Duration::from_secs(2),
+            None,
+        ))
+        .unwrap();
+        assert_eq!(response.status, expected);
+        let requests = worker.join().unwrap();
+        for req in &requests {
+            assert!(req.contains("authorization: basic dxnlcjpzzwnyzxq="));
+            if req.starts_with("propfind ") {
+                assert!(req.contains("depth: 0"));
+            }
+            if req.starts_with("put ") {
+                assert!(req.contains("if-none-match: *"));
+            }
+        }
+        requests
+    }
+
+    #[test]
+    fn creates_missing_collection_before_first_conditional_upload() {
+        let [probe, create, put] = first_upload([MISSING, CREATED, CREATED], 201);
+        assert!(probe.starts_with("propfind /dav/my%20folder/ "));
+        assert!(create.starts_with("mkcol /dav/my%20folder/ "));
+        assert!(put.starts_with("put /dav/my%20folder/notgram-settings.txt "));
+    }
+
+    #[test]
+    fn existing_or_unsupported_collection_probe_preserves_direct_upload() {
+        for status in [PRESENT, NOT_ALLOWED] {
+            let [probe, put] = first_upload([status, CREATED], 201);
+            assert!(probe.starts_with("propfind "));
+            assert!(put.starts_with("put "));
+        }
+    }
+
+    #[test]
+    fn concurrent_collection_creation_requires_a_successful_recheck() {
+        let [_, create, recheck, put] =
+            first_upload([MISSING, NOT_ALLOWED, PRESENT, PRECONDITION_FAILED], 412);
+        assert!(create.starts_with("mkcol "));
+        assert!(recheck.starts_with("propfind "));
+        assert!(put.starts_with("put "));
+        first_upload([MISSING, NOT_ALLOWED, MISSING], 404);
+    }
+
+    #[test]
+    fn directory_failures_stop_before_upload() {
+        first_upload([FORBIDDEN], 403);
+        first_upload([MISSING, FORBIDDEN], 403);
+    }
+
     #[test]
     fn native_webdav_get_reads_etag_and_uses_basic_auth() {
-        let (url, worker) = serve(
+        let (url, worker) = serve_sequence([
             "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nETag: \"v1\"\r\nConnection: close\r\n\r\ndGVz",
-        );
+        ]);
         let config = WebDavConfig {
             enabled: true,
             url,
@@ -375,12 +620,13 @@ mod tests {
             None,
             false,
             Duration::from_secs(2),
+            None,
         ))
         .unwrap();
         assert_eq!(result.status, 200);
         assert_eq!(result.body, "dGVz");
         assert_eq!(result.etag.as_deref(), Some("\"v1\""));
-        let incoming = worker.join().unwrap().to_lowercase();
+        let [incoming] = worker.join().unwrap();
         assert!(incoming.starts_with("get /dav/notgram-settings.txt "));
         assert!(incoming.contains("authorization: basic dxnlcjpzzwnyzxq="));
     }
@@ -401,14 +647,16 @@ mod tests {
                 Some(body),
                 None,
                 false,
-                Duration::from_secs(1)
+                Duration::from_secs(1),
+                None,
             ))
             .err()
             .as_deref(),
             Some("missing-etag")
         );
-        let (url, worker) =
-            serve("HTTP/1.1 200 OK\r\nContent-Length: 1400001\r\nConnection: close\r\n\r\n");
+        let (url, worker) = serve_sequence([
+            "HTTP/1.1 200 OK\r\nContent-Length: 1400001\r\nConnection: close\r\n\r\n",
+        ]);
         let config = WebDavConfig {
             enabled: true,
             url,
@@ -421,7 +669,8 @@ mod tests {
                 None,
                 None,
                 false,
-                Duration::from_secs(1)
+                Duration::from_secs(1),
+                None,
             ))
             .err()
             .as_deref(),
@@ -432,13 +681,14 @@ mod tests {
 
     #[test]
     fn conditional_uploads_preserve_precondition_failures() {
-        for (create, expected) in [(true, "if-none-match: *"), (false, "if-match: \"v1\"")] {
-            let (url, worker) = serve(
-                "HTTP/1.1 412 Precondition Failed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            );
+        for (create, directory, expected) in [
+            (true, "/", "if-none-match: *"),
+            (false, "/dav/", "if-match: \"v1\""),
+        ] {
+            let (url, worker) = serve_sequence([PRECONDITION_FAILED]);
             let config = WebDavConfig {
                 enabled: true,
-                url,
+                url: url.replace("/dav/", directory),
                 ..Default::default()
             };
             let body = STANDARD.encode(
@@ -451,11 +701,12 @@ mod tests {
                 Some("\"v1\"".into()),
                 create,
                 Duration::from_secs(2),
+                None,
             ))
             .unwrap();
             assert_eq!(result.status, 412);
-            let incoming = worker.join().unwrap().to_lowercase();
-            assert!(incoming.starts_with("put /dav/notgram-settings.txt "));
+            let [incoming] = worker.join().unwrap();
+            assert!(incoming.starts_with(&format!("put {directory}notgram-settings.txt ")));
             assert!(incoming.contains(expected));
             assert!(incoming.contains("content-type: text/plain; charset=utf-8"));
         }
@@ -463,9 +714,9 @@ mod tests {
 
     #[test]
     fn does_not_follow_redirects_or_return_server_error_bodies() {
-        let (url, worker) = serve(
+        let (url, worker) = serve_sequence([
             "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/credentials\r\nContent-Length: 6\r\nConnection: close\r\n\r\nsecret",
-        );
+        ]);
         let config = WebDavConfig {
             enabled: true,
             url,
@@ -478,6 +729,7 @@ mod tests {
             None,
             false,
             Duration::from_secs(1),
+            None,
         ))
         .unwrap();
         assert_eq!(result.status, 302);
@@ -506,6 +758,7 @@ mod tests {
             None,
             false,
             Duration::from_millis(80),
+            None,
         ));
         assert_eq!(result.err().as_deref(), Some("network"));
         assert!(started.elapsed() < Duration::from_secs(2));
